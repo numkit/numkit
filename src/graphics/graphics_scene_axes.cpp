@@ -788,7 +788,7 @@ void GraphicsScene::adjustAxesPositionForDecorations(NodeId axId, keel::Allocato
             if (!s.empty()) { nLab = 1; maxChars = keel::max(maxChars, s.size()); }
         }
         const keel::f64 estW = 51.0 + keel::as<keel::f64>(maxChars) * 5.0;
-        const keel::f64 estH = 12.0 + keel::as<keel::f64>(keel::max<keel::usize>(nLab, 1)) * 15.5;
+        const keel::f64 estH = 12.0 + keel::as<keel::f64>(keel::max<keel::usize>(nLab, 1)) * 14.5;
         const bool hasTitle = (ax->titleId != kInvalidNodeId && findNode(ax->titleId)
                                && !getProperty(ax->titleId, "String", res).toString().empty());
 
@@ -1079,8 +1079,16 @@ void GraphicsScene::recomputeAutoTicksForAxis(NodeId axId, char axisChar, keel::
 
     keel::f64 plotW = 434.0, plotH = 342.0;
     computeAxesPlotBoxPt(axId, plotW, plotH, res);
-    const bool isHoriz = (axisChar == 'x');
-    const keel::f64 axisPt = isHoriz ? plotW : plotH;
+    const Value viewV = getProperty(axId, "View", res);
+    const bool isView3D = (viewV.isNumeric() && viewV.numel() >= 2
+                           && keel::abs(viewV.elemAsDouble(1) - 90.0) > 1e-6);
+    bool isHoriz = (axisChar == 'x');
+    keel::f64 axisPt = isHoriz ? plotW : plotH;
+    if (isView3D) {
+        axisPt = numkit::figrender::projected3dAxisPt(
+            plotW, plotH, viewV.elemAsDouble(0), viewV.elemAsDouble(1), axisChar);
+        isHoriz = false;
+    }
 
     Value ticks, labels;
     buildNiceTicks(lim.elemAsDouble(0), lim.elemAsDouble(1), isLog, axisPt, isHoriz, ticks, labels, res);

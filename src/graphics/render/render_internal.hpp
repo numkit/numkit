@@ -269,7 +269,7 @@ void render2dSeries(const RenderAxes &ax, const PlotTransform &tf,
 void renderPolarAxes(const RenderAxes &ax, const Rect &plot,
                      keel::f64 uiScale, keel::f64 ptToPx, keel::Array<Cmd> &out);
 void render3dContent(const RenderAxes &ax, const Rect &plot,
-                     keel::f64 uiScale, keel::Array<Cmd> &out);
+                     keel::f64 uiScale, keel::f64 ptToPx, keel::Array<Cmd> &out);
 
 // ── Top-level display-list entry point ───────────────────────────────
 keel::Array<Cmd> buildFigureDisplayList(const FigureState &fig, keel::i32 W, keel::i32 H);

@@ -13,6 +13,7 @@
 #include <keel/string.h>
 
 #include <numkit/builtin/datafun.hpp>
+#include <numkit/graphics/figure_render.hpp>
 #include <numkit/graphics/graphics_scene.hpp>
 #include <numkit/value/error.hpp>
 
@@ -54,7 +55,8 @@ keel::f64 ceilNiceStep125(keel::f64 raw) noexcept
 
 void computeNiceLimitRange(keel::f64 dmin, keel::f64 dmax, keel::StringRef method,
                            bool isLog, keel::f64 axisPt, bool isHorizontal,
-                           keel::f64 &loOut, keel::f64 &hiOut) noexcept
+                           keel::f64 &loOut, keel::f64 &hiOut,
+                           bool snapAllEdges = false) noexcept
 {
     if (dmax <= dmin) {
         if (dmin == 0.0) {
@@ -112,9 +114,14 @@ void computeNiceLimitRange(keel::f64 dmin, keel::f64 dmax, keel::StringRef metho
         loCand = keel::floor(dmin / step + 1e-12) * step;
         hiCand = keel::ceil(dmax / step - 1e-12) * step;
     }
-    constexpr keel::f64 kMaxSnapFrac = 0.21;
-    loOut = ((dmin - loCand) <= kMaxSnapFrac * span + 1e-9) ? loCand : dmin;
-    hiOut = ((hiCand - dmax) <= kMaxSnapFrac * span + 1e-9) ? hiCand : dmax;
+    if (snapAllEdges) {
+        loOut = loCand;
+        hiOut = hiCand;
+    } else {
+        constexpr keel::f64 kMaxSnapFrac = 0.21;
+        loOut = ((dmin - loCand) <= kMaxSnapFrac * span + 1e-9) ? loCand : dmin;
+        hiOut = ((hiCand - dmax) <= kMaxSnapFrac * span + 1e-9) ? hiCand : dmax;
+    }
     if (hiOut <= loOut) {
         loOut = dmin;
         hiOut = dmax;
@@ -850,10 +857,16 @@ void GraphicsScene::recomputeAxesAutoLimits(NodeId axId, keel::Allocator *mr)
         const keel::String meth = methP ? getProperty(axId, methP, res).toString()
                                         : keel::String::from("tight", res);
         const bool isLog = sclP && asciiEqualNoCase(getProperty(axId, sclP, res).toString(), "log");
-        const bool isHoriz = (axisChar == 'x');
-        const keel::f64 axisPt = isHoriz ? plotWPt : plotHPt;
+        bool isHoriz = (axisChar == 'x');
+        keel::f64 axisPt = isHoriz ? plotWPt : plotHPt;
+        if (isView3D && (axisChar == 'x' || axisChar == 'y' || axisChar == 'z')) {
+            axisPt = numkit::figrender::projected3dAxisPt(
+                plotWPt, plotHPt, viewV.elemAsDouble(0), viewV.elemAsDouble(1), axisChar);
+            isHoriz = false;
+        }
         keel::f64 lo = 0.0, hi = 1.0;
-        computeNiceLimitRange(dmin, dmax, meth, isLog, axisPt, isHoriz, lo, hi);
+        computeNiceLimitRange(dmin, dmax, meth, isLog, axisPt, isHoriz, lo, hi,
+                              isView3D && (axisChar == 'x' || axisChar == 'y' || axisChar == 'z'));
         Value lv = Value::matrix(1, 2, ValueType::DOUBLE, res);
         lv.doubleDataMut()[0] = lo;
         lv.doubleDataMut()[1] = hi;

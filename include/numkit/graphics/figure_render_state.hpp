@@ -101,12 +101,14 @@ struct RenderDataset {
     bool markerEdgeFlat = false;
     bool markerEdgeNone = false;
 
-    // Bar / Histogram / Patch / Area / Contour / Quiver styling
+    // Bar / Histogram / Patch / Area / Contour / Quiver / Surface styling
     RenderRgb faceColor{0x00, 0x72, 0xbd};
     bool hasFaceColor = false;
+    bool faceNone = false;
     RenderRgb edgeColor{0xd9, 0xd9, 0xd9};
     bool hasEdgeColor = false;
     bool edgeNone = false;
+    bool edgeFlat = false;
     keel::f64 faceAlpha = 1.0;
     keel::f64 binWidth = 0.0;
     keel::f64 barWidth = 0.8;
@@ -144,6 +146,9 @@ struct RenderAxes {
     bool boxOn = false;
     bool gridMajor = false;
     bool gridMinor = false;
+    bool xGrid = false;
+    bool yGrid = false;
+    bool zGrid = false;
 
     keel::String title;
     keel::String subtitle;
@@ -163,10 +168,12 @@ struct RenderAxes {
     // Typed ticks & labels (empty => auto-generated)
     keel::Array<keel::f64> xTicks;
     keel::Array<keel::f64> yTicks;
+    keel::Array<keel::f64> zTicks;
     keel::Array<keel::f64> rTicks;
     keel::Array<keel::f64> thetaTicks;
     keel::Array<keel::String> xTickLabels;
     keel::Array<keel::String> yTickLabels;
+    keel::Array<keel::String> zTickLabels;
     keel::Array<keel::String> thetaTickLabels;
     keel::String xTickFormat;
     keel::String yTickFormat;
@@ -195,6 +202,8 @@ struct RenderAxes {
     // Polar configuration
     bool thetaClockwise = false;
     keel::String thetaZeroLocation; // "right", "top", "left", "bottom"
+    bool hasRAxisLocation = false;
+    keel::f64 rAxisLocationDeg = 80.0;
 
     // 3-D camera view & colormap / colorbar
     keel::f64 viewAz = -37.5;

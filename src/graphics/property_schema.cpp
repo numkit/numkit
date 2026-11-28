@@ -13,6 +13,7 @@
 #include <keel/string.h>
 #include <keel/utf8.h>
 
+#include <numkit/graphics/figure_render.hpp>
 #include <numkit/graphics/property_schema.hpp>
 #include <numkit/value/error.hpp>
 
@@ -267,26 +268,6 @@ Value makeVec4(keel::f64 a, keel::f64 b, keel::f64 c, keel::f64 d, keel::Allocat
     out.doubleDataMut()[3] = d;
     return out;
 }
-
-// 16-anchor piecewise linear approximation of standard parula(256) colormap.
-inline constexpr keel::f64 kParulaAnchors[16][3] = {
-    {0.2422, 0.1504, 0.6603},
-    {0.2647, 0.2512, 0.8559},
-    {0.2810, 0.3228, 0.9579},
-    {0.1786, 0.4494, 0.9999},
-    {0.1453, 0.5625, 0.9355},
-    {0.0704, 0.6457, 0.8559},
-    {0.0258, 0.7136, 0.7798},
-    {0.1986, 0.7214, 0.6310},
-    {0.3482, 0.7424, 0.4910},
-    {0.5503, 0.7495, 0.3771},
-    {0.7330, 0.7322, 0.2738},
-    {0.8920, 0.7295, 0.2118},
-    {0.9950, 0.7862, 0.1967},
-    {0.9739, 0.8599, 0.1704},
-    {0.9600, 0.9234, 0.1306},
-    {0.9769, 0.9839, 0.0805},
-};
 
 } // anonymous namespace
 
@@ -804,15 +785,15 @@ bool lookupPaperSizeInches(keel::StringRef paperType, keel::f64 &widthOut, keel:
 
 Value makeDefaultParulaColormap(keel::Allocator *mr)
 {
-    Value out = Value::matrix(256, 3, ValueType::DOUBLE, mr);
+    keel::i32 nPal = 0;
+    const keel::u8 *pal = numkit::figrender::namedPalette("parula", nPal);
+    const keel::usize n = (nPal > 0) ? keel::as<keel::usize>(nPal) : 256u;
+    Value out = Value::matrix(n, 3, ValueType::DOUBLE, mr);
     keel::f64 *d = out.doubleDataMut();
-    for (keel::usize i = 0; i < 256; ++i) {
-        const keel::f64 t = keel::as<keel::f64>(i) * 15.0 / 255.0;
-        const keel::usize lo = keel::min<keel::usize>(keel::as<keel::usize>(t), 14u);
-        const keel::f64 frac = t - keel::as<keel::f64>(lo);
-        for (keel::usize c = 0; c < 3; ++c) {
-            d[i + c * 256] = kParulaAnchors[lo][c] * (1.0 - frac) + kParulaAnchors[lo + 1][c] * frac;
-        }
+    for (keel::usize i = 0; i < n; ++i) {
+        d[i + 0 * n] = keel::as<keel::f64>(pal[i * 3 + 0]) / 255.0;
+        d[i + 1 * n] = keel::as<keel::f64>(pal[i * 3 + 1]) / 255.0;
+        d[i + 2 * n] = keel::as<keel::f64>(pal[i * 3 + 2]) / 255.0;
     }
     return out;
 }

@@ -920,7 +920,7 @@ Value factoryDefaultPhase2(ClassId cls, keel::StringRef prop, keel::Allocator *m
         if (prop == "GridAlphaMode") return Value::fromString("auto", mr);
         if (prop == "MinorGridAlpha") return Value::scalar(0.15, mr);
         if (prop == "MinorGridAlphaMode") return Value::fromString("auto", mr);
-        if (prop == "Box") return Value::fromString("off", mr);
+        if (prop == "Box") return Value::fromString("on", mr);
         if (prop == "TickDir") return Value::fromString("in", mr);
         if (prop == "TickDirMode") return Value::fromString("auto", mr);
         if (prop == "ThetaGrid") return Value::fromString("on", mr);

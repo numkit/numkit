@@ -19,6 +19,8 @@ const keel::u8 *namedPalette(keel::StringRef name, keel::i32 &n);
 keel::Array<keel::f64> niceTicks(keel::f64 mn, keel::f64 mx, keel::i32 target = 10);
 keel::f64 niceTickStepForAxis(keel::f64 mn, keel::f64 mx, keel::f64 axisPt, bool isHorizontal) noexcept;
 keel::Array<keel::f64> niceTicksForAxis(keel::f64 mn, keel::f64 mx, keel::f64 axisPt, bool isHorizontal);
+keel::f64 projected3dAxisPt(keel::f64 plotWPt, keel::f64 plotHPt,
+                            keel::f64 azDeg, keel::f64 elDeg, char axisChar) noexcept;
 keel::Array<keel::f64> logTicks(keel::f64 mn, keel::f64 mx);
 keel::String tickLabel(keel::f64 v);
 

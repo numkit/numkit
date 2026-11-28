@@ -166,17 +166,26 @@ void projectDatasetStyle(const GraphicsScene &scene, NodeId cid,
         }
     }
 
-    if (scene.hasProperty(cid, "FaceColor") && extractRgb(scene.getProperty(cid, "FaceColor", mr), col)) {
-        ds.faceColor = col;
-        ds.hasFaceColor = true;
+    if (scene.hasProperty(cid, "FaceColor")) {
+        const Value fc = scene.getProperty(cid, "FaceColor", mr);
+        if (extractRgb(fc, col)) {
+            ds.faceColor = col;
+            ds.hasFaceColor = true;
+        } else if ((fc.isChar() || fc.isString()) && asciiEqualNoCase(fc.toString(), "none")) {
+            ds.faceNone = true;
+        }
     }
     if (scene.hasProperty(cid, "EdgeColor")) {
         const Value ec = scene.getProperty(cid, "EdgeColor", mr);
         if (extractRgb(ec, col)) {
             ds.edgeColor = col;
             ds.hasEdgeColor = true;
-        } else if ((ec.isChar() || ec.isString()) && asciiEqualNoCase(ec.toString(), "none")) {
-            ds.edgeNone = true;
+        } else if (ec.isChar() || ec.isString()) {
+            const keel::String s = ec.toString();
+            if (asciiEqualNoCase(s, "none"))
+                ds.edgeNone = true;
+            else if (asciiEqualNoCase(s, "flat"))
+                ds.edgeFlat = true;
         }
     }
     if (scene.hasProperty(cid, "FaceAlpha")) {
@@ -271,6 +280,15 @@ void projectOneAxes(const GraphicsScene &scene, NodeId axId, RenderAxes &dst, ke
             dst.thetaZeroLocation = scene.getProperty(axId, "ThetaZeroLocation", mr).toString();
             dst.thetaZeroLocation.to_ascii_lower_in_place();
         }
+        if (scene.hasProperty(axId, "RAxisLocationMode")
+            && asciiEqualNoCase(scene.getProperty(axId, "RAxisLocationMode", mr).toString(), "manual")
+            && scene.hasProperty(axId, "RAxisLocation")) {
+            const keel::f64 rl = scene.getProperty(axId, "RAxisLocation", mr).toScalar();
+            if (keel::is_finite(rl)) {
+                dst.hasRAxisLocation = true;
+                dst.rAxisLocationDeg = rl;
+            }
+        }
     } else {
         if (ax->xLabelId != kInvalidNodeId && scene.findNode(ax->xLabelId))
             dst.xlabel = scene.getProperty(ax->xLabelId, "String", mr).toString();
@@ -302,8 +320,10 @@ void projectOneAxes(const GraphicsScene &scene, NodeId axId, RenderAxes &dst, ke
         dst.xReverse = asciiEqualNoCase(scene.getProperty(axId, "XDir", mr).toString(), "reverse");
         dst.yReverse = asciiEqualNoCase(scene.getProperty(axId, "YDir", mr).toString(), "reverse");
         dst.boxOn = !asciiEqualNoCase(scene.getProperty(axId, "Box", mr).toString(), "off");
-        dst.gridMajor = asciiEqualNoCase(scene.getProperty(axId, "XGrid", mr).toString(), "on")
-                        || asciiEqualNoCase(scene.getProperty(axId, "YGrid", mr).toString(), "on");
+        dst.xGrid = asciiEqualNoCase(scene.getProperty(axId, "XGrid", mr).toString(), "on");
+        dst.yGrid = asciiEqualNoCase(scene.getProperty(axId, "YGrid", mr).toString(), "on");
+        dst.zGrid = asciiEqualNoCase(scene.getProperty(axId, "ZGrid", mr).toString(), "on");
+        dst.gridMajor = dst.xGrid || dst.yGrid;
         dst.gridMinor = asciiEqualNoCase(scene.getProperty(axId, "XMinorGrid", mr).toString(), "on")
                         || asciiEqualNoCase(scene.getProperty(axId, "YMinorGrid", mr).toString(), "on");
 
@@ -337,7 +357,8 @@ void projectOneAxes(const GraphicsScene &scene, NodeId axId, RenderAxes &dst, ke
             extractLimitPair(scene, ax->yAxisId, "Limits", mr, dst.hasYLim, dst.yLo, dst.yHi);
         else
             extractLimitPair(scene, axId, "YLim", mr, dst.hasYLim, dst.yLo, dst.yHi);
-        if (asciiEqualNoCase(scene.getProperty(axId, "ZLimMode", mr).toString(), "manual"))
+        const bool manualZLim = asciiEqualNoCase(scene.getProperty(axId, "ZLimMode", mr).toString(), "manual");
+        if (manualZLim || ax->boundsAnyZ)
             extractLimitPair(scene, axId, "ZLim", mr, dst.hasZLim, dst.zLo, dst.zHi);
         const bool manualCLim = scene.hasProperty(axId, "CLimMode")
             && asciiEqualNoCase(scene.getProperty(axId, "CLimMode", mr).toString(), "manual");
@@ -352,10 +373,14 @@ void projectOneAxes(const GraphicsScene &scene, NodeId axId, RenderAxes &dst, ke
         } else if (asciiEqualNoCase(scene.getProperty(axId, "YTickMode", mr).toString(), "manual")) {
             dst.yTicks = extractVec1D(scene.getProperty(axId, "YTick", mr));
         }
+        if (asciiEqualNoCase(scene.getProperty(axId, "ZTickMode", mr).toString(), "manual"))
+            dst.zTicks = extractVec1D(scene.getProperty(axId, "ZTick", mr));
         if (asciiEqualNoCase(scene.getProperty(axId, "XTickLabelMode", mr).toString(), "manual"))
             dst.xTickLabels = extractStringList(scene.getProperty(axId, "XTickLabel", mr));
         if (asciiEqualNoCase(scene.getProperty(axId, "YTickLabelMode", mr).toString(), "manual"))
             dst.yTickLabels = extractStringList(scene.getProperty(axId, "YTickLabel", mr));
+        if (asciiEqualNoCase(scene.getProperty(axId, "ZTickLabelMode", mr).toString(), "manual"))
+            dst.zTickLabels = extractStringList(scene.getProperty(axId, "ZTickLabel", mr));
 
         if (ax->xAxisId != kInvalidNodeId && scene.findNode(ax->xAxisId)
             && scene.hasProperty(ax->xAxisId, "TickLabelFormat")) {

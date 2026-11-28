@@ -1381,6 +1381,11 @@ void GraphicsScene::setProperty(NodeId id, keel::StringRef rawProp, const Value 
         if (prop == "View") {
             n->boundsValid = false;
             n->boundsScannedCount = 0;
+            if (!n->children.empty())
+                recomputeAxesAutoLimits(id, res);
+            recomputeAutoTicksForAxis(id, 'x', res);
+            recomputeAutoTicksForAxis(id, 'y', res);
+            recomputeAutoTicksForAxis(id, 'z', res);
         }
         // Sync Axes X/Y/Z properties to owned NumericRuler + auto-ticks + linked axes.
         const char axCh = (!prop.empty() && (prop[0] == 'X' || prop[0] == 'Y' || prop[0] == 'Z'))

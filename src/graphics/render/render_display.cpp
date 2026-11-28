@@ -133,6 +133,29 @@ keel::Array<keel::f64> niceTicksForAxis(keel::f64 mn, keel::f64 mx, keel::f64 ax
     return generateTicksForStep(mn, mx, step);
 }
 
+keel::f64 projected3dAxisPt(keel::f64 plotWPt, keel::f64 plotHPt,
+                            keel::f64 azDeg, keel::f64 elDeg, char axisChar) noexcept
+{
+    const keel::f64 w = (plotWPt > 0.0 && keel::is_finite(plotWPt)) ? plotWPt : 434.0;
+    const keel::f64 h = (plotHPt > 0.0 && keel::is_finite(plotHPt)) ? plotHPt : 342.0;
+    const keel::f64 az = azDeg * (keel::kPi / 180.0);
+    const keel::f64 el = elDeg * (keel::kPi / 180.0);
+    const keel::f64 cAz = keel::abs(keel::cos(az));
+    const keel::f64 sAz = keel::abs(keel::sin(az));
+    const keel::f64 cEl = keel::abs(keel::cos(el));
+    const keel::f64 sEl = keel::abs(keel::sin(el));
+    const keel::f64 spanX = keel::max(1e-6, cAz + sAz);
+    const keel::f64 spanY = keel::max(1e-6, (cAz + sAz) * sEl + cEl);
+    const keel::f64 scX = w / spanX;
+    const keel::f64 scY = h / spanY;
+    if (axisChar == 'z' || axisChar == 'Z')
+        return keel::max(56.0, cEl * scY);
+    const keel::f64 dx = ((axisChar == 'x' || axisChar == 'X') ? cAz : sAz) * scX;
+    const keel::f64 dy = ((axisChar == 'x' || axisChar == 'X') ? sAz : cAz) * sEl * scY;
+    const keel::f64 maxIntervals = keel::clamp(keel::max(dx / 52.0, dy / 22.0), 2.0, 8.0);
+    return maxIntervals * 28.0;
+}
+
 keel::Array<keel::f64> logTicks(keel::f64 mn, keel::f64 mx)
 {
     keel::Array<keel::f64> major;
@@ -899,7 +922,7 @@ void renderCartesianAxes(const RenderAxes &ax, Rect box, bool directPlotRect,
     }
 
     if (has3d)
-        render3dContent(ax, tf.plot, uiScale, out);
+        render3dContent(ax, tf.plot, uiScale, ptToPx, out);
     render2dSeries(ax, tf, uiScale, ptToPx, out);
 
     for (const auto &ds : ax.datasets) {
@@ -1343,7 +1366,7 @@ void renderLegend(const RenderAxes &ax, const Rect &plot,
         const keel::f64 outGap = 10.0 * uiScale;
         if (hasN && !hasE && !hasW) {
             lx = (plot.x0 + plot.x1 - wLegend) * 0.5;
-            const keel::f64 titleClear = (ax.title.empty() ? 8.0 : 22.0) * uiScale;
+            const keel::f64 titleClear = (ax.title.empty() ? 8.0 : 25.0) * uiScale;
             ly = plot.y0 - titleClear - hLegend;
         } else if (hasS && !hasE && !hasW) {
             lx = (plot.x0 + plot.x1 - wLegend) * 0.5;
@@ -1430,7 +1453,19 @@ keel::Array<Cmd> buildFigureDisplayList(const FigureState &fig, keel::i32 W, kee
     if (!fig.superTitle.empty()) {
         const keel::f64 stFS = (fig.superTitleFontSize > 0.0 ? fig.superTitleFontSize : 14.0) * ptToPx;
         const keel::f64 stTop = (fig.superTitleFromTiled ? 14.0 : 19.0) * uiScale;
-        addAlignedText(out, fig.superTitle, keel::as<keel::f64>(W) * 0.5, stTop,
+        keel::f64 stX = keel::as<keel::f64>(W) * 0.5;
+        if (fig.superTitleFromTiled && !fig.axes.empty()) {
+            keel::f64 minL = +keel::kInf, maxR = -keel::kInf;
+            for (const auto &ax : fig.axes) {
+                if (ax.hasPosition) {
+                    minL = keel::min(minL, ax.posLeft);
+                    maxR = keel::max(maxR, ax.posLeft + ax.posWidth);
+                }
+            }
+            if (maxR > minL)
+                stX = 0.5 * (minL + maxR) * keel::as<keel::f64>(W);
+        }
+        addAlignedText(out, fig.superTitle, stX, stTop,
                        stFS, kTextCol, RenderHAlign::Center, TextVAlign::Top, false, fig.superTitleBold);
         if (!fig.superTitleFromTiled)
             topShift = 21.0 * uiScale;
