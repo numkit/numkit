@@ -450,15 +450,21 @@ void renderAxesGrid(const RenderAxes &ax, const PlotTransform &tf,
     const keel::f64 xEps = (tf.xr.hi - tf.xr.lo) * 1e-6;
     const keel::f64 yEps = (tf.yr.hi - tf.yr.lo) * 1e-6;
     auto snapPx = [](keel::f64 p) noexcept { return keel::floor(p) + 0.5; };
-    if (ax.gridMinor) {
-        const keel::f64 minorW = keel::max(0.85, 0.75 * uiScale);
-        for (keel::f64 v : minorTickPositions(tf.xr, tx)) {
-            const keel::f64 px = snapPx(tf.X(v));
-            addLine(out, {px, px}, {tf.plot.y0, tf.plot.y1}, kMinorGridCol, minorW);
+    const bool drawMinorX = ax.gridMinor || (ax.gridMajor && tf.xr.log);
+    const bool drawMinorY = ax.gridMinor || (ax.gridMajor && tf.yr.log);
+    if (drawMinorX || drawMinorY) {
+        const keel::f64 minorW = keel::max(1.0, 0.85 * uiScale);
+        if (drawMinorX) {
+            for (keel::f64 v : minorTickPositions(tf.xr, tx)) {
+                const keel::f64 px = snapPx(tf.X(v));
+                addLine(out, {px, px}, {tf.plot.y0, tf.plot.y1}, kMinorGridCol, minorW, RenderLineStyle::Dotted);
+            }
         }
-        for (keel::f64 v : minorTickPositions(tf.yr, ty)) {
-            const keel::f64 py = snapPx(tf.Y(v));
-            addLine(out, {tf.plot.x0, tf.plot.x1}, {py, py}, kMinorGridCol, minorW);
+        if (drawMinorY) {
+            for (keel::f64 v : minorTickPositions(tf.yr, ty)) {
+                const keel::f64 py = snapPx(tf.Y(v));
+                addLine(out, {tf.plot.x0, tf.plot.x1}, {py, py}, kMinorGridCol, minorW, RenderLineStyle::Dotted);
+            }
         }
     }
     if (ax.gridMajor) {
@@ -494,8 +500,49 @@ void renderAxesChrome(const RenderAxes &ax, const PlotTransform &tf,
     const keel::f64 xEps = (tf.xr.hi - tf.xr.lo) * 1e-6;
     const keel::f64 yEps = (tf.yr.hi - tf.yr.lo) * 1e-6;
 
+    const RenderRgb leftYCol = (ax.yyEnabled && ax.hasYLeftColor) ? ax.yLeftColor : kAxisCol;
+    const RenderRgb leftYTextCol = (ax.yyEnabled && ax.hasYLeftColor) ? ax.yLeftColor : kTextCol;
+    const RenderRgb rightYCol = (ax.yyEnabled && ax.hasYRightColor) ? ax.yRightColor : kAxisCol;
+    const RenderRgb rightYTextCol = (ax.yyEnabled && ax.hasYRightColor) ? ax.yRightColor : kTextCol;
+
+    auto drawLogOrPlainTick = [&](keel::f64 v, bool isLogAxis, keel::StringRef explicitLab,
+                                  keel::f64 x, keel::f64 y, RenderRgb col,
+                                  RenderHAlign halign, TextVAlign valign) -> keel::f64 {
+        if (isLogAxis && explicitLab.empty() && v > 0.0) {
+            const keel::f64 lp = keel::log10(v);
+            const keel::i32 p = keel::as<keel::i32>(keel::round_i64(lp));
+            if (keel::abs(lp - keel::as<keel::f64>(p)) < 1e-4) {
+                char ebuf[32];
+                const keel::StringRef expStr = keel::format_i64_to(ebuf, p);
+                const keel::f64 expFS = tickFS * 0.72;
+                const keel::f64 wBase = measureTextWidthPx("10", tickFS, ax.fontBold);
+                const keel::f64 wExp = measureTextWidthPx(expStr, expFS, ax.fontBold);
+                const keel::f64 totalW = wBase + wExp;
+                keel::f64 bx = x;
+                if (halign == RenderHAlign::Center) bx = x - totalW * 0.5;
+                else if (halign == RenderHAlign::Right) bx = x - totalW;
+                keel::f64 baseY = y;
+                if (valign == TextVAlign::Top) baseY = y + tickCapH;
+                else if (valign == TextVAlign::Middle) baseY = y + tickCapH * 0.36;
+                addAlignedText(out, "10", bx, baseY, tickFS, col,
+                               RenderHAlign::Left, TextVAlign::Baseline, false, ax.fontBold, ax.fontName);
+                addAlignedText(out, expStr, bx + wBase, baseY - tickCapH * 0.48, expFS, col,
+                               RenderHAlign::Left, TextVAlign::Baseline, false, ax.fontBold, ax.fontName);
+                return totalW;
+            }
+        }
+        const keel::String lab = !explicitLab.empty() ? keel::String::from(explicitLab) : tickLabel(v);
+        return addAlignedText(out, lab, x, y, tickFS, col, halign, valign, false, ax.fontBold, ax.fontName);
+    };
+
     if (ax.axisVisible && !has3d) {
-        if (ax.boxOn) {
+        if (ax.yyEnabled) {
+            if (ax.boxOn)
+                addLine(out, {tf.plot.x0, tf.plot.x1}, {tf.plot.y0, tf.plot.y0}, kAxisCol, boxW);
+            addLine(out, {tf.plot.x0, tf.plot.x1}, {tf.plot.y1, tf.plot.y1}, kAxisCol, boxW);
+            addLine(out, {tf.plot.x0, tf.plot.x0}, {tf.plot.y0, tf.plot.y1}, leftYCol, boxW);
+            addLine(out, {tf.plot.x1, tf.plot.x1}, {tf.plot.y0, tf.plot.y1}, rightYCol, boxW);
+        } else if (ax.boxOn) {
             addLine(out, {tf.plot.x0, tf.plot.x1, tf.plot.x1, tf.plot.x0, tf.plot.x0},
                     {tf.plot.y0, tf.plot.y0, tf.plot.y1, tf.plot.y1, tf.plot.y0}, kAxisCol, boxW);
         } else {
@@ -503,16 +550,52 @@ void renderAxesChrome(const RenderAxes &ax, const PlotTransform &tf,
             addLine(out, {tf.plot.x0, tf.plot.x0}, {tf.plot.y0, tf.plot.y1}, kAxisCol, boxW);
         }
 
+        const keel::f64 plotWPt = (tf.plot.x1 - tf.plot.x0) / keel::max(uiScale, 1e-6);
+        const bool thinLogX = tf.xr.log && ax.xTickLabels.empty() && tx.size() >= 4
+                              && (plotWPt / keel::as<keel::f64>(tx.size() - 1) < 68.0);
         for (keel::usize k = 0; k < tx.size(); ++k) {
             const keel::f64 v = tx[k];
             if (v < tf.xr.lo - xEps || v > tf.xr.hi + xEps) continue;
             const keel::f64 p = tf.X(v);
             addLine(out, {p, p}, {tf.plot.y1, tf.plot.y1 - tickLen}, kAxisCol, boxW);
-            keel::String lab = (k < ax.xTickLabels.size()) ? ax.xTickLabels[k].clone() : tickLabel(v);
-            if (k >= ax.xTickLabels.size() && ax.xTickFormat.size() > 1 && ax.xTickFormat[0] == '%')
-                lab = formatTickSpec(ax.xTickFormat.as_ref(), v);
-            addAlignedText(out, lab, p, tf.plot.y1 + tickGap, tickFS, kTextCol,
-                           RenderHAlign::Center, TextVAlign::Top, false, ax.fontBold, ax.fontName);
+            if (thinLogX && (k % 2 == 1))
+                continue;
+            keel::String customLab;
+            if (k < ax.xTickLabels.size()) customLab = ax.xTickLabels[k].clone();
+            else if (ax.xTickFormat.size() > 1 && ax.xTickFormat[0] == '%')
+                customLab = formatTickSpec(ax.xTickFormat.as_ref(), v);
+            if (keel::abs(ax.xTickRotation) > 1e-3) {
+                const keel::String lab = !customLab.empty() ? customLab.clone() : tickLabel(v);
+                keel::String dec = decodeTexToUtf8(lab);
+                const keel::f64 tw = measureTextWidthPx(dec, tickFS, ax.fontBold);
+                const keel::f64 rad = ax.xTickRotation * (keel::kPi / 180.0);
+                const keel::f64 cs = keel::cos(rad), sn = keel::sin(rad);
+                const keel::f64 rotTopY = tf.plot.y1 + tickGap + 1.5 * uiScale;
+                keel::f64 ox = p, oy = rotTopY;
+                if (ax.xTickRotation > 0.0 && ax.xTickRotation < 180.0) {
+                    // Anchor visual top-right corner of rotated glyph box at (p, rotTopY).
+                    ox = p - tw * cs + tickCapH * sn;
+                    oy = rotTopY + tw * sn + tickCapH * cs;
+                } else {
+                    // Anchor visual top-left corner of rotated glyph box at (p, rotTopY).
+                    ox = p + tickCapH * sn;
+                    oy = rotTopY + tickCapH * cs;
+                }
+                Cmd cmd;
+                cmd.kind = Cmd::Kind::Text;
+                cmd.text = keel::move(dec);
+                cmd.x = ox; cmd.y = oy;
+                cmd.fontSize = tickFS;
+                cmd.color = kTextCol;
+                cmd.rotDeg = ax.xTickRotation;
+                cmd.rot90 = (keel::abs(ax.xTickRotation - 90.0) < 1e-3);
+                cmd.bold = ax.fontBold;
+                cmd.fontFamily = ax.fontName.clone();
+                out.push_back(keel::move(cmd));
+            } else {
+                drawLogOrPlainTick(v, tf.xr.log, customLab.as_ref(), p, tf.plot.y1 + tickGap,
+                                   kTextCol, RenderHAlign::Center, TextVAlign::Top);
+            }
         }
 
         keel::f64 maxYTickW = 0.0;
@@ -520,13 +603,13 @@ void renderAxesChrome(const RenderAxes &ax, const PlotTransform &tf,
             const keel::f64 v = ty[k];
             if (v < tf.yr.lo - yEps || v > tf.yr.hi + yEps) continue;
             const keel::f64 p = tf.Y(v);
-            addLine(out, {tf.plot.x0, tf.plot.x0 + tickLen}, {p, p}, kAxisCol, boxW);
-            keel::String lab = (k < ax.yTickLabels.size()) ? ax.yTickLabels[k].clone() : tickLabel(v);
-            if (k >= ax.yTickLabels.size() && ax.yTickFormat.size() > 1 && ax.yTickFormat[0] == '%')
-                lab = formatTickSpec(ax.yTickFormat.as_ref(), v);
-            const keel::f64 tw = addAlignedText(out, lab, tf.plot.x0 - tickGap, p, tickFS, kTextCol,
-                                                RenderHAlign::Right, TextVAlign::Middle, false,
-                                                ax.fontBold, ax.fontName);
+            addLine(out, {tf.plot.x0, tf.plot.x0 + tickLen}, {p, p}, leftYCol, boxW);
+            keel::String customLab;
+            if (k < ax.yTickLabels.size()) customLab = ax.yTickLabels[k].clone();
+            else if (ax.yTickFormat.size() > 1 && ax.yTickFormat[0] == '%')
+                customLab = formatTickSpec(ax.yTickFormat.as_ref(), v);
+            const keel::f64 tw = drawLogOrPlainTick(v, tf.yr.log, customLab.as_ref(), tf.plot.x0 - tickGap, p,
+                                                    leftYTextCol, RenderHAlign::Right, TextVAlign::Middle);
             if (tw > maxYTickW) maxYTickW = tw;
         }
 
@@ -537,15 +620,14 @@ void renderAxesChrome(const RenderAxes &ax, const PlotTransform &tf,
             keel::f64 maxY2W = 0.0;
             for (keel::f64 v : ty2) {
                 const keel::f64 p = tf.Y2(v);
-                addLine(out, {tf.plot.x1 - tickLen, tf.plot.x1}, {p, p}, kAxisCol, boxW);
-                const keel::f64 tw = addAlignedText(out, tickLabel(v), tf.plot.x1 + tickGap, p,
-                                                    tickFS, kTextCol, RenderHAlign::Left,
-                                                    TextVAlign::Middle, false, ax.fontBold, ax.fontName);
+                addLine(out, {tf.plot.x1 - tickLen, tf.plot.x1}, {p, p}, rightYCol, boxW);
+                const keel::f64 tw = drawLogOrPlainTick(v, tf.yr2.log, {}, tf.plot.x1 + tickGap, p,
+                                                        rightYTextCol, RenderHAlign::Left, TextVAlign::Middle);
                 if (tw > maxY2W) maxY2W = tw;
             }
             if (!ax.ylabel2.empty()) {
                 addAlignedText(out, ax.ylabel2, tf.plot.x1 + tickGap + maxY2W + 10.0 * uiScale + labelCapH,
-                               (tf.plot.y0 + tf.plot.y1) * 0.5, labelFS, kTextCol,
+                               (tf.plot.y0 + tf.plot.y1) * 0.5, labelFS, rightYTextCol,
                                RenderHAlign::Center, TextVAlign::Baseline, true, ax.fontBold, ax.fontName);
             }
         }
@@ -557,7 +639,7 @@ void renderAxesChrome(const RenderAxes &ax, const PlotTransform &tf,
         }
         if (!ax.ylabel.empty()) {
             addAlignedText(out, ax.ylabel, tf.plot.x0 - tickGap - maxYTickW - 10.0 * uiScale,
-                           (tf.plot.y0 + tf.plot.y1) * 0.5, labelFS, kTextCol,
+                           (tf.plot.y0 + tf.plot.y1) * 0.5, labelFS, leftYTextCol,
                            RenderHAlign::Center, TextVAlign::Baseline, true, ax.fontBold, ax.fontName);
         }
     }
@@ -689,9 +771,11 @@ void renderCartesianAxes(const RenderAxes &ax, Rect box, bool directPlotRect,
 
     Rect plot = box;
     if (directPlotRect) {
-        if (!ax.subtitle.empty() && plot.y0 < 45.0 * uiScale)
+        if (!ax.subtitle.empty() && plot.y0 < 45.0 * uiScale) {
             plot.y0 += 8.0 * uiScale;
-        if (ax.yyEnabled) plot.x1 -= 24.0 * uiScale;
+        } else if (ax.title.find('\n') != keel::kInvalidIndex && plot.y0 < 45.0 * uiScale) {
+            plot.y0 += 6.4 * uiScale;
+        }
     } else {
         keel::f64 ml = 64.0, mr = 14.0, mt = 20.0, mb = 48.0;
         if (!ax.title.empty()) mt += 18.0;
@@ -1008,6 +1092,67 @@ void addMarker(keel::Array<Cmd> &out, keel::f64 x, keel::f64 y, keel::f64 size,
     out.push_back(keel::move(cmd));
 }
 
+namespace {
+
+struct TexRun {
+    keel::String text;
+    keel::i8 script = 0; // 0 = normal, +1 = superscript, -1 = subscript
+};
+
+keel::Array<TexRun> parseTexScriptRuns(keel::StringRef line)
+{
+    keel::Array<TexRun> runs;
+    keel::String cur;
+    auto flushCur = [&]() {
+        if (!cur.empty()) {
+            runs.push_back(TexRun{keel::move(cur), 0});
+            cur = keel::String{};
+        }
+    };
+    keel::usize i = 0;
+    while (i < line.size()) {
+        if (line[i] == '\\' && i + 1 < line.size()
+            && (line[i + 1] == '^' || line[i + 1] == '_' || line[i + 1] == '{' || line[i + 1] == '}')) {
+            cur.push_back(line[i + 1]);
+            i += 2;
+            continue;
+        }
+        if ((line[i] == '^' || line[i] == '_') && i + 1 < line.size()) {
+            const keel::i8 sc = (line[i] == '^') ? 1 : -1;
+            keel::String body;
+            keel::usize next = i + 1;
+            if (line[next] == '{') {
+                ++next;
+                keel::i32 depth = 1;
+                const keel::usize start = next;
+                while (next < line.size() && depth > 0) {
+                    if (line[next] == '{') ++depth;
+                    else if (line[next] == '}') --depth;
+                    if (depth > 0) ++next;
+                }
+                body = keel::String::from(line.substr(start, next - start));
+                if (next < line.size() && line[next] == '}') ++next;
+            } else {
+                const keel::usize start = next;
+                (void)keel::utf8_decode_next(line, next);
+                body = keel::String::from(line.substr(start, next - start));
+            }
+            if (!body.empty()) {
+                flushCur();
+                runs.push_back(TexRun{keel::move(body), sc});
+                i = next;
+                continue;
+            }
+        }
+        cur.push_back(line[i]);
+        ++i;
+    }
+    flushCur();
+    return runs;
+}
+
+} // anonymous namespace
+
 keel::f64 addAlignedText(keel::Array<Cmd> &out, keel::StringRef rawText,
                          keel::f64 anchorX, keel::f64 anchorY,
                          keel::f64 fontSizePx, RenderRgb color,
@@ -1018,31 +1163,126 @@ keel::f64 addAlignedText(keel::Array<Cmd> &out, keel::StringRef rawText,
     keel::String decoded = decodeTexToUtf8(rawText);
     if (decoded.empty()) return 0.0;
 
-    const keel::f64 tw = measureTextWidthPx(decoded, fontSizePx, bold);
-    const keel::f64 capH = fontCapHeightPx(fontSizePx, bold);
-    keel::f64 x = anchorX, y = anchorY;
+    // Split on '\n' to support multiline titles, labels, and text() annotations.
+    keel::Array<keel::StringRef> lines;
+    keel::usize pos = 0;
+    while (pos <= decoded.size()) {
+        const keel::usize nl = decoded.find('\n', pos);
+        keel::StringRef seg = (nl == keel::kInvalidIndex)
+                                  ? decoded.substr(pos)
+                                  : decoded.substr(pos, nl - pos);
+        if (!seg.empty() && seg.back() == '\r')
+            seg = seg.substr(0, seg.size() - 1);
+        lines.push_back(seg);
+        if (nl == keel::kInvalidIndex)
+            break;
+        pos = nl + 1;
+    }
+    if (lines.empty())
+        return 0.0;
 
-    if (!rot90) {
-        if (halign == RenderHAlign::Center) x -= tw * 0.5;
-        else if (halign == RenderHAlign::Right) x -= tw;
-        if (valign == TextVAlign::Top) y += capH;
-        else if (valign == TextVAlign::Middle) y += capH * 0.36;
-    } else {
-        if (halign == RenderHAlign::Center) y += tw * 0.5;
-        else if (halign == RenderHAlign::Right) y += tw;
+    const keel::f64 capH = fontCapHeightPx(fontSizePx, bold);
+    const keel::f64 lineStep = fontSizePx * 1.32;
+    const keel::f64 nLines = keel::as<keel::f64>(lines.size());
+    keel::f64 maxTw = 0.0;
+
+    // When Baseline-aligned, lift the block if the bottom line has a subscript
+    // so the subscript descent does not intrude into the margin below.
+    keel::f64 baselineSubLift = 0.0;
+    if (valign == TextVAlign::Baseline) {
+        const keel::Array<TexRun> lastRuns = parseTexScriptRuns(lines.back());
+        for (const TexRun &r : lastRuns) {
+            if (r.script < 0) {
+                baselineSubLift = capH * 0.30;
+                break;
+            }
+        }
     }
 
-    Cmd cmd;
-    cmd.kind = Cmd::Kind::Text;
-    cmd.text = keel::move(decoded);
-    cmd.x = x; cmd.y = y;
-    cmd.fontSize = fontSizePx;
-    cmd.color = color;
-    cmd.rot90 = rot90;
-    cmd.bold = bold;
-    cmd.fontFamily = keel::String::from(family);
-    out.push_back(keel::move(cmd));
-    return tw;
+    for (keel::usize li = 0; li < lines.size(); ++li) {
+        const keel::Array<TexRun> runs = parseTexScriptRuns(lines[li]);
+        if (runs.empty())
+            continue;
+
+        keel::Array<keel::f64> runWidths;
+        runWidths.reserve(runs.size());
+        keel::f64 tw = 0.0;
+        for (const TexRun &r : runs) {
+            const keel::f64 rfs = (r.script != 0) ? (fontSizePx * 0.72) : fontSizePx;
+            const keel::f64 rw = measureTextWidthPx(r.text, rfs, bold);
+            runWidths.push_back(rw);
+            tw += rw;
+        }
+        if (tw > maxTw)
+            maxTw = tw;
+
+        keel::f64 lineOff = -baselineSubLift;
+        if (lines.size() > 1) {
+            const keel::f64 idxF = keel::as<keel::f64>(li);
+            if (valign == TextVAlign::Baseline)
+                lineOff += -(nLines - 1.0 - idxF) * lineStep;
+            else if (valign == TextVAlign::Top)
+                lineOff += idxF * lineStep;
+            else
+                lineOff += (idxF - 0.5 * (nLines - 1.0)) * lineStep;
+        }
+
+        keel::f64 x = anchorX, y = anchorY;
+        if (!rot90) {
+            if (halign == RenderHAlign::Center) x -= tw * 0.5;
+            else if (halign == RenderHAlign::Right) x -= tw;
+            if (valign == TextVAlign::Top) y += capH;
+            else if (valign == TextVAlign::Middle) y += capH * 0.36;
+            y += lineOff;
+
+            keel::f64 pen = 0.0;
+            for (keel::usize ri = 0; ri < runs.size(); ++ri) {
+                const TexRun &r = runs[ri];
+                const keel::f64 rfs = (r.script != 0) ? (fontSizePx * 0.72) : fontSizePx;
+                const keel::f64 dy = (r.script > 0) ? (-capH * 0.44)
+                                   : (r.script < 0) ? (capH * 0.28) : 0.0;
+                Cmd cmd;
+                cmd.kind = Cmd::Kind::Text;
+                cmd.text = r.text.clone();
+                cmd.x = x + pen;
+                cmd.y = y + dy;
+                cmd.fontSize = rfs;
+                cmd.color = color;
+                cmd.rot90 = false;
+                cmd.rotDeg = 0.0;
+                cmd.bold = bold;
+                cmd.fontFamily = keel::String::from(family);
+                out.push_back(keel::move(cmd));
+                pen += runWidths[ri];
+            }
+        } else {
+            if (halign == RenderHAlign::Center) y += tw * 0.5;
+            else if (halign == RenderHAlign::Right) y += tw;
+            x += lineOff;
+
+            keel::f64 pen = 0.0;
+            for (keel::usize ri = 0; ri < runs.size(); ++ri) {
+                const TexRun &r = runs[ri];
+                const keel::f64 rfs = (r.script != 0) ? (fontSizePx * 0.72) : fontSizePx;
+                const keel::f64 dx = (r.script > 0) ? (-capH * 0.44)
+                                   : (r.script < 0) ? (capH * 0.28) : 0.0;
+                Cmd cmd;
+                cmd.kind = Cmd::Kind::Text;
+                cmd.text = r.text.clone();
+                cmd.x = x + dx;
+                cmd.y = y - pen;
+                cmd.fontSize = rfs;
+                cmd.color = color;
+                cmd.rot90 = true;
+                cmd.rotDeg = 90.0;
+                cmd.bold = bold;
+                cmd.fontFamily = keel::String::from(family);
+                out.push_back(keel::move(cmd));
+                pen += runWidths[ri];
+            }
+        }
+    }
+    return maxTw;
 }
 
 void renderTitleAndSubtitle(const RenderAxes &ax, const Rect &plot,

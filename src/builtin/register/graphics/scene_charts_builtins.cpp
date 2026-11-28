@@ -295,6 +295,8 @@ void plotCore(keel::ArrayRef<Value> args, keel::usize nargout,
         }
 
         auto addOneLine = [&](const Value &xv, const Value &yv) {
+            if (xv.isEmpty() || yv.isEmpty())
+                return;
             const NodeId lid = scene.createChartNode(ClassId::Line, axId, true);
             if (GraphicsNode *ln = scene.findNode(lid)) {
                 ln->props.put(keel::String::from("XData", mr), xv);
@@ -365,6 +367,11 @@ void plotCore(keel::ArrayRef<Value> args, keel::usize nargout,
                 addOneLine(flattenToRowVec(xArg, mr), flattenToRowVec(yArg, mr));
             }
         }
+    }
+
+    if (created.empty() && clearOnReplace && !wasHoldOn) {
+        if (GraphicsNode *axn = scene.findNode(axId); axn && axn->classId == ClassId::Axes)
+            axn->props.put(keel::String::from("Box", mr), Value::fromString("off", mr));
     }
 
     if (created.empty() && !clearOnReplace) {
@@ -2722,6 +2729,47 @@ void imshow_scene_reg(keel::ArrayRef<Value> args, keel::usize nargout,
     Value dar = Value::matrix(1, 3, ValueType::DOUBLE, mr);
     dar.doubleDataMut()[0] = 1.0; dar.doubleDataMut()[1] = 1.0; dar.doubleDataMut()[2] = 1.0;
     scene.setProperty(axId, "DataAspectRatio", keel::move(dar), mr);
+    if (parentAx == kInvalidNodeId && !imgArg.isEmpty()) {
+        const NodeId figId = scene.containingFigure(axId);
+        const GraphicsNode *fn = scene.findNode(figId);
+        const GraphicsNode *axn = scene.findNode(axId);
+        bool singleStandaloneAxes = (fn && axn && axn->subplotRows == 0 && axn->parentId == figId);
+        if (singleStandaloneAxes) {
+            keel::usize axesCount = 0;
+            for (NodeId cid : fn->children) {
+                if (const GraphicsNode *cn = scene.findNode(cid);
+                    cn && (cn->classId == ClassId::Axes || cn->classId == ClassId::PolarAxes)) {
+                    ++axesCount;
+                }
+            }
+            singleStandaloneAxes = (axesCount == 1);
+        }
+        if (singleStandaloneAxes) {
+            const keel::f64 imgW = keel::as<keel::f64>(keel::max<keel::usize>(1, imgArg.dims().cols()));
+            const keel::f64 imgH = keel::as<keel::f64>(keel::max<keel::usize>(1, imgArg.dims().rows()));
+            const keel::f64 figW = keel::clamp(imgW + 168.0, 328.0, 1200.0);
+            const keel::f64 figH = keel::clamp(imgH + 82.0, 202.0, 900.0);
+            keel::f64 dispW = imgW, dispH = imgH;
+            const keel::f64 maxW = figW - 60.0, maxH = figH - 60.0;
+            if (dispW > maxW || dispH > maxH) {
+                const keel::f64 sc = keel::min(maxW / dispW, maxH / dispH);
+                dispW *= sc; dispH *= sc;
+            }
+            const Value curFp = scene.getProperty(figId, "Position", mr);
+            Value newFp = Value::matrix(1, 4, ValueType::DOUBLE, mr);
+            newFp.doubleDataMut()[0] = (curFp.numel() >= 1) ? curFp.elemAsDouble(0) : 50.0;
+            newFp.doubleDataMut()[1] = (curFp.numel() >= 2) ? curFp.elemAsDouble(1) : 50.0;
+            newFp.doubleDataMut()[2] = figW;
+            newFp.doubleDataMut()[3] = figH;
+            scene.setProperty(figId, "Position", keel::move(newFp), mr);
+            Value axPos = Value::matrix(1, 4, ValueType::DOUBLE, mr);
+            axPos.doubleDataMut()[0] = (figW - dispW) / (2.0 * figW);
+            axPos.doubleDataMut()[1] = (figH - dispH + 32.0) / (2.0 * figH);
+            axPos.doubleDataMut()[2] = dispW / figW;
+            axPos.doubleDataMut()[3] = dispH / figH;
+            scene.setProperty(axId, "Position", keel::move(axPos), mr);
+        }
+    }
     if (!cmapArg.isEmpty())
         scene.setProperty(axId, "Colormap", cmapArg, mr);
 

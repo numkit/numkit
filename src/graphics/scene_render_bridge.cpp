@@ -285,12 +285,20 @@ void projectOneAxes(const GraphicsScene &scene, NodeId axId, RenderAxes &dst, ke
             extractLimitPair(scene, ax->yAxisRightId, "Limits", mr, dst.hasY2Lim, dst.y2Lo, dst.y2Hi);
             if (scene.hasProperty(ax->yAxisRightId, "Scale"))
                 dst.y2Log = asciiEqualNoCase(scene.getProperty(ax->yAxisRightId, "Scale", mr).toString(), "log");
+            if (extractRgb(scene.getProperty(ax->yAxisRightId, "Color", mr), dst.yRightColor))
+                dst.hasYRightColor = true;
+            if (ax->yAxisId != kInvalidNodeId && scene.findNode(ax->yAxisId)
+                && extractRgb(scene.getProperty(ax->yAxisId, "Color", mr), dst.yLeftColor)) {
+                dst.hasYLeftColor = true;
+            }
         }
         if (ax->zLabelId != kInvalidNodeId && scene.findNode(ax->zLabelId))
             dst.zlabel = scene.getProperty(ax->zLabelId, "String", mr).toString();
 
         dst.xLog = asciiEqualNoCase(scene.getProperty(axId, "XScale", mr).toString(), "log");
-        dst.yLog = asciiEqualNoCase(scene.getProperty(axId, "YScale", mr).toString(), "log");
+        dst.yLog = (dst.yyEnabled && ax->yAxisId != kInvalidNodeId && scene.findNode(ax->yAxisId))
+                       ? asciiEqualNoCase(scene.getProperty(ax->yAxisId, "Scale", mr).toString(), "log")
+                       : asciiEqualNoCase(scene.getProperty(axId, "YScale", mr).toString(), "log");
         dst.xReverse = asciiEqualNoCase(scene.getProperty(axId, "XDir", mr).toString(), "reverse");
         dst.yReverse = asciiEqualNoCase(scene.getProperty(axId, "YDir", mr).toString(), "reverse");
         dst.boxOn = !asciiEqualNoCase(scene.getProperty(axId, "Box", mr).toString(), "off");
@@ -325,7 +333,10 @@ void projectOneAxes(const GraphicsScene &scene, NodeId axId, RenderAxes &dst, ke
         }
 
         extractLimitPair(scene, axId, "XLim", mr, dst.hasXLim, dst.xLo, dst.xHi);
-        extractLimitPair(scene, axId, "YLim", mr, dst.hasYLim, dst.yLo, dst.yHi);
+        if (dst.yyEnabled && ax->yAxisId != kInvalidNodeId && scene.findNode(ax->yAxisId))
+            extractLimitPair(scene, ax->yAxisId, "Limits", mr, dst.hasYLim, dst.yLo, dst.yHi);
+        else
+            extractLimitPair(scene, axId, "YLim", mr, dst.hasYLim, dst.yLo, dst.yHi);
         if (asciiEqualNoCase(scene.getProperty(axId, "ZLimMode", mr).toString(), "manual"))
             extractLimitPair(scene, axId, "ZLim", mr, dst.hasZLim, dst.zLo, dst.zHi);
         const bool manualCLim = scene.hasProperty(axId, "CLimMode")
@@ -335,8 +346,12 @@ void projectOneAxes(const GraphicsScene &scene, NodeId axId, RenderAxes &dst, ke
 
         if (asciiEqualNoCase(scene.getProperty(axId, "XTickMode", mr).toString(), "manual"))
             dst.xTicks = extractVec1D(scene.getProperty(axId, "XTick", mr));
-        if (asciiEqualNoCase(scene.getProperty(axId, "YTickMode", mr).toString(), "manual"))
+        if (dst.yyEnabled && ax->yAxisId != kInvalidNodeId && scene.findNode(ax->yAxisId)) {
+            if (asciiEqualNoCase(scene.getProperty(ax->yAxisId, "TickValuesMode", mr).toString(), "manual"))
+                dst.yTicks = extractVec1D(scene.getProperty(ax->yAxisId, "TickValues", mr));
+        } else if (asciiEqualNoCase(scene.getProperty(axId, "YTickMode", mr).toString(), "manual")) {
             dst.yTicks = extractVec1D(scene.getProperty(axId, "YTick", mr));
+        }
         if (asciiEqualNoCase(scene.getProperty(axId, "XTickLabelMode", mr).toString(), "manual"))
             dst.xTickLabels = extractStringList(scene.getProperty(axId, "XTickLabel", mr));
         if (asciiEqualNoCase(scene.getProperty(axId, "YTickLabelMode", mr).toString(), "manual"))
@@ -353,6 +368,14 @@ void projectOneAxes(const GraphicsScene &scene, NodeId axId, RenderAxes &dst, ke
             const keel::String fmt = scene.getProperty(ax->yAxisId, "TickLabelFormat", mr).toString();
             if (!fmt.empty() && fmt != "%g")
                 dst.yTickFormat = fmt.clone();
+        }
+        if (scene.hasProperty(axId, "XTickLabelRotation")) {
+            const keel::f64 ang = scene.getProperty(axId, "XTickLabelRotation", mr).toScalar();
+            if (keel::is_finite(ang)) dst.xTickRotation = ang;
+        }
+        if (scene.hasProperty(axId, "YTickLabelRotation")) {
+            const keel::f64 ang = scene.getProperty(axId, "YTickLabelRotation", mr).toScalar();
+            if (keel::is_finite(ang)) dst.yTickRotation = ang;
         }
 
         if (scene.hasProperty(axId, "View")) {

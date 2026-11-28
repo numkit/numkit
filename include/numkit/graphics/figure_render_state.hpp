@@ -170,6 +170,8 @@ struct RenderAxes {
     keel::Array<keel::String> thetaTickLabels;
     keel::String xTickFormat;
     keel::String yTickFormat;
+    keel::f64 xTickRotation = 0.0;
+    keel::f64 yTickRotation = 0.0;
 
     // Axis scale, direction, aspect ratio, dual Y
     bool xLog = false;
@@ -185,6 +187,10 @@ struct RenderAxes {
     keel::f64 plotBoxAspectX = 1.0;
     keel::f64 plotBoxAspectY = 1.0;
     bool yyEnabled = false;
+    bool hasYLeftColor = false;
+    RenderRgb yLeftColor{0x26, 0x26, 0x26};
+    bool hasYRightColor = false;
+    RenderRgb yRightColor{0x26, 0x26, 0x26};
 
     // Polar configuration
     bool thetaClockwise = false;

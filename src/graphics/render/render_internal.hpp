@@ -18,7 +18,7 @@ namespace numkit::figrender::detail {
 
 inline constexpr RenderRgb kAxisCol(0x26, 0x26, 0x26);
 inline constexpr RenderRgb kGridCol(0xde, 0xde, 0xde);
-inline constexpr RenderRgb kMinorGridCol(0xe8, 0xe8, 0xe8);
+inline constexpr RenderRgb kMinorGridCol(0xd4, 0xd4, 0xd4);
 inline constexpr RenderRgb kTextCol(0x18, 0x18, 0x18);
 
 struct Rect {
@@ -92,6 +92,7 @@ struct Cmd {
     keel::f64 x = 0.0;              // Text baseline anchor / Mark center
     keel::f64 y = 0.0;
     bool rot90 = false;             // Text rotated 90 deg CCW
+    keel::f64 rotDeg = 0.0;         // General text rotation in degrees CCW (0 = horizontal)
     bool bold = false;
     keel::String fontFamily;
 

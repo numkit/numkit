@@ -131,8 +131,10 @@ keel::String renderFigureSvg(const FigureState &fig, keel::i32 W, keel::i32 H,
             if (c.bold)
                 s.append(" font-weight=\"bold\"");
             s.append(" fill=\""); s.append(detail::rgbHex(c.color)); s.push_back('"');
-            if (c.rot90) {
-                s.append(" transform=\"rotate(-90 ");
+            const keel::f64 deg = (keel::abs(c.rotDeg) > 1e-3) ? c.rotDeg : (c.rot90 ? 90.0 : 0.0);
+            if (keel::abs(deg) > 1e-3) {
+                s.append(" transform=\"rotate(");
+                appendFixed(s, -deg); s.push_back(' ');
                 appendFixed(s, c.x); s.push_back(' '); appendFixed(s, c.y);
                 s.append(")\"");
             }
@@ -258,9 +260,10 @@ keel::String renderFigureEps(const FigureState &fig, keel::i32 W, keel::i32 H)
         } else if (c.kind == Cmd::Kind::Text) {
             const keel::String escaped = escapePsPdf(c.text);
             const char *psFont = c.bold ? "/Helvetica-Bold" : "/Helvetica";
-            if (c.rot90) {
-                keel::format_into(s, "gsave {:.1f} {:.1f} translate 90 rotate {} findfont {:.1f} scalefont setfont 0 0 moveto ({}) show grestore\n",
-                                  c.x, keel::as<keel::f64>(H) - c.y, psFont, c.fontSize, escaped);
+            const keel::f64 deg = (keel::abs(c.rotDeg) > 1e-3) ? c.rotDeg : (c.rot90 ? 90.0 : 0.0);
+            if (keel::abs(deg) > 1e-3) {
+                keel::format_into(s, "gsave {:.1f} {:.1f} translate {:.2f} rotate {} findfont {:.1f} scalefont setfont 0 0 moveto ({}) show grestore\n",
+                                  c.x, keel::as<keel::f64>(H) - c.y, deg, psFont, c.fontSize, escaped);
             } else {
                 keel::format_into(s, "{} findfont {:.1f} scalefont setfont {:.1f} {:.1f} moveto ({}) show\n",
                                   psFont, c.fontSize, c.x, keel::as<keel::f64>(H) - c.y, escaped);
@@ -362,10 +365,17 @@ keel::String renderFigurePdf(const FigureState &fig, keel::i32 W, keel::i32 H)
         } else if (c.kind == Cmd::Kind::Text) {
             const keel::String escaped = escapePsPdf(c.text);
             const keel::f64 py = keel::as<keel::f64>(H) - c.y;
-            if (c.rot90) {
+            const keel::f64 deg = (keel::abs(c.rotDeg) > 1e-3) ? c.rotDeg : (c.rot90 ? 90.0 : 0.0);
+            if (keel::abs(deg - 90.0) < 1e-3) {
                 keel::format_into(stream,
                     "BT /F1 {:.1f} Tf {:.3f} {:.3f} {:.3f} rg 0 1 -1 0 {:.1f} {:.1f} Tm ({}) Tj ET\n",
                     c.fontSize, r, g, b, c.x, py, escaped);
+            } else if (keel::abs(deg) > 1e-3) {
+                const keel::f64 rad = deg * (keel::kPi / 180.0);
+                const keel::f64 cs = keel::cos(rad), sn = keel::sin(rad);
+                keel::format_into(stream,
+                    "BT /F1 {:.1f} Tf {:.3f} {:.3f} {:.3f} rg {:.4f} {:.4f} {:.4f} {:.4f} {:.1f} {:.1f} Tm ({}) Tj ET\n",
+                    c.fontSize, r, g, b, cs, sn, -sn, cs, c.x, py, escaped);
             } else {
                 keel::format_into(stream,
                     "BT /F1 {:.1f} Tf {:.3f} {:.3f} {:.3f} rg {:.1f} {:.1f} Td ({}) Tj ET\n",

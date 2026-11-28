@@ -318,19 +318,29 @@ void GraphicsScene::setYYAxisSide(NodeId axId, bool rightSide)
     if (ax->yAxisRightId == kInvalidNodeId) {
         const NodeId rRuler = allocateNode(ClassId::NumericRuler, kInvalidNodeId);
         const NodeId rLbl   = allocateNode(ClassId::Text, kInvalidNodeId);
+        const Value leftCol  = makeVec3Local(0.0, 0.447, 0.741, mr_);
+        const Value rightCol = makeVec3Local(0.85, 0.325, 0.098, mr_);
         if (GraphicsNode *rn = findNode(rRuler)) {
             rn->ownerAxesId = axId;
             rn->rulerAxis = 'Y';
             rn->xLabelId = rLbl;
+            rn->props.put(keel::String::from("Color", mr_), rightCol);
         }
         if (GraphicsNode *ln = findNode(rLbl)) {
             ln->ownerAxesId = axId;
             ln->parentId = axId;
             ln->props.put(keel::String::from("FontSize", mr_), Value::scalar(11.0, mr_));
+            ln->props.put(keel::String::from("Color", mr_), rightCol);
         }
         if (GraphicsNode *ax2 = findNode(axId)) {
             ax2->yAxisRightId = rRuler;
             ax2->yLabelRightId = rLbl;
+            ax2->props.put(keel::String::from("Box", mr_), Value::fromString("on", mr_));
+            ax2->props.put(keel::String::from("YColor", mr_), leftCol);
+            if (GraphicsNode *lr = findNode(ax2->yAxisId))
+                lr->props.put(keel::String::from("Color", mr_), leftCol);
+            if (GraphicsNode *ll = findNode(ax2->yLabelId))
+                ll->props.put(keel::String::from("Color", mr_), leftCol);
         }
     }
     if (GraphicsNode *ax3 = findNode(axId)) {

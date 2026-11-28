@@ -73,8 +73,19 @@ void computeNiceLimitRange(keel::f64 dmin, keel::f64 dmax, keel::StringRef metho
         return;
     }
     if (isLog && dmin > 0.0 && dmax > dmin) {
-        loOut = keel::pow(10.0, keel::floor(keel::log10(dmin)));
-        hiOut = keel::pow(10.0, keel::ceil(keel::log10(dmax)));
+        const keel::f64 lmin = keel::log10(dmin);
+        const keel::f64 lmax = keel::log10(dmax);
+        const keel::f64 lspan = lmax - lmin;
+        const keel::f64 pLo = keel::floor(lmin + 1e-12);
+        const keel::f64 pHi = keel::ceil(lmax - 1e-12);
+        if (lspan > 1e-9) {
+            constexpr keel::f64 kMaxLogSnapFrac = 0.21;
+            loOut = ((lmin - pLo) <= kMaxLogSnapFrac * lspan + 1e-9) ? keel::pow(10.0, pLo) : dmin;
+            hiOut = ((pHi - lmax) <= kMaxLogSnapFrac * lspan + 1e-9) ? keel::pow(10.0, pHi) : dmax;
+        } else {
+            loOut = keel::pow(10.0, pLo);
+            hiOut = keel::pow(10.0, pHi);
+        }
         if (hiOut <= loOut) hiOut = loOut * 10.0;
         return;
     }
@@ -304,6 +315,12 @@ void GraphicsScene::recomputeAxesAutoLimits(NodeId axId, keel::Allocator *mr)
     bool hasNonQuiverChart = false;
     bool hasContour = false;
     bool hasNonContourChart = false;
+    bool hasStem = false;
+    bool hasNonStemChart = false;
+    const bool hasDualY = (ax->yAxisRightId != kInvalidNodeId);
+    const char activeYSide = ax->yyRightActive ? 'Y' : '\0';
+    const bool xIsLog = asciiEqualNoCase(getProperty(axId, "XScale", res).toString(), "log");
+    const bool yIsLog = asciiEqualNoCase(getProperty(axId, "YScale", res).toString(), "log");
     for (NodeId cid : ax->children) {
         const GraphicsNode *ch = findNode(cid);
         if (!ch || !isChartClass(ch->classId))
@@ -318,10 +335,13 @@ void GraphicsScene::recomputeAxesAutoLimits(NodeId axId, keel::Allocator *mr)
         else hasNonQuiverChart = true;
         if (ch->classId == ClassId::Contour) hasContour = true;
         else hasNonContourChart = true;
+        if (ch->classId == ClassId::Stem) hasStem = true;
+        else hasNonStemChart = true;
     }
 
     // Cartesian Axes (incremental scan when new children are appended under hold-on)
-    const bool incremental = !hasAnyBarOrArea && ax->boundsValid && ax->children.size() >= ax->boundsScannedCount;
+    const bool incremental = !hasAnyBarOrArea && !hasDualY && !xIsLog && !yIsLog
+                             && ax->boundsValid && ax->children.size() >= ax->boundsScannedCount;
     keel::f64 xmin = incremental ? ax->boundsXMin : 0.0;
     keel::f64 xmax = incremental ? ax->boundsXMax : 0.0;
     bool anyX = incremental ? ax->boundsAnyX : false;
@@ -478,10 +498,37 @@ void GraphicsScene::recomputeAxesAutoLimits(NodeId axId, keel::Allocator *mr)
             continue;
         }
 
-        if (const Value *xd = ch->props.get("XData"))
-            scanNumericBounds(*xd, xmin, xmax, anyX);
-        if (const Value *yd = ch->props.get("YData"))
-            scanNumericBounds(*yd, ymin, ymax, anyY);
+        const bool countYForThisChild = (!hasDualY || ch->rulerAxis == activeYSide);
+        const Value *xd = ch->props.get("XData");
+        const Value *yd = ch->props.get("YData");
+        const bool isPairedXY = (ch->classId == ClassId::Line || ch->classId == ClassId::Scatter
+                                 || ch->classId == ClassId::Stem || ch->classId == ClassId::Stair
+                                 || ch->classId == ClassId::ErrorBar
+                                 || ch->classId == ClassId::FunctionLine
+                                 || ch->classId == ClassId::ParameterizedFunctionLine);
+        if (isPairedXY && xd && yd && !xd->isEmpty() && !yd->isEmpty()
+            && xd->numel() == yd->numel()) {
+            const keel::usize np = xd->numel();
+            for (keel::usize k = 0; k < np; ++k) {
+                const keel::f64 xv = xd->elemAsDouble(k);
+                const keel::f64 yv = yd->elemAsDouble(k);
+                if (!keel::is_finite(xv) || !keel::is_finite(yv))
+                    continue;
+                if (xIsLog && !(xv > 0.0))
+                    continue;
+                if (countYForThisChild && yIsLog && !(yv > 0.0))
+                    continue;
+                if (!anyX) { xmin = xmax = xv; anyX = true; }
+                else { xmin = keel::min(xmin, xv); xmax = keel::max(xmax, xv); }
+                if (countYForThisChild) {
+                    if (!anyY) { ymin = ymax = yv; anyY = true; }
+                    else { ymin = keel::min(ymin, yv); ymax = keel::max(ymax, yv); }
+                }
+            }
+        } else {
+            if (xd) scanNumericBounds(*xd, xmin, xmax, anyX);
+            if (yd && countYForThisChild) scanNumericBounds(*yd, ymin, ymax, anyY);
+        }
         if (const Value *zd = ch->props.get("ZData")) {
             if (ch->classId == ClassId::Contour) {
                 scanNumericBounds(*zd, cmin, cmax, anyC);
@@ -810,10 +857,12 @@ void GraphicsScene::recomputeAxesAutoLimits(NodeId axId, keel::Allocator *mr)
         Value lv = Value::matrix(1, 2, ValueType::DOUBLE, res);
         lv.doubleDataMut()[0] = lo;
         lv.doubleDataMut()[1] = hi;
-        ax->props.put(keel::String::from(limP, mr_), lv);
+        const bool routeRight = (axisChar == 'y' && ax->yyRightActive && ax->yAxisRightId != kInvalidNodeId);
+        if (!routeRight)
+            ax->props.put(keel::String::from(limP, mr_), lv);
         // Sync to owned ruler WITHOUT flipping LimitsMode to 'manual'.
         const NodeId rid = (axisChar == 'x') ? ax->xAxisId
-                         : (axisChar == 'y' ? (ax->yyRightActive && ax->yAxisRightId != kInvalidNodeId ? ax->yAxisRightId : ax->yAxisId)
+                         : (axisChar == 'y' ? (routeRight ? ax->yAxisRightId : ax->yAxisId)
                                             : (axisChar == 'z' ? ax->zAxisId : kInvalidNodeId));
         if (GraphicsNode *rn = findNode(rid))
             rn->props.put(keel::String::from("Limits", mr_), lv);
@@ -829,7 +878,15 @@ void GraphicsScene::recomputeAxesAutoLimits(NodeId axId, keel::Allocator *mr)
     const bool histOnlyX = (hasHistogram && !hasNonHistChart);
     const bool quiverOnly = (hasQuiver && !hasNonQuiverChart);
     const bool contourOnly = (hasContour && !hasNonContourChart);
-    applyAxis('x', "XLim", "XLimMode", (imageOnlyTight || barCatAxisX || histOnlyX || quiverOnly || contourOnly) ? nullptr : "XLimitMethod", "XScale", xmin, xmax, anyX);
+    const bool stemOnlyX = (hasStem && !hasNonStemChart && anyX && xmax > xmin
+                            && asciiEqualNoCase(getProperty(axId, "XLimitMethod", res).toString(), "tickaligned"));
+    keel::f64 xLoIn = xmin, xHiIn = xmax;
+    if (stemOnlyX) {
+        const keel::f64 pad = (xmax - xmin) * 0.0615385;
+        xLoIn = xmin - pad;
+        xHiIn = xmax + pad;
+    }
+    applyAxis('x', "XLim", "XLimMode", (imageOnlyTight || barCatAxisX || histOnlyX || quiverOnly || contourOnly || stemOnlyX) ? nullptr : "XLimitMethod", "XScale", xLoIn, xHiIn, anyX);
     applyAxis('y', "YLim", "YLimMode", (imageOnlyTight || barCatAxisY || quiverOnly || contourOnly) ? nullptr : "YLimitMethod", "YScale", ymin, ymax, anyY);
 
     // When DataAspectRatioMode is 'manual' (e.g. axis equal) with auto non-tight limits

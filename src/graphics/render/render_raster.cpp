@@ -258,8 +258,15 @@ public:
     }
 
     void text(keel::f64 x, keel::f64 y, keel::StringRef s, keel::f64 fontSize,
-              RenderRgb c, bool rot90, bool bold)
+              RenderRgb c, bool rot90, keel::f64 rotDeg, bool bold)
     {
+        const keel::f64 deg = (keel::abs(rotDeg) > 1e-4) ? rotDeg : (rot90 ? 90.0 : 0.0);
+        const bool isHoriz = (keel::abs(deg) < 1e-4);
+        const bool isExact90 = (keel::abs(deg - 90.0) < 1e-4);
+        const keel::f64 rad = deg * (keel::kPi / 180.0);
+        const keel::f64 cs = keel::cos(rad);
+        const keel::f64 sn = keel::sin(rad);
+
         bool synthBold = false;
         const keel::font::FontFace *face = detail::getPlotFontFace(bold, synthBold);
         if (face) {
@@ -284,7 +291,7 @@ public:
                 if (face->rasterize(gid, sz, opts, glyphBm_, &fontScratch_)) {
                     if (!glyphBm_.empty && glyphBm_.width > 0 && glyphBm_.height > 0) {
                         const keel::i32 penI = keel::as<keel::i32>(keel::round_i64(pen));
-                        if (!rot90) {
+                        if (isHoriz) {
                             const keel::i32 dstX0 = originX + penI + glyphBm_.bearingX;
                             const keel::i32 dstY0 = originY - glyphBm_.bearingY;
                             for (keel::u16 row = 0; row < glyphBm_.height; ++row) {
@@ -295,7 +302,7 @@ public:
                                         blendPx(dstX0 + col, dstY0 + row, c, cov);
                                 }
                             }
-                        } else {
+                        } else if (isExact90) {
                             for (keel::u16 row = 0; row < glyphBm_.height; ++row) {
                                 const keel::i32 v = -glyphBm_.bearingY + keel::as<keel::i32>(row);
                                 const keel::i32 sx = originX + v;
@@ -306,6 +313,53 @@ public:
                                         const keel::i32 u = penI + glyphBm_.bearingX + keel::as<keel::i32>(col);
                                         blendPx(sx, originY - u, c, cov);
                                     }
+                                }
+                            }
+                        } else {
+                            // Arbitrary rotation via inverse-mapped bilinear sampling of glyph bitmap.
+                            const keel::f64 u0 = pen + keel::as<keel::f64>(glyphBm_.bearingX);
+                            const keel::f64 v0 = -keel::as<keel::f64>(glyphBm_.bearingY);
+                            const keel::f64 gw = keel::as<keel::f64>(glyphBm_.width);
+                            const keel::f64 gh = keel::as<keel::f64>(glyphBm_.height);
+                            const keel::f64 cu[4] = {u0, u0 + gw, u0 + gw, u0};
+                            const keel::f64 cv[4] = {v0, v0, v0 + gh, v0 + gh};
+                            keel::f64 bx0 = 1e30, bx1 = -1e30, by0 = 1e30, by1 = -1e30;
+                            for (keel::usize ci = 0; ci < 4; ++ci) {
+                                const keel::f64 gx = x + cu[ci] * cs + cv[ci] * sn;
+                                const keel::f64 gy = y - cu[ci] * sn + cv[ci] * cs;
+                                bx0 = keel::min(bx0, gx); bx1 = keel::max(bx1, gx);
+                                by0 = keel::min(by0, gy); by1 = keel::max(by1, gy);
+                            }
+                            const keel::i32 ix0 = keel::max(0, keel::as<keel::i32>(keel::floor(bx0)) - 1);
+                            const keel::i32 ix1 = keel::min(w_ - 1, keel::as<keel::i32>(keel::ceil(bx1)) + 1);
+                            const keel::i32 iy0 = keel::max(0, keel::as<keel::i32>(keel::floor(by0)) - 1);
+                            const keel::i32 iy1 = keel::min(h_ - 1, keel::as<keel::i32>(keel::ceil(by1)) + 1);
+                            auto sampleBm = [&](keel::i32 gx, keel::i32 gy) noexcept -> keel::f64 {
+                                if (gx < 0 || gy < 0 || gx >= glyphBm_.width || gy >= glyphBm_.height)
+                                    return 0.0;
+                                return keel::as<keel::f64>(glyphBm_.pixels[keel::as<keel::usize>(gy) * glyphBm_.strideBytes
+                                                                           + keel::as<keel::usize>(gx)]);
+                            };
+                            for (keel::i32 py = iy0; py <= iy1; ++py) {
+                                const keel::f64 dy = (keel::as<keel::f64>(py) + 0.5) - y;
+                                for (keel::i32 pxI = ix0; pxI <= ix1; ++pxI) {
+                                    const keel::f64 dx = (keel::as<keel::f64>(pxI) + 0.5) - x;
+                                    const keel::f64 u = dx * cs - dy * sn - u0 - 0.5;
+                                    const keel::f64 v = dx * sn + dy * cs - v0 - 0.5;
+                                    if (u < -1.0 || v < -1.0 || u > gw || v > gh)
+                                        continue;
+                                    const keel::i32 gxi = keel::as<keel::i32>(keel::floor(u));
+                                    const keel::i32 gyi = keel::as<keel::i32>(keel::floor(v));
+                                    const keel::f64 fx = u - keel::as<keel::f64>(gxi);
+                                    const keel::f64 fy = v - keel::as<keel::f64>(gyi);
+                                    const keel::f64 cov =
+                                        (1.0 - fx) * (1.0 - fy) * sampleBm(gxi, gyi)
+                                        + fx * (1.0 - fy) * sampleBm(gxi + 1, gyi)
+                                        + (1.0 - fx) * fy * sampleBm(gxi, gyi + 1)
+                                        + fx * fy * sampleBm(gxi + 1, gyi + 1);
+                                    const keel::i64 a = keel::round_i64(cov);
+                                    if (a > 0)
+                                        blendPx(pxI, py, c, keel::as<keel::u8>(keel::min<keel::i64>(255, a)));
                                 }
                             }
                         }
@@ -391,7 +445,7 @@ keel::Array<keel::u8> renderFigureRgb(const FigureState &fig, keel::i32 W, keel:
     for (const Cmd &c : detail::buildFigureDisplayList(fig, W, H)) {
         switch (c.kind) {
         case Cmd::Kind::Text:
-            r.text(c.x, c.y, c.text, c.fontSize, c.color, c.rot90, c.bold);
+            r.text(c.x, c.y, c.text, c.fontSize, c.color, c.rot90, c.rotDeg, c.bold);
             break;
         case Cmd::Kind::Mark:
             r.marker(c.x, c.y, c.width, c.color, c.text, c.fill, c.fillColor, c.noEdge, c.strokeWidth);

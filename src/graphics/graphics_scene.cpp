@@ -1387,6 +1387,11 @@ void GraphicsScene::setProperty(NodeId id, keel::StringRef rawProp, const Value 
                               ? static_cast<char>(prop[0] - 'A' + 'a') : '\0';
         if (axCh != '\0') {
             syncAxesToRuler(id, axCh, prop, validated, res);
+            if (prop == "XScale" || prop == "YScale" || prop == "ZScale") {
+                n->boundsValid = false;
+                n->boundsScannedCount = 0;
+                recomputeAxesAutoLimits(id, res);
+            }
             if (prop == "XLim" || prop == "YLim" || prop == "ZLim"
                 || prop == "XScale" || prop == "YScale" || prop == "ZScale"
                 || ((prop == "XTickMode" || prop == "YTickMode" || prop == "ZTickMode")
