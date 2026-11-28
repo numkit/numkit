@@ -15,6 +15,7 @@ namespace numkit {
 namespace figrender {
 
 const keel::u8 *namedPalette(keel::StringRef name, keel::i32 &n);
+keel::Array<keel::String> listSystemFonts();
 
 keel::Array<keel::f64> niceTicks(keel::f64 mn, keel::f64 mx, keel::i32 target = 10);
 keel::f64 niceTickStepForAxis(keel::f64 mn, keel::f64 mx, keel::f64 axisPt, bool isHorizontal) noexcept;

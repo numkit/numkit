@@ -1149,4 +1149,369 @@ TEST_P(GraphicsSceneTest, SpanningSubplotMarkersTexLegendAndPngExport)
     EXPECT_EQ(getVarPtr("pngImg")->dims().cols(), 800u);
 }
 
+TEST_P(GraphicsSceneTest, FontSystemParityAndPhysicalInvariants)
+{
+    // 1. DOM invariants: listfonts, DefaultAxesFont*, multipliers, FontUnits, fontsize, fontname, PolarAxes.
+    eval("close all force;"
+         "lf = listfonts();"
+         "hasHelv = any(strcmpi(lf, 'Helvetica'));"
+         "hasTimes = any(strcmpi(lf, 'Times'));"
+         "hasCour = any(strcmpi(lf, 'Courier'));"
+         "nFonts = numel(lf);");
+    EXPECT_GE(evalScalar("nFonts"), 3.0);
+    EXPECT_TRUE(evalBool("hasHelv"));
+    EXPECT_TRUE(evalBool("hasTimes"));
+    EXPECT_TRUE(evalBool("hasCour"));
+
+    eval("f = figure('Visible', 'off', 'Position', [100 100 560 420], "
+         "  'DefaultAxesFontName', 'Times', 'DefaultAxesFontSize', 14, "
+         "  'DefaultAxesFontWeight', 'bold', 'DefaultAxesFontAngle', 'italic');"
+         "ax = axes(f); plot(ax, 1:5);"
+         "title(ax, 'T'); subtitle(ax, 'S'); xlabel(ax, 'X'); ylabel(ax, 'Y');"
+         "lg = legend(ax, 'a'); cb = colorbar(ax);"
+         "t_fs = ax.Title.FontSize; t_fn = ax.Title.FontName; t_fa = ax.Title.FontAngle; t_fw = ax.Title.FontWeight;"
+         "xl_fs = ax.XLabel.FontSize; xl_fn = ax.XLabel.FontName; xl_fw = ax.XLabel.FontWeight; xl_fa = ax.XLabel.FontAngle;"
+         "lg_fs = lg.FontSize; lg_fn = lg.FontName; lg_fw = lg.FontWeight; lg_fa = lg.FontAngle;"
+         "cb_fs = cb.FontSize; cb_fn = cb.FontName; cb_fw = cb.FontWeight; cb_fa = cb.FontAngle;");
+    EXPECT_NEAR(evalScalar("t_fs"), 15.4, 1e-6);
+    EXPECT_EQ(evalString("t_fn"), "Times");
+    EXPECT_EQ(evalString("t_fa"), "italic");
+    EXPECT_EQ(evalString("t_fw"), "bold");
+    EXPECT_NEAR(evalScalar("xl_fs"), 15.4, 1e-6);
+    EXPECT_EQ(evalString("xl_fn"), "Times");
+    EXPECT_EQ(evalString("xl_fw"), "bold");
+    EXPECT_EQ(evalString("xl_fa"), "italic");
+    EXPECT_NEAR(evalScalar("lg_fs"), 12.6, 1e-6);
+    EXPECT_EQ(evalString("lg_fn"), "Times");
+    EXPECT_EQ(evalString("lg_fw"), "bold");
+    EXPECT_EQ(evalString("lg_fa"), "italic");
+    EXPECT_NEAR(evalScalar("cb_fs"), 12.6, 1e-6);
+    EXPECT_EQ(evalString("cb_fn"), "Times");
+    EXPECT_EQ(evalString("cb_fw"), "bold");
+    EXPECT_EQ(evalString("cb_fa"), "italic");
+
+    // Multipliers & TitleFontWeight cascade, plus live FontUnits conversion at 96 DPI.
+    eval("f2 = figure('Visible', 'off', 'Position', [100 100 560 420]);"
+         "ax2 = axes(f2); plot(ax2, 1:5); title(ax2, 'T'); xlabel(ax2, 'X');"
+         "ax2.FontSize = 14;"
+         "ax2.TitleFontSizeMultiplier = 1.5;"
+         "t_m = ax2.Title.FontSize;"
+         "ax2.TitleFontWeight = 'normal';"
+         "t_w = ax2.Title.FontWeight;"
+         "ax2.FontUnits = 'pixels'; fs_px = ax2.FontSize;"
+         "ax2.FontUnits = 'inches'; fs_in = ax2.FontSize;"
+         "ax2.FontUnits = 'centimeters'; fs_cm = ax2.FontSize;"
+         "ax2.FontUnits = 'normalized'; fs_nm = ax2.FontSize;"
+         "ax2.FontUnits = 'points'; fs_pt = ax2.FontSize;");
+    EXPECT_NEAR(evalScalar("t_m"), 21.0, 1e-6);
+    EXPECT_EQ(evalString("t_w"), "normal");
+    EXPECT_NEAR(evalScalar("fs_px"), 14.0 * 96.0 / 72.0, 1e-4);
+    EXPECT_NEAR(evalScalar("fs_in"), 14.0 / 72.0, 1e-5);
+    EXPECT_NEAR(evalScalar("fs_cm"), 14.0 * 2.54 / 72.0, 1e-5);
+    EXPECT_NEAR(evalScalar("fs_nm"), 0.054422, 1e-4);
+    EXPECT_NEAR(evalScalar("fs_pt"), 14.0, 1e-5);
+
+    // fontsize (scale / increase / decrease / absolute) & fontname ('fixedwidth') & PolarAxes.
+    eval("f3 = figure('Visible', 'off');"
+         "ax3 = axes(f3); plot(ax3, 1:5); title(ax3, 'T'); xlabel(ax3, 'X');"
+         "lg3 = legend(ax3, 's1'); cb3 = colorbar(ax3); tx3 = text(ax3, 2, 2, 'note');"
+         "fontsize(f3, 'scale', 1.5);"
+         "s1_ax = ax3.FontSize; s1_t = ax3.Title.FontSize; s1_lg = lg3.FontSize; s1_cb = cb3.FontSize; s1_tx = tx3.FontSize;"
+         "fontsize(f3, 'increase');"
+         "s2_ax = ax3.FontSize; s2_t = ax3.Title.FontSize; s2_lg = lg3.FontSize;"
+         "fontsize(f3, 'decrease');"
+         "s3_ax = ax3.FontSize; s3_t = ax3.Title.FontSize; s3_lg = lg3.FontSize;"
+         "fontsize(f3, 14, 'points');"
+         "s4_ax = ax3.FontSize; s4_t = ax3.Title.FontSize; s4_xl = ax3.XLabel.FontSize; s4_lg = lg3.FontSize; s4_tx = tx3.FontSize;"
+         "ax3.TitleFontSizeMultiplier = 1.6;"
+         "s4_t_after_mult = ax3.Title.FontSize;"
+         "ax3.FontSize = 12;"
+         "s5_t_after_ax = ax3.Title.FontSize;"
+         "fontname(f3, 'fixedwidth');"
+         "fn_ax = ax3.FontName; fn_t = ax3.Title.FontName; fn_lg = lg3.FontName; fn_cb = cb3.FontName; fn_tx = tx3.FontName;"
+         "f4 = figure('Visible', 'off'); pax = polaraxes(f4); title(pax, 'PT');"
+         "pax.FontSize = 14; pax.FontName = 'Courier'; pax.FontAngle = 'italic';"
+         "pt_fs = pax.Title.FontSize; pt_fn = pax.Title.FontName; pt_fa = pax.Title.FontAngle;");
+    EXPECT_DOUBLE_EQ(evalScalar("s1_ax"), 15.0);
+    EXPECT_NEAR(evalScalar("s1_t"), 16.5, 1e-6);
+    EXPECT_DOUBLE_EQ(evalScalar("s1_lg"), 14.0);
+    EXPECT_DOUBLE_EQ(evalScalar("s1_cb"), 14.0);
+    EXPECT_DOUBLE_EQ(evalScalar("s1_tx"), 15.0);
+    EXPECT_DOUBLE_EQ(evalScalar("s2_ax"), 17.0);
+    EXPECT_NEAR(evalScalar("s2_t"), 18.7, 1e-6);
+    EXPECT_DOUBLE_EQ(evalScalar("s2_lg"), 15.0);
+    EXPECT_DOUBLE_EQ(evalScalar("s3_ax"), 15.0);
+    EXPECT_NEAR(evalScalar("s3_t"), 16.5, 1e-6);
+    EXPECT_DOUBLE_EQ(evalScalar("s3_lg"), 14.0);
+    EXPECT_DOUBLE_EQ(evalScalar("s4_ax"), 14.0);
+    EXPECT_DOUBLE_EQ(evalScalar("s4_t"), 14.0);
+    EXPECT_DOUBLE_EQ(evalScalar("s4_xl"), 14.0);
+    EXPECT_DOUBLE_EQ(evalScalar("s4_lg"), 14.0);
+    EXPECT_DOUBLE_EQ(evalScalar("s4_tx"), 14.0);
+    EXPECT_DOUBLE_EQ(evalScalar("s4_t_after_mult"), 14.0); // manual after fontsize(f, 14)
+    EXPECT_NEAR(evalScalar("s5_t_after_ax"), 19.2, 1e-6);  // ax.FontSize cascades (12 * 1.6)
+    EXPECT_EQ(evalString("fn_ax"), "fixedwidth");
+    EXPECT_EQ(evalString("fn_t"), "fixedwidth");
+    EXPECT_EQ(evalString("fn_lg"), "fixedwidth");
+    EXPECT_EQ(evalString("fn_cb"), "fixedwidth");
+    EXPECT_EQ(evalString("fn_tx"), "fixedwidth");
+    EXPECT_NEAR(evalScalar("pt_fs"), 15.4, 1e-6);
+    EXPECT_EQ(evalString("pt_fn"), "Courier");
+    EXPECT_EQ(evalString("pt_fa"), "italic");
+
+    // 2. Physical rasterized PNG invariants: monospace vs proportional, distinct families,
+    //    real italic slant geometry, real bold ink mass, and FontSize/FontUnits pixel scaling.
+    const std::string tag = (engine.backend() == numkit::Engine::Backend::VM) ? "vm" : "tw";
+    auto renderSoloTextPng = [&](const std::string &suffix, const std::string &str,
+                                 const std::string &nvProps) -> numkit::Value {
+        const std::string fn = "numkit_font_phys_" + tag + "_" + suffix + ".png";
+        eval("close all force;"
+             "ft = figure('Visible', 'off', 'Color', 'w', 'Position', [0 0 360 120]);"
+             "axt = axes(ft, 'Position', [0 0 1 1], 'Visible', 'off');"
+             "xlim(axt, [0 1]); ylim(axt, [0 1]);"
+             "text(axt, 0.08, 0.5, '" + str + "', " + nvProps + ");"
+             "exportgraphics(ft, '" + fn + "', 'Resolution', 100);"
+             "physImg = imread('" + fn + "');"
+             "delete('" + fn + "');");
+        return *getVarPtr("physImg");
+    };
+
+    struct InkStats {
+        keel::usize inkCount = 0;
+        keel::f64 inkMass = 0.0;
+        keel::usize minX = 100000, maxX = 0, minY = 100000, maxY = 0;
+        keel::f64 topCx = 0.0, botCx = 0.0;
+    };
+    auto analyzeInk = [](const numkit::Value &img) -> InkStats {
+        InkStats st;
+        const keel::usize rows = img.dims().rows();
+        const keel::usize cols = img.dims().cols();
+        for (keel::usize r = 0; r < rows; ++r) {
+            for (keel::usize c = 0; c < cols; ++c) {
+                const keel::f64 g = img.elemAsDouble(r + c * rows);
+                if (g < 220.0) {
+                    const keel::f64 w = (255.0 - g) / 255.0;
+                    ++st.inkCount;
+                    st.inkMass += w;
+                    if (c < st.minX) st.minX = c;
+                    if (c > st.maxX) st.maxX = c;
+                    if (r < st.minY) st.minY = r;
+                    if (r > st.maxY) st.maxY = r;
+                }
+            }
+        }
+        if (st.inkCount > 0 && st.maxY > st.minY) {
+            const keel::usize midY = (st.minY + st.maxY) / 2u;
+            keel::f64 topSumX = 0.0, topW = 0.0, botSumX = 0.0, botW = 0.0;
+            for (keel::usize r = st.minY; r <= st.maxY; ++r) {
+                for (keel::usize c = st.minX; c <= st.maxX; ++c) {
+                    const keel::f64 g = img.elemAsDouble(r + c * rows);
+                    if (g < 220.0) {
+                        const keel::f64 w = (255.0 - g) / 255.0;
+                        if (r < midY) { topSumX += w * keel::as<keel::f64>(c); topW += w; }
+                        else if (r > midY) { botSumX += w * keel::as<keel::f64>(c); botW += w; }
+                    }
+                }
+            }
+            if (topW > 0.0) st.topCx = topSumX / topW;
+            if (botW > 0.0) st.botCx = botSumX / botW;
+        }
+        return st;
+    };
+    auto diffPixels = [](const numkit::Value &a, const numkit::Value &b) -> keel::usize {
+        const keel::usize n = keel::min(a.dims().rows() * a.dims().cols(), b.dims().rows() * b.dims().cols());
+        keel::usize cnt = 0;
+        for (keel::usize k = 0; k < n; ++k) {
+            if (keel::abs(a.elemAsDouble(k) - b.elemAsDouble(k)) > 25.0)
+                ++cnt;
+        }
+        return cnt;
+    };
+
+    // (a) Monospace vs Proportional widths
+    const auto stCourI = analyzeInk(renderSoloTextPng("ci", "iiiiii", "'FontName','Courier','FontSize',22"));
+    const auto stCourW = analyzeInk(renderSoloTextPng("cw", "WWWWWW", "'FontName','Courier','FontSize',22"));
+    const auto stFixedI = analyzeInk(renderSoloTextPng("fi", "iiiiii", "'FontName','fixedwidth','FontSize',22"));
+    const auto stFixedW = analyzeInk(renderSoloTextPng("fw", "WWWWWW", "'FontName','fixedwidth','FontSize',22"));
+    const auto stHelvI = analyzeInk(renderSoloTextPng("hi", "iiiiii", "'FontName','Helvetica','FontSize',22"));
+    const auto stHelvW = analyzeInk(renderSoloTextPng("hw", "WWWWWW", "'FontName','Helvetica','FontSize',22"));
+    const auto stTimesI = analyzeInk(renderSoloTextPng("ti", "iiiiii", "'FontName','Times','FontSize',22"));
+    const auto stTimesW = analyzeInk(renderSoloTextPng("tw", "WWWWWW", "'FontName','Times','FontSize',22"));
+
+    ASSERT_GT(stCourI.inkCount, 20u);
+    const keel::f64 courSpanI = keel::as<keel::f64>(stCourI.maxX - stCourI.minX);
+    const keel::f64 courSpanW = keel::as<keel::f64>(stCourW.maxX - stCourW.minX);
+    const keel::f64 fixedSpanI = keel::as<keel::f64>(stFixedI.maxX - stFixedI.minX);
+    const keel::f64 fixedSpanW = keel::as<keel::f64>(stFixedW.maxX - stFixedW.minX);
+    const keel::f64 helvSpanI = keel::as<keel::f64>(stHelvI.maxX - stHelvI.minX);
+    const keel::f64 helvSpanW = keel::as<keel::f64>(stHelvW.maxX - stHelvW.minX);
+    const keel::f64 timesSpanI = keel::as<keel::f64>(stTimesI.maxX - stTimesI.minX);
+    const keel::f64 timesSpanW = keel::as<keel::f64>(stTimesW.maxX - stTimesW.minX);
+    EXPECT_LT(keel::abs(courSpanW - courSpanI), 8.0);
+    EXPECT_LT(keel::abs(fixedSpanW - fixedSpanI), 8.0);
+    EXPECT_GT(helvSpanW, helvSpanI * 2.2);
+    EXPECT_GT(timesSpanW, timesSpanI * 2.0);
+
+    // (b) Pairwise distinct bitmaps for Helvetica, Times, Courier
+    const auto imgHelv = renderSoloTextPng("fam_h", "Hamburgers 0123", "'FontName','Helvetica','FontSize',22");
+    const auto imgTimes = renderSoloTextPng("fam_t", "Hamburgers 0123", "'FontName','Times','FontSize',22");
+    const auto imgCour = renderSoloTextPng("fam_c", "Hamburgers 0123", "'FontName','Courier','FontSize',22");
+    EXPECT_GT(diffPixels(imgHelv, imgTimes), 300u);
+    EXPECT_GT(diffPixels(imgHelv, imgCour), 300u);
+    EXPECT_GT(diffPixels(imgTimes, imgCour), 300u);
+
+    // (c) Italic slant geometry proof on vertical strokes ("IIIIII")
+    const auto stNormSlant = analyzeInk(renderSoloTextPng("sl_n", "IIIIII", "'FontName','Helvetica','FontSize',36,'FontAngle','normal'"));
+    const auto stItalSlant = analyzeInk(renderSoloTextPng("sl_i", "IIIIII", "'FontName','Helvetica','FontSize',36,'FontAngle','italic'"));
+    const auto stTimesItal = analyzeInk(renderSoloTextPng("sl_ti", "IIIIII", "'FontName','Times','FontSize',36,'FontAngle','italic'"));
+    const auto stCourItal = analyzeInk(renderSoloTextPng("sl_ci", "IIIIII", "'FontName','Courier','FontSize',36,'FontAngle','italic'"));
+    EXPECT_LT(keel::abs(stNormSlant.topCx - stNormSlant.botCx), 0.8);
+    EXPECT_GT(stItalSlant.topCx - stItalSlant.botCx, 1.5);
+    EXPECT_GT(stTimesItal.topCx - stTimesItal.botCx, 1.5);
+    EXPECT_GT(stCourItal.topCx - stCourItal.botCx, 1.5);
+
+    // (d) Bold ink mass proof
+    const auto stRegMass = analyzeInk(renderSoloTextPng("wt_n", "Hamburgers", "'FontName','Helvetica','FontSize',26,'FontWeight','normal'"));
+    const auto stBoldMass = analyzeInk(renderSoloTextPng("wt_b", "Hamburgers", "'FontName','Helvetica','FontSize',26,'FontWeight','bold'"));
+    EXPECT_GT(stBoldMass.inkMass, stRegMass.inkMass * 1.12);
+
+    // (e) FontSize & FontUnits pixel cap-height scaling proof
+    const auto stH12 = analyzeInk(renderSoloTextPng("sz_12", "HHHH", "'FontName','Helvetica','FontSize',12,'FontUnits','points'"));
+    const auto stH24 = analyzeInk(renderSoloTextPng("sz_24", "HHHH", "'FontName','Helvetica','FontSize',24,'FontUnits','points'"));
+    const auto stH32px = analyzeInk(renderSoloTextPng("sz_32px", "HHHH", "'FontName','Helvetica','FontUnits','pixels','FontSize',32"));
+    const keel::f64 h12 = keel::as<keel::f64>(stH12.maxY - stH12.minY + 1u);
+    const keel::f64 h24 = keel::as<keel::f64>(stH24.maxY - stH24.minY + 1u);
+    const keel::f64 h32px = keel::as<keel::f64>(stH32px.maxY - stH32px.minY + 1u);
+    EXPECT_GT(h24 / h12, 1.80);
+    EXPECT_LT(h24 / h12, 2.25);
+    EXPECT_LE(keel::abs(h32px - h24), 2.0);
+
+    // 3. Vector backend font emission (SVG / EPS / PDF)
+    const std::string svgFile = "numkit_font_vec_" + tag + ".svg";
+    const std::string epsFile = "numkit_font_vec_" + tag + ".eps";
+    const std::string pdfFile = "numkit_font_vec_" + tag + ".pdf";
+    eval("close all force;"
+         "fv = figure('Visible', 'off', 'Color', 'w', 'Position', [0 0 600 400]);"
+         "plot(1:5, 1:5);"
+         "title('TimesBoldItal', 'FontName', 'Times', 'FontWeight', 'bold', 'FontAngle', 'italic');"
+         "xlabel('CourierItal', 'FontName', 'Courier', 'FontAngle', 'italic');"
+         "exportgraphics(fv, '" + svgFile + "');"
+         "exportgraphics(fv, '" + epsFile + "');"
+         "exportgraphics(fv, '" + pdfFile + "');"
+         "vSvg = fileread('" + svgFile + "');"
+         "vEps = fileread('" + epsFile + "');"
+         "vPdf = fileread('" + pdfFile + "');"
+         "delete('" + svgFile + "'); delete('" + epsFile + "'); delete('" + pdfFile + "');");
+    const keel::String vSvg = getVarPtr("vSvg")->toString();
+    const keel::String vEps = getVarPtr("vEps")->toString();
+    const keel::String vPdf = getVarPtr("vPdf")->toString();
+    EXPECT_NE(vSvg.find("font-family=\"Times\""), keel::kInvalidIndex);
+    EXPECT_NE(vSvg.find("font-style=\"italic\""), keel::kInvalidIndex);
+    EXPECT_NE(vSvg.find("font-weight=\"bold\""), keel::kInvalidIndex);
+    EXPECT_NE(vEps.find("/Times-BoldItalic"), keel::kInvalidIndex);
+    EXPECT_NE(vEps.find("/Courier-Oblique"), keel::kInvalidIndex);
+    EXPECT_NE(vPdf.find("/BaseFont /Times-BoldItalic"), keel::kInvalidIndex);
+    EXPECT_NE(vPdf.find("/BaseFont /Courier-Oblique"), keel::kInvalidIndex);
+    EXPECT_NE(vPdf.find("/F8 "), keel::kInvalidIndex);
+    EXPECT_NE(vPdf.find("/F11 "), keel::kInvalidIndex);
+}
+
+TEST_P(GraphicsSceneTest, TextNonOverlap3DAndCustomFonts)
+{
+    const std::string tag = (engine.backend() == numkit::Engine::Backend::VM) ? "vm" : "tw";
+    struct SvgTextBox {
+        keel::String text;
+        keel::f64 x0 = 0.0, y0 = 0.0, x1 = 0.0, y1 = 0.0;
+    };
+    auto parseSvgTextBoxes = [](keel::StringRef svg) -> keel::Array<SvgTextBox> {
+        keel::Array<SvgTextBox> boxes;
+        keel::usize pos = 0;
+        while (true) {
+            const keel::usize tStart = svg.find("<text ", pos);
+            if (tStart == keel::kInvalidIndex) break;
+            const keel::usize tagEnd = svg.find('>', tStart);
+            if (tagEnd == keel::kInvalidIndex) break;
+            const keel::usize closeTag = svg.find("</text>", tagEnd);
+            if (closeTag == keel::kInvalidIndex) break;
+            const keel::StringRef hdr = svg.substr(tStart, tagEnd - tStart);
+            const keel::StringRef body = svg.substr(tagEnd + 1u, closeTag - tagEnd - 1u);
+            pos = closeTag + 7u;
+
+            // Skip rotated labels (transform="rotate(...)"): check horizontal labels pairwise.
+            if (hdr.find("transform=") != keel::kInvalidIndex)
+                continue;
+            auto attrNum = [&](keel::StringRef key) -> keel::f64 {
+                const keel::usize k = hdr.find(key);
+                if (k == keel::kInvalidIndex) return 0.0;
+                const keel::usize vStart = k + key.size();
+                const keel::usize vEnd = hdr.find('"', vStart);
+                if (vEnd == keel::kInvalidIndex) return 0.0;
+                keel::f64 val = 0.0;
+                const keel::String s = keel::String::from(hdr.substr(vStart, vEnd - vStart));
+                std::sscanf(s.c_str(), "%lf", &val);
+                return val;
+            };
+            const keel::f64 x = attrNum(" x=\"");
+            const keel::f64 y = attrNum(" y=\"");
+            const keel::f64 fs = attrNum("font-size=\"");
+            const keel::f64 capH = (fs > 0.0 ? fs : 12.0) * 0.72;
+            const keel::f64 estW = keel::max(4.0, keel::as<keel::f64>(body.size()) * (fs > 0.0 ? fs : 12.0) * 0.52);
+            SvgTextBox tb;
+            tb.text = keel::String::from(body);
+            tb.x0 = x;
+            tb.x1 = x + estW;
+            tb.y0 = y - capH;
+            tb.y1 = y;
+            boxes.push_back(keel::move(tb));
+        }
+        return boxes;
+    };
+    auto assertNoSvgOverlap = [&](keel::StringRef svg, const char *caseName) {
+        const auto boxes = parseSvgTextBoxes(svg);
+        ASSERT_GE(boxes.size(), 6u) << caseName;
+        for (keel::usize i = 0; i < boxes.size(); ++i) {
+            for (keel::usize j = i + 1u; j < boxes.size(); ++j) {
+                const bool ox = (boxes[i].x0 < boxes[j].x1 - 0.5) && (boxes[j].x0 < boxes[i].x1 - 0.5);
+                const bool oy = (boxes[i].y0 < boxes[j].y1 - 0.5) && (boxes[j].y0 < boxes[i].y1 - 0.5);
+                EXPECT_FALSE(ox && oy)
+                    << caseName << ": text '" << boxes[i].text.c_str() << "' ["
+                    << boxes[i].x0 << "," << boxes[i].y0 << "," << boxes[i].x1 << "," << boxes[i].y1
+                    << "] overlaps '" << boxes[j].text.c_str() << "' ["
+                    << boxes[j].x0 << "," << boxes[j].y0 << "," << boxes[j].x1 << "," << boxes[j].y1 << "]";
+            }
+        }
+    };
+
+    // 1. plot3d_plot3_spiral: zero text-bbox overlaps across all labels (specifically Z '0' vs Y '1').
+    const std::string spiralSvg = "numkit_3d_spiral_" + tag + ".svg";
+    const std::string surfSvg = "numkit_3d_surf_" + tag + ".svg";
+    eval("close all force;"
+         "f = figure('Visible', 'off', 'Color', 'w', 'Position', [50, 50, 760, 500]);"
+         "t = linspace(0, 6*pi, 400);"
+         "plot3(sin(t), cos(t), t, 'LineWidth', 1.6); grid on;"
+         "xlabel('sin(t)'); ylabel('cos(t)'); zlabel('t'); title('3D Spiral');"
+         "exportgraphics(f, '" + spiralSvg + "');"
+         "svgSpiral = fileread('" + spiralSvg + "');"
+         "delete('" + spiralSvg + "');"
+         "f2 = figure('Visible', 'off', 'Color', 'w', 'Position', [50, 50, 860, 440]);"
+         "[X, Y] = meshgrid(linspace(-3, 3, 25)); Z = sin(X) .* cos(Y) * 5;"
+         "surf(X, Y, Z); xlabel('X'); ylabel('Y'); zlabel('Z'); title('3D Surf');"
+         "exportgraphics(f2, '" + surfSvg + "');"
+         "svgSurf = fileread('" + surfSvg + "');"
+         "delete('" + surfSvg + "');");
+
+    assertNoSvgOverlap(getVarPtr("svgSpiral")->toString(), "plot3d_plot3_spiral");
+    assertNoSvgOverlap(getVarPtr("svgSurf")->toString(), "plot3d_surf_mesh");
+
+    // 2. Large custom-font outside legend shrinks Axes Position enough to prevent overlap.
+    eval("close all force;"
+         "fl = figure('Visible', 'off', 'Color', 'w', 'Position', [50, 50, 760, 460]);"
+         "axl = axes(fl); plot(axl, 1:10, 1:10, 'DisplayName', 'LongSeriesLabel');"
+         "lgl = legend(axl, 'Location', 'eastoutside');"
+         "posDefault = axl.Position;"
+         "lgl.FontSize = 18;"
+         "posLarge = axl.Position;");
+    EXPECT_LT(evalScalar("posLarge(3)"), evalScalar("posDefault(3)"));
+}
+
 INSTANTIATE_DUAL(GraphicsSceneTest);

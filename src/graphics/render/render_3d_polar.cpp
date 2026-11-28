@@ -100,7 +100,8 @@ void renderPolarAxes(const RenderAxes &ax, const Rect &plot,
             const keel::String lab = (k < ax.thetaTickLabels.size())
                                          ? ax.thetaTickLabels[k].clone()
                                          : keel::format("{}\xC2\xB0", tickLabel(deg));
-            addAlignedText(out, lab, lx, ly, tickFS, kTextCol, ha, va, false, ax.fontBold, ax.fontName);
+            addAlignedText(out, lab, lx, ly, tickFS, kTextCol, ha, va, false,
+                           ax.fontBold, ax.fontName, ax.fontItalic);
         }
 
         // Draw R-tick labels along 80 deg screen angle (10 deg right of top) by default,
@@ -116,7 +117,8 @@ void renderPolarAxes(const RenderAxes &ax, const Rect &plot,
             const keel::f64 lx = cx + rn * keel::cos(rScreenAng);
             const keel::f64 ly = cy - rn * keel::sin(rScreenAng);
             addAlignedText(out, tickLabel(rv), lx, ly, tickFS, kTextCol,
-                           RenderHAlign::Center, TextVAlign::Middle, false, ax.fontBold, ax.fontName);
+                           RenderHAlign::Center, TextVAlign::Middle, false,
+                           ax.fontBold, ax.fontName, ax.fontItalic);
         }
     }
 
@@ -547,9 +549,19 @@ void render3dContent(const RenderAxes &ax, const Rect &plot, keel::f64 uiScale,
     if (ax.axisVisible) {
         const keel::f64 baseFS = ax.fontSize > 0.0 ? ax.fontSize : 10.0;
         const keel::f64 tickFS = baseFS * ptToPx;
-        const keel::f64 labelFS = baseFS * 1.1 * ptToPx;
         const keel::f64 tickLen = 6.0 * uiScale;
         const keel::f64 tickGap = 5.0 * uiScale;
+
+        auto resolveLblFont = [&](const RenderFontStyle &fs, keel::f64 &szPx,
+                                  keel::StringRef &fam, bool &bld, bool &itl) noexcept {
+            const keel::f64 pt = (fs.hasCustom && fs.sizePt > 0.0)
+                                     ? fs.sizePt
+                                     : (baseFS * ax.labelFontSizeMultiplier);
+            szPx = pt * ptToPx;
+            fam = (fs.hasCustom && !fs.family.empty()) ? fs.family.as_ref() : ax.fontName.as_ref();
+            bld = fs.hasCustom ? fs.bold : ax.fontBold;
+            itl = fs.hasCustom ? fs.italic : ax.fontItalic;
+        };
 
         // X, Y, Z dark ruler lines
         add3dSeg(xlo3, by[frontY], bz[backZ], xhi3, by[frontY], bz[backZ], kAxisCol, boxW);
@@ -579,8 +591,10 @@ void render3dContent(const RenderAxes &ax, const Rect &plot, keel::f64 uiScale,
         unitVec(xBackPx, xBackPy, xFrontPx, xFrontPy, xux, xuy);
         const RenderHAlign xHa = (xux > 0.25) ? RenderHAlign::Left
                                : (xux < -0.25) ? RenderHAlign::Right : RenderHAlign::Center;
-        const TextVAlign xVa = (xuy > 0.30) ? TextVAlign::Top
-                             : (xuy < -0.30) ? TextVAlign::Baseline : TextVAlign::Middle;
+        const TextVAlign xVa = (xuy > 0.15) ? TextVAlign::Top
+                             : (xuy < -0.15) ? TextVAlign::Baseline : TextVAlign::Middle;
+        const keel::f64 xDy = (xuy > 0.0) ? keel::max(xuy * (tickLen + tickGap), 5.0 * uiScale)
+                            : (xuy < 0.0) ? keel::min(xuy * (tickLen + tickGap), -5.0 * uiScale) : 0.0;
         for (keel::usize k = 0; k < tx.size(); ++k) {
             const keel::f64 v = tx[k];
             if (v < xlo3 - xEps || v > xhi3 + xEps) continue;
@@ -588,14 +602,16 @@ void render3dContent(const RenderAxes &ax, const Rect &plot, keel::f64 uiScale,
             projPx(v, by[frontY], bz[backZ], px, py);
             addLine(out, {px, px + xux * tickLen}, {py, py + xuy * tickLen}, kAxisCol, boxW);
             const keel::String lab = (k < ax.xTickLabels.size()) ? ax.xTickLabels[k].clone() : tickLabel(v);
-            addAlignedText(out, lab, px + xux * (tickLen + tickGap), py + xuy * (tickLen + tickGap),
-                           tickFS, kTextCol, xHa, xVa, false, ax.fontBold, ax.fontName);
+            addAlignedText(out, lab, px + xux * (tickLen + tickGap), py + xDy,
+                           tickFS, kTextCol, xHa, xVa, false, ax.fontBold, ax.fontName, ax.fontItalic);
         }
         if (!ax.xlabel.empty()) {
-            const keel::f64 off = tickLen + tickGap + 24.0 * uiScale;
-            addAlignedText(out, ax.xlabel, xFrontPx + xux * off, xFrontPy + xuy * off,
-                           labelFS, kTextCol, RenderHAlign::Center, TextVAlign::Top,
-                           false, ax.fontBold, ax.fontName);
+            keel::f64 lFS = 0.0; keel::StringRef lFam; bool lB = false, lI = false;
+            resolveLblFont(ax.xlabelFont, lFS, lFam, lB, lI);
+            const keel::f64 off = tickLen + tickGap + 36.0 * uiScale;
+            addAlignedText(out, ax.xlabel, xFrontPx + xux * off, xFrontPy + xuy * off + 8.0 * uiScale,
+                           lFS, kTextCol, RenderHAlign::Center, TextVAlign::Top,
+                           false, lB, lFam, lI);
         }
 
         // Y ruler ticks & label
@@ -606,8 +622,10 @@ void render3dContent(const RenderAxes &ax, const Rect &plot, keel::f64 uiScale,
         unitVec(yBackPx, yBackPy, yFrontPx, yFrontPy, yux, yuy);
         const RenderHAlign yHa = (yux > 0.25) ? RenderHAlign::Left
                                : (yux < -0.25) ? RenderHAlign::Right : RenderHAlign::Center;
-        const TextVAlign yVa = (yuy > 0.30) ? TextVAlign::Top
-                             : (yuy < -0.30) ? TextVAlign::Baseline : TextVAlign::Middle;
+        const TextVAlign yVa = (yuy > 0.15) ? TextVAlign::Top
+                             : (yuy < -0.15) ? TextVAlign::Baseline : TextVAlign::Middle;
+        const keel::f64 yDy = (yuy > 0.0) ? keel::max(yuy * (tickLen + tickGap), 5.0 * uiScale)
+                            : (yuy < 0.0) ? keel::min(yuy * (tickLen + tickGap), -5.0 * uiScale) : 0.0;
         for (keel::usize k = 0; k < ty.size(); ++k) {
             const keel::f64 v = ty[k];
             if (v < ylo3 - yEps || v > yhi3 + yEps) continue;
@@ -615,17 +633,21 @@ void render3dContent(const RenderAxes &ax, const Rect &plot, keel::f64 uiScale,
             projPx(bx[frontX], v, bz[backZ], px, py);
             addLine(out, {px, px + yux * tickLen}, {py, py + yuy * tickLen}, kAxisCol, boxW);
             const keel::String lab = (k < ax.yTickLabels.size()) ? ax.yTickLabels[k].clone() : tickLabel(v);
-            addAlignedText(out, lab, px + yux * (tickLen + tickGap), py + yuy * (tickLen + tickGap),
-                           tickFS, kTextCol, yHa, yVa, false, ax.fontBold, ax.fontName);
+            addAlignedText(out, lab, px + yux * (tickLen + tickGap), py + yDy,
+                           tickFS, kTextCol, yHa, yVa, false, ax.fontBold, ax.fontName, ax.fontItalic);
         }
         if (!ax.ylabel.empty()) {
-            const keel::f64 off = tickLen + tickGap + 24.0 * uiScale;
-            addAlignedText(out, ax.ylabel, yFrontPx + yux * off, yFrontPy + yuy * off,
-                           labelFS, kTextCol, RenderHAlign::Center, TextVAlign::Top,
-                           false, ax.fontBold, ax.fontName);
+            keel::f64 lFS = 0.0; keel::StringRef lFam; bool lB = false, lI = false;
+            resolveLblFont(ax.ylabelFont, lFS, lFam, lB, lI);
+            const keel::f64 off = tickLen + tickGap + 36.0 * uiScale;
+            addAlignedText(out, ax.ylabel, yFrontPx + yux * off, yFrontPy + yuy * off + 8.0 * uiScale,
+                           lFS, kTextCol, RenderHAlign::Center, TextVAlign::Top,
+                           false, lB, lFam, lI);
         }
 
-        // Z ruler ticks & vertical Z-label (leftmost vertical corner)
+        // Z ruler ticks & vertical Z-label (leftmost vertical corner).
+        // Baseline-anchor Z ticks slightly above each tick line so the bottom Z-tick
+        // stays clearly separated from the adjacent X/Y floor corner label below.
         keel::f64 maxZTickW = 0.0;
         keel::f64 zMidX = 0.0, zMidY = 0.0;
         projPx(bx[zCornerX], by[zCornerY], 0.5 * (zlo3 + zhi3), zMidX, zMidY);
@@ -636,15 +658,17 @@ void render3dContent(const RenderAxes &ax, const Rect &plot, keel::f64 uiScale,
             projPx(bx[zCornerX], by[zCornerY], v, px, py);
             addLine(out, {px, px - tickLen}, {py, py}, kAxisCol, boxW);
             const keel::String lab = (k < ax.zTickLabels.size()) ? ax.zTickLabels[k].clone() : tickLabel(v);
-            const keel::f64 tw = addAlignedText(out, lab, px - tickLen - tickGap, py,
-                                                tickFS, kTextCol, RenderHAlign::Right, TextVAlign::Middle,
-                                                false, ax.fontBold, ax.fontName);
+            const keel::f64 tw = addAlignedText(out, lab, px - tickLen - tickGap, py - 1.5 * uiScale,
+                                                tickFS, kTextCol, RenderHAlign::Right, TextVAlign::Baseline,
+                                                false, ax.fontBold, ax.fontName, ax.fontItalic);
             if (tw > maxZTickW) maxZTickW = tw;
         }
         if (!ax.zlabel.empty()) {
+            keel::f64 lFS = 0.0; keel::StringRef lFam; bool lB = false, lI = false;
+            resolveLblFont(ax.zlabelFont, lFS, lFam, lB, lI);
             addAlignedText(out, ax.zlabel, zMidX - tickLen - tickGap - maxZTickW - 10.0 * uiScale, zMidY,
-                           labelFS, kTextCol, RenderHAlign::Center, TextVAlign::Baseline,
-                           true, ax.fontBold, ax.fontName);
+                           lFS, kTextCol, RenderHAlign::Center, TextVAlign::Baseline,
+                           true, lB, lFam, lI);
         }
     }
 }

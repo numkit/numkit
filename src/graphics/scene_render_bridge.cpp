@@ -104,6 +104,44 @@ void extractLimitPair(const GraphicsScene &scene, NodeId id, const char *prop,
     }
 }
 
+keel::f64 fontSizeInPoints(const GraphicsScene &scene, NodeId id,
+                           keel::f64 containerHeightPt, keel::Allocator *mr)
+{
+    if (!scene.hasProperty(id, "FontSize"))
+        return 10.0;
+    const keel::f64 raw = scene.getProperty(id, "FontSize", mr).toScalar();
+    if (!keel::is_finite(raw) || !(raw > 0.0))
+        return 10.0;
+    if (!scene.hasProperty(id, "FontUnits"))
+        return raw;
+    const keel::String units = scene.getProperty(id, "FontUnits", mr).toString();
+    if (asciiEqualNoCase(units, "pixels"))
+        return raw * (72.0 / 96.0);
+    if (asciiEqualNoCase(units, "inches"))
+        return raw * 72.0;
+    if (asciiEqualNoCase(units, "centimeters"))
+        return raw * (72.0 / 2.54);
+    if (asciiEqualNoCase(units, "normalized"))
+        return raw * (containerHeightPt > 0.0 ? containerHeightPt : 315.0);
+    return raw;
+}
+
+void projectFontStyle(const GraphicsScene &scene, NodeId id,
+                      keel::f64 containerHeightPt, RenderFontStyle &dst,
+                      keel::Allocator *mr)
+{
+    if (id == kInvalidNodeId || !scene.findNode(id))
+        return;
+    dst.hasCustom = true;
+    dst.sizePt = fontSizeInPoints(scene, id, containerHeightPt, mr);
+    if (scene.hasProperty(id, "FontName"))
+        dst.family = scene.getProperty(id, "FontName", mr).toString();
+    if (scene.hasProperty(id, "FontWeight"))
+        dst.bold = asciiEqualNoCase(scene.getProperty(id, "FontWeight", mr).toString(), "bold");
+    if (scene.hasProperty(id, "FontAngle"))
+        dst.italic = asciiEqualNoCase(scene.getProperty(id, "FontAngle", mr).toString(), "italic");
+}
+
 void projectDatasetStyle(const GraphicsScene &scene, NodeId cid,
                          RenderDataset &ds, keel::Allocator *mr)
 {
@@ -224,7 +262,8 @@ void projectColormap(const GraphicsScene &scene, NodeId ownerId,
     }
 }
 
-void projectOneAxes(const GraphicsScene &scene, NodeId axId, RenderAxes &dst, keel::Allocator *mr)
+void projectOneAxes(const GraphicsScene &scene, NodeId axId, keel::f64 figHeightPx,
+                    RenderAxes &dst, keel::Allocator *mr)
 {
     const GraphicsNode *ax = scene.findNode(axId);
     if (!ax)
@@ -249,15 +288,38 @@ void projectOneAxes(const GraphicsScene &scene, NodeId axId, RenderAxes &dst, ke
         }
     }
 
-    if (ax->titleId != kInvalidNodeId && scene.findNode(ax->titleId))
+    const keel::f64 posH = dst.hasPosition ? dst.posHeight : 0.815;
+    const keel::f64 axHeightPt = keel::max(1.0, figHeightPx * posH) * (72.0 / 96.0);
+
+    if (ax->titleId != kInvalidNodeId && scene.findNode(ax->titleId)) {
         dst.title = scene.getProperty(ax->titleId, "String", mr).toString();
-    if (ax->subtitleId != kInvalidNodeId && scene.findNode(ax->subtitleId))
+        projectFontStyle(scene, ax->titleId, axHeightPt, dst.titleFont, mr);
+    }
+    if (ax->subtitleId != kInvalidNodeId && scene.findNode(ax->subtitleId)) {
         dst.subtitle = scene.getProperty(ax->subtitleId, "String", mr).toString();
+        projectFontStyle(scene, ax->subtitleId, axHeightPt, dst.subtitleFont, mr);
+    }
 
     dst.axisVisible = !asciiEqualNoCase(scene.getProperty(axId, "Visible", mr).toString(), "off");
-    dst.fontSize = scene.getProperty(axId, "FontSize", mr).toScalar();
+    dst.fontSize = fontSizeInPoints(scene, axId, axHeightPt, mr);
     dst.fontBold = asciiEqualNoCase(scene.getProperty(axId, "FontWeight", mr).toString(), "bold");
+    dst.fontItalic = scene.hasProperty(axId, "FontAngle")
+                     && asciiEqualNoCase(scene.getProperty(axId, "FontAngle", mr).toString(), "italic");
     dst.fontName = scene.getProperty(axId, "FontName", mr).toString();
+    if (scene.hasProperty(axId, "TitleFontSizeMultiplier")) {
+        const keel::f64 m = scene.getProperty(axId, "TitleFontSizeMultiplier", mr).toScalar();
+        if (keel::is_finite(m) && m > 0.0)
+            dst.titleFontSizeMultiplier = m;
+    }
+    if (scene.hasProperty(axId, "LabelFontSizeMultiplier")) {
+        const keel::f64 m = scene.getProperty(axId, "LabelFontSizeMultiplier", mr).toScalar();
+        if (keel::is_finite(m) && m > 0.0)
+            dst.labelFontSizeMultiplier = m;
+    }
+    if (scene.hasProperty(axId, "TitleFontWeight"))
+        dst.titleFontBold = asciiEqualNoCase(scene.getProperty(axId, "TitleFontWeight", mr).toString(), "bold");
+    if (scene.hasProperty(axId, "SubtitleFontWeight"))
+        dst.subtitleFontBold = asciiEqualNoCase(scene.getProperty(axId, "SubtitleFontWeight", mr).toString(), "bold");
     dst.lineWidth = scene.getProperty(axId, "LineWidth", mr).toScalar();
 
     if (dst.polar) {
@@ -290,12 +352,17 @@ void projectOneAxes(const GraphicsScene &scene, NodeId axId, RenderAxes &dst, ke
             }
         }
     } else {
-        if (ax->xLabelId != kInvalidNodeId && scene.findNode(ax->xLabelId))
+        if (ax->xLabelId != kInvalidNodeId && scene.findNode(ax->xLabelId)) {
             dst.xlabel = scene.getProperty(ax->xLabelId, "String", mr).toString();
-        if (ax->yLabelId != kInvalidNodeId && scene.findNode(ax->yLabelId))
+            projectFontStyle(scene, ax->xLabelId, axHeightPt, dst.xlabelFont, mr);
+        }
+        if (ax->yLabelId != kInvalidNodeId && scene.findNode(ax->yLabelId)) {
             dst.ylabel = scene.getProperty(ax->yLabelId, "String", mr).toString();
+            projectFontStyle(scene, ax->yLabelId, axHeightPt, dst.ylabelFont, mr);
+        }
         if (ax->yLabelRightId != kInvalidNodeId && scene.findNode(ax->yLabelRightId)) {
             dst.ylabel2 = scene.getProperty(ax->yLabelRightId, "String", mr).toString();
+            projectFontStyle(scene, ax->yLabelRightId, axHeightPt, dst.ylabel2Font, mr);
             dst.yyEnabled = true;
         }
         if (ax->yAxisRightId != kInvalidNodeId && scene.findNode(ax->yAxisRightId)) {
@@ -310,8 +377,10 @@ void projectOneAxes(const GraphicsScene &scene, NodeId axId, RenderAxes &dst, ke
                 dst.hasYLeftColor = true;
             }
         }
-        if (ax->zLabelId != kInvalidNodeId && scene.findNode(ax->zLabelId))
+        if (ax->zLabelId != kInvalidNodeId && scene.findNode(ax->zLabelId)) {
             dst.zlabel = scene.getProperty(ax->zLabelId, "String", mr).toString();
+            projectFontStyle(scene, ax->zLabelId, axHeightPt, dst.zlabelFont, mr);
+        }
 
         dst.xLog = asciiEqualNoCase(scene.getProperty(axId, "XScale", mr).toString(), "log");
         dst.yLog = (dst.yyEnabled && ax->yAxisId != kInvalidNodeId && scene.findNode(ax->yAxisId))
@@ -421,6 +490,7 @@ void projectOneAxes(const GraphicsScene &scene, NodeId axId, RenderAxes &dst, ke
             dst.colorbarLocation.to_ascii_lower_in_place();
             if (dst.colorbarLocation.empty())
                 dst.colorbarLocation = keel::String::from("eastoutside");
+            projectFontStyle(scene, ax->colorBarId, axHeightPt, dst.colorbarFont, mr);
         }
     }
 
@@ -687,8 +757,13 @@ void projectOneAxes(const GraphicsScene &scene, NodeId axId, RenderAxes &dst, ke
                 ds.y.push_back(pos.elemAsDouble(1));
             }
             ds.label = scene.getProperty(cid, "String", mr).toString();
-            if (scene.hasProperty(cid, "FontSize"))
-                ds.fontSize = scene.getProperty(cid, "FontSize", mr).toScalar();
+            ds.fontSize = fontSizeInPoints(scene, cid, axHeightPt, mr);
+            if (scene.hasProperty(cid, "FontName"))
+                ds.fontName = scene.getProperty(cid, "FontName", mr).toString();
+            if (scene.hasProperty(cid, "FontWeight"))
+                ds.fontBold = asciiEqualNoCase(scene.getProperty(cid, "FontWeight", mr).toString(), "bold");
+            if (scene.hasProperty(cid, "FontAngle"))
+                ds.fontItalic = asciiEqualNoCase(scene.getProperty(cid, "FontAngle", mr).toString(), "italic");
             if (scene.hasProperty(cid, "HorizontalAlignment")) {
                 const keel::String ha = scene.getProperty(cid, "HorizontalAlignment", mr).toString();
                 if (asciiEqualNoCase(ha, "center")) ds.halign = RenderHAlign::Center;
@@ -712,6 +787,7 @@ void projectOneAxes(const GraphicsScene &scene, NodeId axId, RenderAxes &dst, ke
         dst.legendBoxOn = !asciiEqualNoCase(scene.getProperty(lgId, "Box", mr).toString(), "off");
         dst.legendLocation = scene.getProperty(lgId, "Location", mr).toString();
         dst.legendLocation.to_ascii_lower_in_place();
+        projectFontStyle(scene, lgId, axHeightPt, dst.legendFont, mr);
 
         keel::Array<keel::String> explicitLabels = extractStringList(scene.getProperty(lgId, "String", mr));
         for (keel::usize k = 0; k < explicitLabels.size(); ++k) {
@@ -733,7 +809,7 @@ void projectOneAxes(const GraphicsScene &scene, NodeId axId, RenderAxes &dst, ke
 }
 
 void projectFigureAnnotation(const GraphicsScene &scene, NodeId cid,
-                             FigureState &out, keel::Allocator *mr)
+                             keel::f64 figHeightPt, FigureState &out, keel::Allocator *mr)
 {
     const GraphicsNode *ch = scene.findNode(cid);
     if (!ch || ch->classId != ClassId::TextBox)
@@ -751,8 +827,13 @@ void projectFigureAnnotation(const GraphicsScene &scene, NodeId cid,
     an.y2 = an.y1 + pos.elemAsDouble(3);
     if (scene.hasProperty(cid, "String"))
         an.text = scene.getProperty(cid, "String", mr).toString();
-    if (scene.hasProperty(cid, "FontSize"))
-        an.fontSize = scene.getProperty(cid, "FontSize", mr).toScalar();
+    an.fontSize = fontSizeInPoints(scene, cid, figHeightPt, mr);
+    if (scene.hasProperty(cid, "FontName"))
+        an.fontName = scene.getProperty(cid, "FontName", mr).toString();
+    if (scene.hasProperty(cid, "FontWeight"))
+        an.fontBold = asciiEqualNoCase(scene.getProperty(cid, "FontWeight", mr).toString(), "bold");
+    if (scene.hasProperty(cid, "FontAngle"))
+        an.fontItalic = asciiEqualNoCase(scene.getProperty(cid, "FontAngle", mr).toString(), "italic");
     if (scene.hasProperty(cid, "EdgeColor"))
         extractRgb(scene.getProperty(cid, "EdgeColor", mr), an.color);
     if (scene.hasProperty(cid, "BackgroundColor"))
@@ -784,13 +865,18 @@ bool projectSceneFigureToRenderState(const GraphicsScene &scene, NodeId figId,
             }
         }
     }
+    const keel::f64 figHeightPt = keel::max(1.0, out.figHeight) * (72.0 / 96.0);
     if (scene.hasProperty(figId, "Color"))
         extractRgb(scene.getProperty(figId, "Color", res), out.bgColor);
     if (fn->titleId != kInvalidNodeId && scene.findNode(fn->titleId)) {
         out.superTitle = scene.getProperty(fn->titleId, "String", res).toString();
-        const keel::f64 fs = scene.getProperty(fn->titleId, "FontSize", res).toScalar();
+        const keel::f64 fs = fontSizeInPoints(scene, fn->titleId, figHeightPt, res);
         out.superTitleFontSize = (fs > 0.0 && keel::is_finite(fs)) ? fs : 14.0;
         out.superTitleBold = asciiEqualNoCase(scene.getProperty(fn->titleId, "FontWeight", res).toString(), "bold");
+        out.superTitleItalic = scene.hasProperty(fn->titleId, "FontAngle")
+                               && asciiEqualNoCase(scene.getProperty(fn->titleId, "FontAngle", res).toString(), "italic");
+        if (scene.hasProperty(fn->titleId, "FontName"))
+            out.superTitleFontName = scene.getProperty(fn->titleId, "FontName", res).toString();
         out.superTitleFromTiled = false;
     }
 
@@ -807,9 +893,13 @@ bool projectSceneFigureToRenderState(const GraphicsScene &scene, NodeId figId,
                 if (!out.superTitle.empty()) {
                     const GraphicsNode *tn = scene.findNode(ch->titleId);
                     const bool hasCustomFs = tn && tn->props.get("FontSize") != nullptr;
-                    const keel::f64 fs = hasCustomFs ? scene.getProperty(ch->titleId, "FontSize", res).toScalar() : 12.5;
+                    const keel::f64 fs = hasCustomFs ? fontSizeInPoints(scene, ch->titleId, figHeightPt, res) : 12.5;
                     out.superTitleFontSize = (fs > 0.0 && keel::is_finite(fs)) ? fs : 12.5;
                     out.superTitleBold = asciiEqualNoCase(scene.getProperty(ch->titleId, "FontWeight", res).toString(), "bold");
+                    out.superTitleItalic = scene.hasProperty(ch->titleId, "FontAngle")
+                                           && asciiEqualNoCase(scene.getProperty(ch->titleId, "FontAngle", res).toString(), "italic");
+                    if (scene.hasProperty(ch->titleId, "FontName"))
+                        out.superTitleFontName = scene.getProperty(ch->titleId, "FontName", res).toString();
                     out.superTitleFromTiled = true;
                 }
             }
@@ -821,7 +911,7 @@ bool projectSceneFigureToRenderState(const GraphicsScene &scene, NodeId figId,
                 }
             }
         } else if (ch->classId == ClassId::TextBox) {
-            projectFigureAnnotation(scene, cid, out, res);
+            projectFigureAnnotation(scene, cid, figHeightPt, out, res);
         }
     }
 
@@ -832,7 +922,7 @@ bool projectSceneFigureToRenderState(const GraphicsScene &scene, NodeId figId,
 
     for (keel::usize k = 0; k < axList.size(); ++k) {
         RenderAxes st;
-        projectOneAxes(scene, axList[k], st, res);
+        projectOneAxes(scene, axList[k], out.figHeight, st, res);
         if (st.customColormap.empty())
             projectColormap(scene, figId, st, res);
         out.axes.push_back(keel::move(st));

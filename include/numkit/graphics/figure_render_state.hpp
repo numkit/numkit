@@ -59,6 +59,14 @@ enum class RenderHAlign : keel::u8 {
     Right,
 };
 
+struct RenderFontStyle {
+    keel::String family;
+    keel::f64 sizePt = 0.0; // <= 0 => inherit axes default
+    bool bold = false;
+    bool italic = false;
+    bool hasCustom = false;
+};
+
 struct RenderDataset {
     RenderChartKind kind = RenderChartKind::Line;
     bool visible = true;
@@ -121,6 +129,9 @@ struct RenderDataset {
 
     // Text annotation properties (kind == RenderChartKind::Text)
     keel::f64 fontSize = 10.0;
+    keel::String fontName;
+    bool fontBold = false;
+    bool fontItalic = false;
     RenderHAlign halign = RenderHAlign::Left;
 
     // Raster image data (ImageIndexed: col-major 0..254, 255=NaN; ImageRgb: row-major RGBA)
@@ -215,7 +226,20 @@ struct RenderAxes {
     // Typography & axis line width
     keel::f64 fontSize = 10.0;
     bool fontBold = false;
+    bool fontItalic = false;
     keel::String fontName;
+    keel::f64 titleFontSizeMultiplier = 1.1;
+    keel::f64 labelFontSizeMultiplier = 1.1;
+    bool titleFontBold = true;
+    bool subtitleFontBold = false;
+    RenderFontStyle titleFont;
+    RenderFontStyle subtitleFont;
+    RenderFontStyle xlabelFont;
+    RenderFontStyle ylabelFont;
+    RenderFontStyle ylabel2Font;
+    RenderFontStyle zlabelFont;
+    RenderFontStyle legendFont;
+    RenderFontStyle colorbarFont;
     keel::f64 lineWidth = 0.5;
 
     // Legend
@@ -236,6 +260,9 @@ struct RenderAnnotation {
     RenderRgb faceColor{255, 255, 255};
     bool hasFaceColor = false;
     keel::f64 fontSize = 10.0;
+    keel::String fontName;
+    bool fontBold = false;
+    bool fontItalic = false;
 };
 
 struct FigureState {
@@ -246,6 +273,8 @@ struct FigureState {
     keel::String superTitle;
     keel::f64 superTitleFontSize = 14.0;
     bool superTitleBold = false;
+    bool superTitleItalic = false;
+    keel::String superTitleFontName;
     bool superTitleFromTiled = false;
     keel::Array<RenderAxes> axes;
     keel::Array<RenderAnnotation> annotations;

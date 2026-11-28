@@ -303,8 +303,11 @@ void GraphicsScene::recomputeAxesAutoLimits(NodeId axId, keel::Allocator *mr)
                 scanNumericBounds(*rv, rmin, rmax, anyR);
         }
         if (anyR) {
+            keel::f64 pW = 300.0, pH = 300.0;
+            computeAxesPlotBoxPt(axId, pW, pH, res);
+            const keel::f64 rAxisPt = keel::max(40.0, 0.5 * keel::min(pW, pH));
             keel::f64 lo = 0.0, hi = 1.0;
-            computeNiceLimitRange(keel::min(0.0, rmin), rmax, "tickaligned", false, 300.0, false, lo, hi);
+            computeNiceLimitRange(keel::min(0.0, rmin), rmax, "tickaligned", false, rAxisPt, false, lo, hi);
             Value rl = Value::matrix(1, 2, ValueType::DOUBLE, res);
             rl.doubleDataMut()[0] = keel::max(0.0, lo);
             rl.doubleDataMut()[1] = keel::max(rl.doubleDataMut()[0] + 1e-6, hi);
@@ -863,6 +866,15 @@ void GraphicsScene::recomputeAxesAutoLimits(NodeId axId, keel::Allocator *mr)
             axisPt = numkit::figrender::projected3dAxisPt(
                 plotWPt, plotHPt, viewV.elemAsDouble(0), viewV.elemAsDouble(1), axisChar);
             isHoriz = false;
+        } else if (axisChar == 'x' || axisChar == 'y') {
+            const keel::f64 fsPt = fontSizeInPoints(axId, res);
+            const keel::f64 rawFsScale = keel::max(0.6, fsPt / 10.0);
+            const keel::f64 fsScale = isHoriz ? (1.0 + 0.95 * (rawFsScale - 1.0))
+                                              : (1.0 + 0.35 * (rawFsScale - 1.0));
+            const keel::String fn = getProperty(axId, "FontName", res).toString();
+            const bool isMono = asciiEqualNoCase(fn, "courier") || asciiEqualNoCase(fn, "courier new")
+                                || asciiEqualNoCase(fn, "fixedwidth") || asciiEqualNoCase(fn, "monospace");
+            axisPt /= (fsScale * (isHoriz && isMono ? 1.18 : 1.0));
         }
         keel::f64 lo = 0.0, hi = 1.0;
         computeNiceLimitRange(dmin, dmax, meth, isLog, axisPt, isHoriz, lo, hi,

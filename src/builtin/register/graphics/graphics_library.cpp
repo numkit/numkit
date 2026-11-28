@@ -10,6 +10,8 @@
 #include <keel/string.h>
 
 #include <numkit/core/engine.hpp>
+#include <numkit/graphics/figure_render.hpp>
+#include <numkit/graphics/graphics_handle.hpp>
 #include <numkit/graphics/graphics_scene.hpp>
 #include <numkit/graphics/library.hpp>
 #include <numkit/value/error.hpp>
@@ -178,17 +180,30 @@ void datacursormode_reg(keel::ArrayRef<Value> args, keel::usize nargout,
     }
 }
 
-void listfonts_reg(keel::ArrayRef<Value>, keel::usize,
+void listfonts_reg(keel::ArrayRef<Value> args, keel::usize,
                    keel::MutArrayRef<Value> outs, CallContext &ctx)
 {
     auto *mr = ctx.engine->allocator();
-    Value c = Value::cell(6, 1, mr);
-    c.cellAt(0) = Value::fromString("Helvetica", mr);
-    c.cellAt(1) = Value::fromString("Arial", mr);
-    c.cellAt(2) = Value::fromString("Times", mr);
-    c.cellAt(3) = Value::fromString("Times New Roman", mr);
-    c.cellAt(4) = Value::fromString("Courier", mr);
-    c.cellAt(5) = Value::fromString("Courier New", mr);
+    keel::Array<keel::String> fonts = figrender::listSystemFonts();
+    if (!args.empty()) {
+        auto &scene = coreEngine(ctx).graphicsScene();
+        keel::i32 hid = -1;
+        bool inScene = false;
+        if (graphicsHandleAt(args[0], 0, hid, inScene) && inScene && scene.hasProperty(hid, "FontName")) {
+            const keel::String cur = scene.getProperty(hid, "FontName", mr).toString();
+            if (!cur.empty()) {
+                bool found = false;
+                for (const auto &f : fonts) {
+                    if (f.equals_ignore_ascii_case(cur)) { found = true; break; }
+                }
+                if (!found)
+                    fonts.push_back(cur.clone());
+            }
+        }
+    }
+    Value c = Value::cell(fonts.size(), 1, mr);
+    for (keel::usize i = 0; i < fonts.size(); ++i)
+        c.cellAt(i) = Value::fromString(fonts[i], mr);
     outs[0] = keel::move(c);
 }
 

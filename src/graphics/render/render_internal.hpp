@@ -94,6 +94,7 @@ struct Cmd {
     bool rot90 = false;             // Text rotated 90 deg CCW
     keel::f64 rotDeg = 0.0;         // General text rotation in degrees CCW (0 = horizontal)
     bool bold = false;
+    bool italic = false;
     keel::String fontFamily;
 
     // Image payload (indexed column-major 0..254 + 255=NaN, or direct row-major RGBA)
@@ -224,10 +225,14 @@ RenderRgb sampleColormap(keel::f64 t, keel::StringRef cmapName,
 keel::Array<keel::u8> imageCmdRgb(const Cmd &c);
 
 // ── Typography & TeX helpers (render_text.cpp) ───────────────────────
-const keel::font::FontFace *getPlotFontFace(bool bold, bool &syntheticBold);
+const keel::font::FontFace *getPlotFontFace(keel::StringRef family, bool bold, bool italic,
+                                            bool &syntheticBold, bool &syntheticItalic);
 keel::String decodeTexToUtf8(keel::StringRef src);
-keel::f64 measureTextWidthPx(keel::StringRef utf8Text, keel::f64 fontSizePx, bool bold);
-keel::f64 fontCapHeightPx(keel::f64 fontSizePx, bool bold);
+keel::f64 measureTextWidthPx(keel::StringRef utf8Text, keel::f64 fontSizePx,
+                             bool bold = false, bool italic = false,
+                             keel::StringRef family = "");
+keel::f64 fontCapHeightPx(keel::f64 fontSizePx, bool bold = false,
+                          bool italic = false, keel::StringRef family = "");
 const keel::u8 *font5x7(char c) noexcept;
 
 // ── Display-list primitives (render_display.cpp) ─────────────────────
@@ -257,7 +262,7 @@ keel::f64 addAlignedText(keel::Array<Cmd> &out, keel::StringRef rawText,
                          RenderHAlign halign = RenderHAlign::Left,
                          TextVAlign valign = TextVAlign::Baseline,
                          bool rot90 = false, bool bold = false,
-                         keel::StringRef family = "");
+                         keel::StringRef family = "", bool italic = false);
 void renderTitleAndSubtitle(const RenderAxes &ax, const Rect &plot,
                             keel::f64 uiScale, keel::f64 ptToPx, keel::Array<Cmd> &out);
 void renderLegend(const RenderAxes &ax, const Rect &plot,

@@ -90,6 +90,65 @@ const char *pdfDashSpec(RenderLineStyle ls) noexcept
     }
 }
 
+bool containsNoCase(keel::StringRef hay, keel::StringRef needle) noexcept
+{
+    if (needle.empty() || needle.size() > hay.size())
+        return false;
+    auto lo = [](char c) noexcept -> char {
+        return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
+    };
+    for (keel::usize i = 0; i + needle.size() <= hay.size(); ++i) {
+        bool ok = true;
+        for (keel::usize j = 0; j < needle.size(); ++j) {
+            if (lo(hay[i + j]) != lo(needle[j])) {
+                ok = false;
+                break;
+            }
+        }
+        if (ok)
+            return true;
+    }
+    return false;
+}
+
+keel::usize classifyVectorFontFamily(keel::StringRef family) noexcept
+{
+    if (family.empty())
+        return 0u; // Helvetica / Sans
+    if (containsNoCase(family, "courier") || containsNoCase(family, "mono")
+        || containsNoCase(family, "fixedwidth") || containsNoCase(family, "consol")
+        || containsNoCase(family, "monaco") || containsNoCase(family, "menlo")) {
+        return 2u; // Courier / Monospace
+    }
+    if (containsNoCase(family, "times") || containsNoCase(family, "serif")
+        || containsNoCase(family, "roman") || containsNoCase(family, "georgia")
+        || containsNoCase(family, "palatino") || containsNoCase(family, "garamond")
+        || containsNoCase(family, "bookman") || containsNoCase(family, "cambria")) {
+        return 1u; // Times / Serif
+    }
+    return 0u;
+}
+
+const char *kStandardType1Fonts[12] = {
+    "Helvetica",     "Helvetica-Bold",     "Helvetica-Oblique",     "Helvetica-BoldOblique",
+    "Times-Roman",   "Times-Bold",         "Times-Italic",          "Times-BoldItalic",
+    "Courier",       "Courier-Bold",       "Courier-Oblique",       "Courier-BoldOblique",
+};
+
+keel::usize standardFontIndex(keel::StringRef family, bool bold, bool italic) noexcept
+{
+    return classifyVectorFontFamily(family) * 4u + (bold ? 1u : 0u) + (italic ? 2u : 0u);
+}
+
+keel::String svgFontFamilyAttr(keel::StringRef family)
+{
+    if (family.empty())
+        return keel::String::from("sans-serif");
+    if (containsNoCase(family, "fixedwidth"))
+        return keel::String::from("monospace");
+    return escapeXml(family);
+}
+
 } // namespace
 
 keel::String renderFigureSvg(const FigureState &fig, keel::i32 W, keel::i32 H,
@@ -126,10 +185,12 @@ keel::String renderFigureSvg(const FigureState &fig, keel::i32 W, keel::i32 H,
             s.append("\" y=\""); appendFixed(s, c.y);
             s.append("\" font-size=\""); appendFixed(s, c.fontSize);
             s.append("\" font-family=\"");
-            s.append(c.fontFamily.empty() ? keel::StringRef("sans-serif") : c.fontFamily.as_ref());
+            s.append(svgFontFamilyAttr(c.fontFamily));
             s.push_back('"');
             if (c.bold)
                 s.append(" font-weight=\"bold\"");
+            if (c.italic)
+                s.append(" font-style=\"italic\"");
             s.append(" fill=\""); s.append(detail::rgbHex(c.color)); s.push_back('"');
             const keel::f64 deg = (keel::abs(c.rotDeg) > 1e-3) ? c.rotDeg : (c.rot90 ? 90.0 : 0.0);
             if (keel::abs(deg) > 1e-3) {
@@ -259,13 +320,13 @@ keel::String renderFigureEps(const FigureState &fig, keel::i32 W, keel::i32 H)
             s.append(">} false 3 colorimage grestore\n");
         } else if (c.kind == Cmd::Kind::Text) {
             const keel::String escaped = escapePsPdf(c.text);
-            const char *psFont = c.bold ? "/Helvetica-Bold" : "/Helvetica";
+            const char *psFont = kStandardType1Fonts[standardFontIndex(c.fontFamily, c.bold, c.italic)];
             const keel::f64 deg = (keel::abs(c.rotDeg) > 1e-3) ? c.rotDeg : (c.rot90 ? 90.0 : 0.0);
             if (keel::abs(deg) > 1e-3) {
-                keel::format_into(s, "gsave {:.1f} {:.1f} translate {:.2f} rotate {} findfont {:.1f} scalefont setfont 0 0 moveto ({}) show grestore\n",
+                keel::format_into(s, "gsave {:.1f} {:.1f} translate {:.2f} rotate /{} findfont {:.1f} scalefont setfont 0 0 moveto ({}) show grestore\n",
                                   c.x, keel::as<keel::f64>(H) - c.y, deg, psFont, c.fontSize, escaped);
             } else {
-                keel::format_into(s, "{} findfont {:.1f} scalefont setfont {:.1f} {:.1f} moveto ({}) show\n",
+                keel::format_into(s, "/{} findfont {:.1f} scalefont setfont {:.1f} {:.1f} moveto ({}) show\n",
                                   psFont, c.fontSize, c.x, keel::as<keel::f64>(H) - c.y, escaped);
             }
         } else if (c.kind == Cmd::Kind::Mark) {
@@ -366,20 +427,21 @@ keel::String renderFigurePdf(const FigureState &fig, keel::i32 W, keel::i32 H)
             const keel::String escaped = escapePsPdf(c.text);
             const keel::f64 py = keel::as<keel::f64>(H) - c.y;
             const keel::f64 deg = (keel::abs(c.rotDeg) > 1e-3) ? c.rotDeg : (c.rot90 ? 90.0 : 0.0);
+            const keel::usize fNum = standardFontIndex(c.fontFamily, c.bold, c.italic) + 1u;
             if (keel::abs(deg - 90.0) < 1e-3) {
                 keel::format_into(stream,
-                    "BT /F1 {:.1f} Tf {:.3f} {:.3f} {:.3f} rg 0 1 -1 0 {:.1f} {:.1f} Tm ({}) Tj ET\n",
-                    c.fontSize, r, g, b, c.x, py, escaped);
+                    "BT /F{} {:.1f} Tf {:.3f} {:.3f} {:.3f} rg 0 1 -1 0 {:.1f} {:.1f} Tm ({}) Tj ET\n",
+                    fNum, c.fontSize, r, g, b, c.x, py, escaped);
             } else if (keel::abs(deg) > 1e-3) {
                 const keel::f64 rad = deg * (keel::kPi / 180.0);
                 const keel::f64 cs = keel::cos(rad), sn = keel::sin(rad);
                 keel::format_into(stream,
-                    "BT /F1 {:.1f} Tf {:.3f} {:.3f} {:.3f} rg {:.4f} {:.4f} {:.4f} {:.4f} {:.1f} {:.1f} Tm ({}) Tj ET\n",
-                    c.fontSize, r, g, b, cs, sn, -sn, cs, c.x, py, escaped);
+                    "BT /F{} {:.1f} Tf {:.3f} {:.3f} {:.3f} rg {:.4f} {:.4f} {:.4f} {:.4f} {:.1f} {:.1f} Tm ({}) Tj ET\n",
+                    fNum, c.fontSize, r, g, b, cs, sn, -sn, cs, c.x, py, escaped);
             } else {
                 keel::format_into(stream,
-                    "BT /F1 {:.1f} Tf {:.3f} {:.3f} {:.3f} rg {:.1f} {:.1f} Td ({}) Tj ET\n",
-                    c.fontSize, r, g, b, c.x, py, escaped);
+                    "BT /F{} {:.1f} Tf {:.3f} {:.3f} {:.3f} rg {:.1f} {:.1f} Td ({}) Tj ET\n",
+                    fNum, c.fontSize, r, g, b, c.x, py, escaped);
             }
         } else if (c.kind == Cmd::Kind::Mark) {
             const keel::f64 rad = keel::max(2.0, c.width * 0.5);
@@ -466,27 +528,34 @@ keel::String renderFigurePdf(const FigureState &fig, keel::i32 W, keel::i32 H)
     }
 
     keel::String pdf = keel::String::from("%PDF-1.4\n");
-    const keel::usize off1 = pdf.size();
+    keel::Array<keel::usize> offs;
+    offs.reserve(16u);
+    offs.push_back(pdf.size());
     pdf.append("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
-    const keel::usize off2 = pdf.size();
+    offs.push_back(pdf.size());
     pdf.append("2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n");
-    const keel::usize off3 = pdf.size();
+    offs.push_back(pdf.size());
     keel::format_into(pdf,
         "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {} {}] "
-        "/Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>\nendobj\n",
-        W, H);
-    const keel::usize off4 = pdf.size();
+        "/Resources << /Font << ", W, H);
+    for (keel::usize fi = 0; fi < 12u; ++fi)
+        keel::format_into(pdf, "/F{} {} 0 R ", fi + 1u, fi + 5u);
+    pdf.append(">> >> /Contents 4 0 R >>\nendobj\n");
+    offs.push_back(pdf.size());
     keel::format_into(pdf, "4 0 obj\n<< /Length {} >>\nstream\n", stream.size());
     pdf.append(stream);
     pdf.append("endstream\nendobj\n");
-    const keel::usize off5 = pdf.size();
-    pdf.append("5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n");
+    for (keel::usize fi = 0; fi < 12u; ++fi) {
+        offs.push_back(pdf.size());
+        keel::format_into(pdf, "{} 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /{} >>\nendobj\n",
+                          fi + 5u, kStandardType1Fonts[fi]);
+    }
     const keel::usize xref = pdf.size();
-    pdf.append("xref\n0 6\n0000000000 65535 f \n");
-    const keel::usize offs[5] = {off1, off2, off3, off4, off5};
-    for (keel::i32 i = 0; i < 5; ++i)
-        keel::format_into(pdf, "{:010} 00000 n \n", offs[i]);
-    keel::format_into(pdf, "trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n{}\n%%EOF\n", xref);
+    keel::format_into(pdf, "xref\n0 {}\n0000000000 65535 f \n", offs.size() + 1u);
+    for (keel::usize off : offs)
+        keel::format_into(pdf, "{:010} 00000 n \n", off);
+    keel::format_into(pdf, "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{}\n%%EOF\n",
+                      offs.size() + 1u, xref);
     return pdf;
 }
 

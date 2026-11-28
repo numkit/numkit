@@ -95,7 +95,7 @@ NodeId GraphicsScene::createAxes(NodeId parentId)
     }
 
     const NodeId axId = allocateNode(ClassId::Axes, actualParent);
-    // Owned sub-objects (not in ax.Children — matching MATLAB).
+    // Owned sub-objects (not in ax.Children — matching reference engine).
     const NodeId xRuler = allocateNode(ClassId::NumericRuler, kInvalidNodeId);
     const NodeId yRuler = allocateNode(ClassId::NumericRuler, kInvalidNodeId);
     const NodeId zRuler = allocateNode(ClassId::NumericRuler, kInvalidNodeId);
@@ -105,31 +105,47 @@ NodeId GraphicsScene::createAxes(NodeId parentId)
     const NodeId ylId    = allocateNode(ClassId::Text, kInvalidNodeId);
     const NodeId zlId    = allocateNode(ClassId::Text, kInvalidNodeId);
 
+    const keel::f64 axFsPt = fontSizeInPoints(axId, mr_);
+    const Value axFn = getProperty(axId, "FontName", mr_);
+    const Value axFw = getProperty(axId, "FontWeight", mr_);
+    const Value axFa = getProperty(axId, "FontAngle", mr_);
+    const keel::f64 tMult = getProperty(axId, "TitleFontSizeMultiplier", mr_).toScalar();
+    const keel::f64 lMult = getProperty(axId, "LabelFontSizeMultiplier", mr_).toScalar();
+    const Value tFw = getProperty(axId, "TitleFontWeight", mr_);
+    const Value sFw = getProperty(axId, "SubtitleFontWeight", mr_);
+
     auto initRuler = [&](NodeId rid, char ch, NodeId lblId) {
         if (GraphicsNode *rn = findNode(rid)) {
             rn->ownerAxesId = axId;
             rn->rulerAxis = ch;
             rn->xLabelId = lblId; // store ruler's Label Text id here
+            rn->props.put(keel::String::from("FontSize", mr_), Value::scalar(axFsPt, mr_));
+            rn->props.put(keel::String::from("FontName", mr_), axFn);
+            rn->props.put(keel::String::from("FontWeight", mr_), axFw);
+            rn->props.put(keel::String::from("FontAngle", mr_), axFa);
         }
     };
     initRuler(xRuler, 'x', xlId);
     initRuler(yRuler, 'y', ylId);
     initRuler(zRuler, 'z', zlId);
 
-    auto initLabel = [&](NodeId tid, keel::f64 mult, bool bold) {
+    auto initLabel = [&](NodeId tid, keel::f64 mult, const Value &fwVal) {
         if (GraphicsNode *tn = findNode(tid)) {
             tn->ownerAxesId = axId;
             tn->parentId = axId;
-            tn->props.put(keel::String::from("FontSize", mr_), Value::scalar(10.0 * mult, mr_));
-            if (bold)
-                tn->props.put(keel::String::from("FontWeight", mr_), Value::fromString("bold", mr_));
+            tn->fontSizeManual = false;
+            tn->fontWeightManual = false;
+            tn->props.put(keel::String::from("FontSize", mr_), Value::scalar(axFsPt * mult, mr_));
+            tn->props.put(keel::String::from("FontName", mr_), axFn);
+            tn->props.put(keel::String::from("FontWeight", mr_), fwVal);
+            tn->props.put(keel::String::from("FontAngle", mr_), axFa);
         }
     };
-    initLabel(titleId, 1.1, true);
-    initLabel(subId,   1.0, false);
-    initLabel(xlId,    1.1, false);
-    initLabel(ylId,    1.1, false);
-    initLabel(zlId,    1.1, false);
+    initLabel(titleId, tMult > 0.0 ? tMult : 1.1, tFw);
+    initLabel(subId,   tMult > 0.0 ? tMult : 1.1, sFw);
+    initLabel(xlId,    lMult > 0.0 ? lMult : 1.1, axFw);
+    initLabel(ylId,    lMult > 0.0 ? lMult : 1.1, axFw);
+    initLabel(zlId,    lMult > 0.0 ? lMult : 1.1, axFw);
 
     if (GraphicsNode *ax = findNode(axId)) {
         ax->xAxisId = xRuler;
@@ -162,17 +178,47 @@ NodeId GraphicsScene::createPolarAxes(NodeId parentId)
     const NodeId rRuler  = allocateNode(ClassId::NumericRuler, kInvalidNodeId);
     const NodeId titleId = allocateNode(ClassId::Text, kInvalidNodeId);
     const NodeId subId   = allocateNode(ClassId::Text, kInvalidNodeId);
-    if (GraphicsNode *rn = findNode(tRuler)) { rn->ownerAxesId = paxId; rn->rulerAxis = 't'; }
-    if (GraphicsNode *rn = findNode(rRuler)) { rn->ownerAxesId = paxId; rn->rulerAxis = 'r'; }
+
+    const keel::f64 paxFsPt = fontSizeInPoints(paxId, mr_);
+    const Value paxFn = getProperty(paxId, "FontName", mr_);
+    const Value paxFw = getProperty(paxId, "FontWeight", mr_);
+    const Value paxFa = getProperty(paxId, "FontAngle", mr_);
+    const keel::f64 tMult = getProperty(paxId, "TitleFontSizeMultiplier", mr_).toScalar();
+    const Value tFw = getProperty(paxId, "TitleFontWeight", mr_);
+    const Value sFw = getProperty(paxId, "SubtitleFontWeight", mr_);
+
+    auto initPolarRuler = [&](NodeId rid, char ch) {
+        if (GraphicsNode *rn = findNode(rid)) {
+            rn->ownerAxesId = paxId;
+            rn->rulerAxis = ch;
+            rn->props.put(keel::String::from("FontSize", mr_), Value::scalar(paxFsPt, mr_));
+            rn->props.put(keel::String::from("FontName", mr_), paxFn);
+            rn->props.put(keel::String::from("FontWeight", mr_), paxFw);
+            rn->props.put(keel::String::from("FontAngle", mr_), paxFa);
+        }
+    };
+    initPolarRuler(tRuler, 't');
+    initPolarRuler(rRuler, 'r');
+
     if (GraphicsNode *tn = findNode(titleId)) {
         tn->ownerAxesId = paxId;
         tn->parentId = paxId;
-        tn->props.put(keel::String::from("FontSize", mr_), Value::scalar(11.0, mr_));
-        tn->props.put(keel::String::from("FontWeight", mr_), Value::fromString("bold", mr_));
+        tn->fontSizeManual = false;
+        tn->fontWeightManual = false;
+        tn->props.put(keel::String::from("FontSize", mr_), Value::scalar(paxFsPt * (tMult > 0.0 ? tMult : 1.1), mr_));
+        tn->props.put(keel::String::from("FontName", mr_), paxFn);
+        tn->props.put(keel::String::from("FontWeight", mr_), tFw);
+        tn->props.put(keel::String::from("FontAngle", mr_), paxFa);
     }
     if (GraphicsNode *sn = findNode(subId)) {
         sn->ownerAxesId = paxId;
         sn->parentId = paxId;
+        sn->fontSizeManual = false;
+        sn->fontWeightManual = false;
+        sn->props.put(keel::String::from("FontSize", mr_), Value::scalar(paxFsPt * (tMult > 0.0 ? tMult : 1.1), mr_));
+        sn->props.put(keel::String::from("FontName", mr_), paxFn);
+        sn->props.put(keel::String::from("FontWeight", mr_), sFw);
+        sn->props.put(keel::String::from("FontAngle", mr_), paxFa);
     }
     if (GraphicsNode *pax = findNode(paxId)) {
         pax->xAxisId = tRuler; // ThetaAxis
@@ -320,16 +366,30 @@ void GraphicsScene::setYYAxisSide(NodeId axId, bool rightSide)
         const NodeId rLbl   = allocateNode(ClassId::Text, kInvalidNodeId);
         const Value leftCol  = makeVec3Local(0.0, 0.447, 0.741, mr_);
         const Value rightCol = makeVec3Local(0.85, 0.325, 0.098, mr_);
+        const keel::f64 axFsPt = fontSizeInPoints(axId, mr_);
+        const keel::f64 lMult = getProperty(axId, "LabelFontSizeMultiplier", mr_).toScalar();
+        const Value axFn = getProperty(axId, "FontName", mr_);
+        const Value axFw = getProperty(axId, "FontWeight", mr_);
+        const Value axFa = getProperty(axId, "FontAngle", mr_);
         if (GraphicsNode *rn = findNode(rRuler)) {
             rn->ownerAxesId = axId;
             rn->rulerAxis = 'Y';
             rn->xLabelId = rLbl;
             rn->props.put(keel::String::from("Color", mr_), rightCol);
+            rn->props.put(keel::String::from("FontSize", mr_), Value::scalar(axFsPt, mr_));
+            rn->props.put(keel::String::from("FontName", mr_), axFn);
+            rn->props.put(keel::String::from("FontWeight", mr_), axFw);
+            rn->props.put(keel::String::from("FontAngle", mr_), axFa);
         }
         if (GraphicsNode *ln = findNode(rLbl)) {
             ln->ownerAxesId = axId;
             ln->parentId = axId;
-            ln->props.put(keel::String::from("FontSize", mr_), Value::scalar(11.0, mr_));
+            ln->fontSizeManual = false;
+            ln->fontWeightManual = false;
+            ln->props.put(keel::String::from("FontSize", mr_), Value::scalar(axFsPt * (lMult > 0.0 ? lMult : 1.1), mr_));
+            ln->props.put(keel::String::from("FontName", mr_), axFn);
+            ln->props.put(keel::String::from("FontWeight", mr_), axFw);
+            ln->props.put(keel::String::from("FontAngle", mr_), axFa);
             ln->props.put(keel::String::from("Color", mr_), rightCol);
         }
         if (GraphicsNode *ax2 = findNode(axId)) {
@@ -589,7 +649,11 @@ NodeId GraphicsScene::createOrActivateSubplot(NodeId figId, keel::i32 m, keel::i
         ax->subplotRows = m;
         ax->subplotCols = n;
         ax->subplotIdx = (pList.size() == 1) ? primaryP : 0;
-        const Value pos = makeVec4Local(left, bottom, width, height, mr_);
+        const keel::f64 axFsPt = fontSizeInPoints(axId, mr_);
+        const keel::f64 fontInsetH = (m > 1 && axFsPt > 10.0)
+                                         ? keel::min(height * 0.15, (axFsPt - 10.0) * 0.0026)
+                                         : 0.0;
+        const Value pos = makeVec4Local(left, bottom, width, height - fontInsetH, mr_);
         ax->props.put(keel::String::from("Position", mr_), pos);
         ax->props.put(keel::String::from("InnerPosition", mr_), pos);
         ax->props.put(keel::String::from("OuterPosition", mr_), pos);
@@ -642,7 +706,94 @@ NodeId GraphicsScene::setLabelText(NodeId ownerId, keel::StringRef slot, keel::S
     setProperty(targetId, "String", Value::fromString(str, mr_), mr_);
     if (ow->classId == ClassId::TiledChartLayout && asciiEqualNoCase(slot, "title"))
         relayoutTiledLayout(ownerId, mr_);
+    if ((ow->classId == ClassId::Axes || ow->classId == ClassId::PolarAxes)
+        && (asciiEqualNoCase(slot, "title") || asciiEqualNoCase(slot, "subtitle"))) {
+        const NodeId figId = containingFigure(ownerId);
+        if (const GraphicsNode *fn = findNode(figId); fn && fn->titleId != kInvalidNodeId)
+            adjustSubplotsForSuperTitle(figId, mr_);
+    }
     return targetId;
+}
+
+void GraphicsScene::adjustSubplotsForSuperTitle(NodeId figId, keel::Allocator *mr)
+{
+    auto *res = mr ? mr : mr_;
+    const GraphicsNode *fn = findNode(figId);
+    if (!fn || fn->classId != ClassId::Figure || fn->titleId == kInvalidNodeId || !findNode(fn->titleId))
+        return;
+    if (getProperty(fn->titleId, "String", res).toString().empty())
+        return;
+
+    keel::f64 figH = 420.0;
+    const Value fp = getProperty(figId, "Position", res);
+    if (fp.isNumeric() && fp.numel() >= 4 && fp.elemAsDouble(3) > 0.0)
+        figH = fp.elemAsDouble(3);
+
+    keel::Array<NodeId> subplots(res);
+    keel::f64 maxTop = 0.0;
+    keel::f64 maxTopTitleBlockPx = 0.0;
+    bool anyUnshrunk = false;
+    for (NodeId cid : fn->children) {
+        const GraphicsNode *ch = findNode(cid);
+        if (!ch || (ch->classId != ClassId::Axes && ch->classId != ClassId::PolarAxes))
+            continue;
+        if (ch->subplotRows <= 0 || ch->subplotCols <= 0)
+            continue;
+        subplots.push_back(cid);
+        if (!ch->sgShrunk)
+            anyUnshrunk = true;
+        const Value pos = getProperty(cid, "Position", res);
+        if (pos.isNumeric() && pos.numel() >= 4) {
+            const keel::f64 top = pos.elemAsDouble(1) + pos.elemAsDouble(3);
+            if (top > maxTop)
+                maxTop = top;
+            if (top > 0.85) {
+                keel::f64 blk = 0.0;
+                const bool hasT = ch->titleId != kInvalidNodeId && findNode(ch->titleId)
+                                  && !getProperty(ch->titleId, "String", res).toString().empty();
+                const bool hasS = ch->subtitleId != kInvalidNodeId && findNode(ch->subtitleId)
+                                  && !getProperty(ch->subtitleId, "String", res).toString().empty();
+                if (hasT) blk += fontSizeInPoints(ch->titleId, res) * (4.0 / 3.0) + 7.0;
+                if (hasS) blk += fontSizeInPoints(ch->subtitleId, res) * (4.0 / 3.0) + 9.0;
+                if (blk > maxTopTitleBlockPx)
+                    maxTopTitleBlockPx = blk;
+            }
+        }
+    }
+    if (subplots.empty() || !anyUnshrunk)
+        return;
+
+    const keel::f64 topSpacePx = (1.0 - maxTop) * figH;
+    // Only compact subplot vertical positions when top subplot title/subtitle block would
+    // invade the figure super-title banner (e.g. title + subtitle or oversized title).
+    if (maxTopTitleBlockPx <= topSpacePx)
+        return;
+
+    constexpr keel::f64 kYScale = 0.925;
+    constexpr keel::f64 kHScale = 0.903;
+    for (NodeId axId : subplots) {
+        GraphicsNode *ax = findNode(axId);
+        if (!ax || ax->sgShrunk)
+            continue;
+        ax->sgShrunk = true;
+        if (ax->hasBasePos) {
+            ax->basePos[1] *= kYScale;
+            ax->basePos[3] *= kHScale;
+            adjustAxesPositionForDecorations(axId, res);
+        } else {
+            const Value cur = getProperty(axId, "Position", res);
+            if (cur.isNumeric() && cur.numel() >= 4) {
+                const Value adj = makeVec4Local(
+                    cur.elemAsDouble(0), cur.elemAsDouble(1) * kYScale,
+                    cur.elemAsDouble(2), cur.elemAsDouble(3) * kHScale, mr_);
+                ax->props.put(keel::String::from("Position", mr_), adj);
+                ax->props.put(keel::String::from("InnerPosition", mr_), adj);
+                ax->props.put(keel::String::from("OuterPosition", mr_), adj);
+                recomputeAutoTicksForAxis(axId, 'x', res);
+                recomputeAutoTicksForAxis(axId, 'y', res);
+            }
+        }
+    }
 }
 
 void GraphicsScene::refreshAutoLegendString(NodeId axId, keel::Allocator *mr)
@@ -755,8 +906,10 @@ void GraphicsScene::adjustAxesPositionForDecorations(NodeId axId, keel::Allocato
     const bool isDefaultFullWidth = (keel::abs(l - 0.13) < 0.015 && keel::abs(w - 0.775) < 0.015);
 
     if (cbOutside) {
-        const keel::f64 cbResX = (isDefaultFullWidth ? 58.0 : 64.0) / figW;
-        const keel::f64 cbResY = 42.0 / figH;
+        const keel::f64 cbPt = fontSizeInPoints(ax->colorBarId, res);
+        const keel::f64 cbExtra = keel::max(0.0, (cbPt - 9.0) * 3.5);
+        const keel::f64 cbResX = ((isDefaultFullWidth ? 58.0 : 64.0) + cbExtra) / figW;
+        const keel::f64 cbResY = (42.0 + cbExtra * 0.6) / figH;
         if (cbLoc == "eastoutside") {
             if (isDefaultFullWidth) {
                 l -= 0.010;
@@ -787,8 +940,9 @@ void GraphicsScene::adjustAxesPositionForDecorations(NodeId axId, keel::Allocato
             const keel::String s = strV.toString();
             if (!s.empty()) { nLab = 1; maxChars = keel::max(maxChars, s.size()); }
         }
-        const keel::f64 estW = 51.0 + keel::as<keel::f64>(maxChars) * 5.0;
-        const keel::f64 estH = 12.0 + keel::as<keel::f64>(keel::max<keel::usize>(nLab, 1)) * 14.5;
+        const keel::f64 lgScale = keel::max(0.7, fontSizeInPoints(ax->legendId, res) / 9.0);
+        const keel::f64 estW = (51.0 + keel::as<keel::f64>(maxChars) * 5.0 * lgScale);
+        const keel::f64 estH = 12.0 + keel::as<keel::f64>(keel::max<keel::usize>(nLab, 1)) * 14.5 * lgScale;
         const bool hasTitle = (ax->titleId != kInvalidNodeId && findNode(ax->titleId)
                                && !getProperty(ax->titleId, "String", res).toString().empty());
 
@@ -833,6 +987,20 @@ NodeId GraphicsScene::createOrUpdateLegend(NodeId axId, keel::ArrayRef<keel::Str
     const NodeId figId = containingFigure(axId);
     NodeId lgId = ax->legendId;
     if (findNode(lgId) == nullptr) {
+        const keel::f64 axFsPt = fontSizeInPoints(axId, mr_);
+        const Value axFn = getProperty(axId, "FontName", mr_);
+        const Value axFw = getProperty(axId, "FontWeight", mr_);
+        const Value axFa = getProperty(axId, "FontAngle", mr_);
+        auto hasExplicitAncestorDefault = [&](keel::StringRef propKey) -> bool {
+            NodeId cur = figId;
+            while (cur != kInvalidNodeId) {
+                const GraphicsNode *cn = findNode(cur);
+                if (!cn) break;
+                if (cn->defaults.get(propKey) != nullptr) return true;
+                cur = cn->parentId;
+            }
+            return false;
+        };
         lgId = allocateNode(ClassId::Legend, figId);
         const NodeId tId = allocateNode(ClassId::Text, kInvalidNodeId);
         if (GraphicsNode *tn = findNode(tId)) {
@@ -843,6 +1011,16 @@ NodeId GraphicsScene::createOrUpdateLegend(NodeId axId, keel::ArrayRef<keel::Str
             ln->ownerAxesId = axId;
             ln->titleId = tId;
             ln->legendAutoString = true;
+            ln->fontSizeManual = false;
+            ln->fontWeightManual = false;
+            if (!hasExplicitAncestorDefault("LegendFontSize"))
+                ln->props.put(keel::String::from("FontSize", mr_), Value::scalar(0.9 * axFsPt, mr_));
+            if (!hasExplicitAncestorDefault("LegendFontName"))
+                ln->props.put(keel::String::from("FontName", mr_), axFn);
+            if (!hasExplicitAncestorDefault("LegendFontWeight"))
+                ln->props.put(keel::String::from("FontWeight", mr_), axFw);
+            if (!hasExplicitAncestorDefault("LegendFontAngle"))
+                ln->props.put(keel::String::from("FontAngle", mr_), axFa);
         }
         if (GraphicsNode *ax2 = findNode(axId))
             ax2->legendId = lgId;
@@ -886,6 +1064,20 @@ NodeId GraphicsScene::createOrUpdateColorBar(NodeId axId)
     const NodeId figId = containingFigure(axId);
     NodeId cbId = ax->colorBarId;
     if (findNode(cbId) == nullptr) {
+        const keel::f64 axFsPt = fontSizeInPoints(axId, mr_);
+        const Value axFn = getProperty(axId, "FontName", mr_);
+        const Value axFw = getProperty(axId, "FontWeight", mr_);
+        const Value axFa = getProperty(axId, "FontAngle", mr_);
+        auto hasExplicitAncestorDefault = [&](keel::StringRef propKey) -> bool {
+            NodeId cur = figId;
+            while (cur != kInvalidNodeId) {
+                const GraphicsNode *cn = findNode(cur);
+                if (!cn) break;
+                if (cn->defaults.get(propKey) != nullptr) return true;
+                cur = cn->parentId;
+            }
+            return false;
+        };
         cbId = allocateNode(ClassId::ColorBar, figId);
         const NodeId lblId = allocateNode(ClassId::Text, kInvalidNodeId);
         if (GraphicsNode *ln = findNode(lblId)) {
@@ -895,6 +1087,16 @@ NodeId GraphicsScene::createOrUpdateColorBar(NodeId axId)
         if (GraphicsNode *cb = findNode(cbId)) {
             cb->ownerAxesId = axId;
             cb->xLabelId = lblId;
+            cb->fontSizeManual = false;
+            cb->fontWeightManual = false;
+            if (!hasExplicitAncestorDefault("ColorBarFontSize"))
+                cb->props.put(keel::String::from("FontSize", mr_), Value::scalar(0.9 * axFsPt, mr_));
+            if (!hasExplicitAncestorDefault("ColorBarFontName"))
+                cb->props.put(keel::String::from("FontName", mr_), axFn);
+            if (!hasExplicitAncestorDefault("ColorBarFontWeight"))
+                cb->props.put(keel::String::from("FontWeight", mr_), axFw);
+            if (!hasExplicitAncestorDefault("ColorBarFontAngle"))
+                cb->props.put(keel::String::from("FontAngle", mr_), axFa);
         }
         if (GraphicsNode *ax2 = findNode(axId))
             ax2->colorBarId = cbId;
@@ -1088,6 +1290,15 @@ void GraphicsScene::recomputeAutoTicksForAxis(NodeId axId, char axisChar, keel::
         axisPt = numkit::figrender::projected3dAxisPt(
             plotW, plotH, viewV.elemAsDouble(0), viewV.elemAsDouble(1), axisChar);
         isHoriz = false;
+    } else {
+        const keel::f64 fsPt = fontSizeInPoints(axId, res);
+        const keel::f64 rawFsScale = keel::max(0.6, fsPt / 10.0);
+        const keel::f64 fsScale = isHoriz ? (1.0 + 0.95 * (rawFsScale - 1.0))
+                                          : (1.0 + 0.35 * (rawFsScale - 1.0));
+        const keel::String fn = getProperty(axId, "FontName", res).toString();
+        const bool isMono = asciiEqualNoCase(fn, "courier") || asciiEqualNoCase(fn, "courier new")
+                            || asciiEqualNoCase(fn, "fixedwidth") || asciiEqualNoCase(fn, "monospace");
+        axisPt /= (fsScale * (isHoriz && isMono ? 1.18 : 1.0));
     }
 
     Value ticks, labels;

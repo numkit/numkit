@@ -79,6 +79,13 @@ struct GraphicsNode {
     keel::f64 basePos[4] = {0.13, 0.11, 0.775, 0.815};
     // True when Legend.String is auto-derived from visible children DisplayNames:
     bool legendAutoString = true;
+    // True when FontSize / FontWeight / FontName / FontAngle was set explicitly on a Text/Legend/ColorBar node:
+    bool fontSizeManual = false;
+    bool fontWeightManual = false;
+    bool fontNameManual = false;
+    bool fontAngleManual = false;
+    // True when a subplot Axes has already been vertically compacted for a Figure sgtitle:
+    bool sgShrunk = false;
 
     // AnimatedLine point buffers (exposed via addpoints / getpoints / clearpoints):
     keel::Array<keel::f64> animX;
@@ -174,6 +181,7 @@ public:
     NodeId createOrUpdateLegend(NodeId axId, keel::ArrayRef<keel::String> labels);
     NodeId createOrUpdateColorBar(NodeId axId);
     NodeId createConstantLine(NodeId axId, char axisChar, keel::f64 value, keel::StringRef label = {});
+    void adjustSubplotsForSuperTitle(NodeId figId, keel::Allocator *mr = nullptr);
 
     void linkAxes(keel::ArrayRef<NodeId> axIds, keel::StringRef mode); // "x"|"y"|"xy"|"off"
     NodeId containingFigure(NodeId id) const noexcept;
@@ -212,6 +220,10 @@ public:
     Value getAllPropertiesStruct(NodeId id, keel::Allocator *mr = nullptr) const;
     Value getSettableSpec(NodeId id, keel::StringRef rawProp, bool hasProp, keel::Allocator *mr = nullptr) const;
     bool hasProperty(NodeId id, keel::StringRef rawProp) const noexcept;
+    keel::f64 fontContainerHeightPt(NodeId id, keel::Allocator *mr = nullptr) const;
+    keel::f64 fontSizeInPoints(NodeId id, keel::Allocator *mr = nullptr) const;
+    static keel::f64 convertFontSizeUnits(keel::f64 val, keel::StringRef fromUnits,
+                                          keel::StringRef toUnits, keel::f64 containerHeightPt) noexcept;
 
     // Build a Value wrapping `id` (or 0x0 GraphicsPlaceholder for kInvalidNodeId).
     Value makeHandleValue(NodeId id, keel::Allocator *mr = nullptr) const;

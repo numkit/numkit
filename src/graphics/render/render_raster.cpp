@@ -258,7 +258,8 @@ public:
     }
 
     void text(keel::f64 x, keel::f64 y, keel::StringRef s, keel::f64 fontSize,
-              RenderRgb c, bool rot90, keel::f64 rotDeg, bool bold)
+              RenderRgb c, bool rot90, keel::f64 rotDeg, bool bold, bool italic,
+              keel::StringRef family)
     {
         const keel::f64 deg = (keel::abs(rotDeg) > 1e-4) ? rotDeg : (rot90 ? 90.0 : 0.0);
         const bool isHoriz = (keel::abs(deg) < 1e-4);
@@ -267,13 +268,14 @@ public:
         const keel::f64 cs = keel::cos(rad);
         const keel::f64 sn = keel::sin(rad);
 
-        bool synthBold = false;
-        const keel::font::FontFace *face = detail::getPlotFontFace(bold, synthBold);
+        bool synthBold = false, synthItalic = false;
+        const keel::font::FontFace *face = detail::getPlotFontFace(family, bold, italic, synthBold, synthItalic);
         if (face) {
             const keel::f32 sz = keel::as<keel::f32>(keel::max(4.0, fontSize));
             keel::font::RasterOptions opts;
             opts.hinting = keel::font::Hinting::Light;
             opts.syntheticBold = synthBold;
+            opts.syntheticItalic = synthItalic;
 
             keel::f64 pen = 0.0;
             keel::u32 prevGid = 0;
@@ -445,7 +447,8 @@ keel::Array<keel::u8> renderFigureRgb(const FigureState &fig, keel::i32 W, keel:
     for (const Cmd &c : detail::buildFigureDisplayList(fig, W, H)) {
         switch (c.kind) {
         case Cmd::Kind::Text:
-            r.text(c.x, c.y, c.text, c.fontSize, c.color, c.rot90, c.rotDeg, c.bold);
+            r.text(c.x, c.y, c.text, c.fontSize, c.color, c.rot90, c.rotDeg,
+                   c.bold, c.italic, c.fontFamily);
             break;
         case Cmd::Kind::Mark:
             r.marker(c.x, c.y, c.width, c.color, c.text, c.fill, c.fillColor, c.noEdge, c.strokeWidth);
