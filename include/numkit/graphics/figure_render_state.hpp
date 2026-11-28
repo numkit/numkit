@@ -229,6 +229,9 @@ struct FigureState {
     keel::f64 figHeight = 420.0;
     RenderRgb bgColor{255, 255, 255};
     keel::String superTitle;
+    keel::f64 superTitleFontSize = 14.0;
+    bool superTitleBold = false;
+    bool superTitleFromTiled = false;
     keel::Array<RenderAxes> axes;
     keel::Array<RenderAnnotation> annotations;
 };

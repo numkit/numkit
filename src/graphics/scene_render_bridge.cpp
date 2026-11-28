@@ -738,8 +738,13 @@ bool projectSceneFigureToRenderState(const GraphicsScene &scene, NodeId figId,
     }
     if (scene.hasProperty(figId, "Color"))
         extractRgb(scene.getProperty(figId, "Color", res), out.bgColor);
-    if (fn->titleId != kInvalidNodeId && scene.findNode(fn->titleId))
+    if (fn->titleId != kInvalidNodeId && scene.findNode(fn->titleId)) {
         out.superTitle = scene.getProperty(fn->titleId, "String", res).toString();
+        const keel::f64 fs = scene.getProperty(fn->titleId, "FontSize", res).toScalar();
+        out.superTitleFontSize = (fs > 0.0 && keel::is_finite(fs)) ? fs : 14.0;
+        out.superTitleBold = asciiEqualNoCase(scene.getProperty(fn->titleId, "FontWeight", res).toString(), "bold");
+        out.superTitleFromTiled = false;
+    }
 
     keel::Array<NodeId> axList(res);
     for (keel::usize i = 0; i < fn->children.size(); ++i) {
@@ -749,8 +754,17 @@ bool projectSceneFigureToRenderState(const GraphicsScene &scene, NodeId figId,
         if (ch->classId == ClassId::Axes || ch->classId == ClassId::PolarAxes) {
             axList.push_back(cid);
         } else if (ch->classId == ClassId::TiledChartLayout) {
-            if (out.superTitle.empty() && ch->titleId != kInvalidNodeId && scene.findNode(ch->titleId))
+            if (out.superTitle.empty() && ch->titleId != kInvalidNodeId && scene.findNode(ch->titleId)) {
                 out.superTitle = scene.getProperty(ch->titleId, "String", res).toString();
+                if (!out.superTitle.empty()) {
+                    const GraphicsNode *tn = scene.findNode(ch->titleId);
+                    const bool hasCustomFs = tn && tn->props.get("FontSize") != nullptr;
+                    const keel::f64 fs = hasCustomFs ? scene.getProperty(ch->titleId, "FontSize", res).toScalar() : 12.5;
+                    out.superTitleFontSize = (fs > 0.0 && keel::is_finite(fs)) ? fs : 12.5;
+                    out.superTitleBold = asciiEqualNoCase(scene.getProperty(ch->titleId, "FontWeight", res).toString(), "bold");
+                    out.superTitleFromTiled = true;
+                }
+            }
             for (keel::usize j = 0; j < ch->children.size(); ++j) {
                 const NodeId tcid = ch->children[j];
                 if (const GraphicsNode *tc = scene.findNode(tcid);

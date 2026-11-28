@@ -601,8 +601,11 @@ void sgtitle_scene_reg(keel::ArrayRef<Value> args, keel::usize nargout,
             textId = scene.createText(figId, 0.5, 0.96, 0.0, txt);
             if (GraphicsNode *fn2 = scene.findNode(figId))
                 fn2->titleId = textId;
-            if (GraphicsNode *tn = scene.findNode(textId))
+            if (GraphicsNode *tn = scene.findNode(textId)) {
                 tn->props.put(keel::String::from("HandleVisibility", mr), Value::fromString("off", mr));
+                tn->props.put(keel::String::from("FontSize", mr), Value::scalar(14.0, mr));
+                tn->props.put(keel::String::from("FontWeight", mr), Value::fromString("normal", mr));
+            }
         } else {
             textId = fn->titleId;
             scene.setProperty(textId, "String", Value::fromString(txt, mr), mr);

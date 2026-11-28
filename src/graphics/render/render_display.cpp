@@ -687,6 +687,8 @@ void renderCartesianAxes(const RenderAxes &ax, Rect box, bool directPlotRect,
 
     Rect plot = box;
     if (directPlotRect) {
+        if (!ax.subtitle.empty() && plot.y0 < 45.0 * uiScale)
+            plot.y0 += 8.0 * uiScale;
         if (!cbSide.empty() && cbSide != "none") {
             const keel::f64 cbPad = 48.0 * uiScale;
             if (cbSide == "east")       plot.x1 -= cbPad;
@@ -1055,12 +1057,12 @@ void renderTitleAndSubtitle(const RenderAxes &ax, const Rect &plot,
     const keel::f64 titleFS = baseFS * 1.1 * ptToPx;
     const keel::f64 subFS = baseFS * ptToPx;
     const keel::f64 cx = (plot.x0 + plot.x1) * 0.5;
-    keel::f64 baseY = plot.y0 - 9.0 * uiScale;
+    keel::f64 baseY = plot.y0 - 6.4 * uiScale;
 
     if (!ax.subtitle.empty()) {
         addAlignedText(out, ax.subtitle, cx, baseY, subFS, kTextCol,
                        RenderHAlign::Center, TextVAlign::Baseline, false, false, ax.fontName);
-        baseY -= fontCapHeightPx(subFS, false) + 5.0 * uiScale;
+        baseY -= fontCapHeightPx(subFS, false) + 9.0 * uiScale;
     }
     if (!ax.title.empty()) {
         addAlignedText(out, ax.title, cx, baseY, titleFS, kTextCol,
@@ -1165,9 +1167,11 @@ keel::Array<Cmd> buildFigureDisplayList(const FigureState &fig, keel::i32 W, kee
 
     keel::f64 topShift = 0.0;
     if (!fig.superTitle.empty()) {
-        addAlignedText(out, fig.superTitle, keel::as<keel::f64>(W) * 0.5, 10.0 * uiScale,
-                       13.0 * ptToPx, kTextCol, RenderHAlign::Center, TextVAlign::Top, false, true);
-        topShift = 22.0 * uiScale;
+        const keel::f64 stFS = (fig.superTitleFontSize > 0.0 ? fig.superTitleFontSize : 14.0) * ptToPx;
+        const keel::f64 stTop = (fig.superTitleFromTiled ? 14.0 : 19.0) * uiScale;
+        addAlignedText(out, fig.superTitle, keel::as<keel::f64>(W) * 0.5, stTop,
+                       stFS, kTextCol, RenderHAlign::Center, TextVAlign::Top, false, fig.superTitleBold);
+        topShift = 21.0 * uiScale;
     }
 
     for (const auto &ax : fig.axes) {
