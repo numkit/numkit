@@ -379,10 +379,11 @@ void renderColorbar(const RenderAxes &ax, const Rect &plot, keel::StringRef cbSi
     }
 
     const keel::f64 cbFS = 9.0 * ptToPx;
-    const keel::f64 thick = 14.0 * uiScale;
+    const keel::f64 thick = 18.0 * uiScale;
+    const keel::f64 gap = 14.0 * uiScale;
     const bool vert = (cbSide == "east" || cbSide == "west");
-    const keel::f64 sx = vert ? (cbSide == "west" ? plot.x0 - 8.0 * uiScale - thick : plot.x1 + 8.0 * uiScale) : plot.x0;
-    const keel::f64 sy = vert ? plot.y0 : (cbSide == "north" ? plot.y0 - 8.0 * uiScale - thick : plot.y1 + 8.0 * uiScale);
+    const keel::f64 sx = vert ? (cbSide == "west" ? plot.x0 - gap - thick : plot.x1 + gap) : plot.x0;
+    const keel::f64 sy = vert ? plot.y0 : (cbSide == "north" ? plot.y0 - gap - thick : plot.y1 + gap);
     const keel::f64 sw = vert ? thick : (plot.x1 - plot.x0);
     const keel::f64 sh = vert ? (plot.y1 - plot.y0) : thick;
 
@@ -415,7 +416,8 @@ void renderColorbar(const RenderAxes &ax, const Rect &plot, keel::StringRef cbSi
     addLine(out, {sx, sx + sw, sx + sw, sx, sx}, {sy, sy, sy + sh, sy + sh, sy}, kAxisCol, frameW);
 
     const keel::f64 span = (hi > lo) ? (hi - lo) : 1.0;
-    const auto ticks = niceTicks(lo, hi, vert ? 10 : 5);
+    const keel::f64 cbAxisPt = (vert ? sh : sw) / keel::max(uiScale, 1e-6);
+    const auto ticks = niceTicksForAxis(lo, hi, cbAxisPt, !vert);
     const keel::f64 tlen = 4.0 * uiScale;
     for (keel::f64 v : ticks) {
         const keel::f64 t = (v - lo) / span;
@@ -689,13 +691,6 @@ void renderCartesianAxes(const RenderAxes &ax, Rect box, bool directPlotRect,
     if (directPlotRect) {
         if (!ax.subtitle.empty() && plot.y0 < 45.0 * uiScale)
             plot.y0 += 8.0 * uiScale;
-        if (!cbSide.empty() && cbSide != "none") {
-            const keel::f64 cbPad = 48.0 * uiScale;
-            if (cbSide == "east")       plot.x1 -= cbPad;
-            else if (cbSide == "west")  plot.x0 += cbPad;
-            else if (cbSide == "south") plot.y1 -= cbPad;
-            else if (cbSide == "north") plot.y0 += 34.0 * uiScale;
-        }
         if (ax.yyEnabled) plot.x1 -= 24.0 * uiScale;
     } else {
         keel::f64 ml = 64.0, mr = 14.0, mt = 20.0, mb = 48.0;
@@ -1095,11 +1090,37 @@ void renderLegend(const RenderAxes &ax, const Rect &plot,
     const keel::f64 wLegend = padX + swatchW + gap + maxTw + padX;
     const keel::f64 hLegend = padY + rowH * keel::as<keel::f64>(ax.legendLabels.size()) + padY;
     const keel::f64 margin = 8.0 * uiScale;
+    const keel::String &loc = ax.legendLocation;
+    const bool isOut = (loc.find("outside") != keel::kInvalidIndex);
+    const bool hasN = (loc.find("north") != keel::kInvalidIndex);
+    const bool hasS = (loc.find("south") != keel::kInvalidIndex);
+    const bool hasE = (loc.find("east") != keel::kInvalidIndex);
+    const bool hasW = (loc.find("west") != keel::kInvalidIndex);
+
     keel::f64 lx = plot.x1 - margin - wLegend;
     keel::f64 ly = plot.y0 + margin;
-    if (ax.legendLocation.find("south") != keel::kInvalidIndex) ly = plot.y1 - margin - hLegend;
-    if (ax.legendLocation.find("west") != keel::kInvalidIndex)  lx = plot.x0 + margin;
-    if (ax.legendLocation.find("outside") != keel::kInvalidIndex) lx = plot.x1 + margin;
+    if (isOut) {
+        const keel::f64 outGap = 10.0 * uiScale;
+        if (hasN && !hasE && !hasW) {
+            lx = (plot.x0 + plot.x1 - wLegend) * 0.5;
+            const keel::f64 titleClear = (ax.title.empty() ? 8.0 : 22.0) * uiScale;
+            ly = plot.y0 - titleClear - hLegend;
+        } else if (hasS && !hasE && !hasW) {
+            lx = (plot.x0 + plot.x1 - wLegend) * 0.5;
+            ly = plot.y1 + 28.0 * uiScale;
+        } else if (hasW) {
+            lx = plot.x0 - outGap - wLegend;
+            ly = hasN ? plot.y0 : (hasS ? (plot.y1 - hLegend) : ((plot.y0 + plot.y1 - hLegend) * 0.5));
+        } else {
+            lx = plot.x1 + outGap;
+            ly = hasN ? plot.y0 : (hasS ? (plot.y1 - hLegend) : ((plot.y0 + plot.y1 - hLegend) * 0.5));
+        }
+    } else {
+        if (hasW) lx = plot.x0 + margin;
+        else if (!hasE && (hasN || hasS)) lx = (plot.x0 + plot.x1 - wLegend) * 0.5;
+        if (hasS) ly = plot.y1 - margin - hLegend;
+        else if (!hasN && (hasE || hasW)) ly = (plot.y0 + plot.y1 - hLegend) * 0.5;
+    }
 
     addPoly(out, {lx, lx + wLegend, lx + wLegend, lx},
             {ly, ly, ly + hLegend, ly + hLegend}, RenderRgb(255u, 255u, 255u), true);
@@ -1171,7 +1192,8 @@ keel::Array<Cmd> buildFigureDisplayList(const FigureState &fig, keel::i32 W, kee
         const keel::f64 stTop = (fig.superTitleFromTiled ? 14.0 : 19.0) * uiScale;
         addAlignedText(out, fig.superTitle, keel::as<keel::f64>(W) * 0.5, stTop,
                        stFS, kTextCol, RenderHAlign::Center, TextVAlign::Top, false, fig.superTitleBold);
-        topShift = 21.0 * uiScale;
+        if (!fig.superTitleFromTiled)
+            topShift = 21.0 * uiScale;
     }
 
     for (const auto &ax : fig.axes) {

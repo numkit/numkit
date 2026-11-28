@@ -69,6 +69,16 @@ struct GraphicsNode {
     keel::i32 subplotCols = 0;
     keel::i32 subplotIdx = 0;
     keel::i32 nextTileIdx = 1;
+    keel::i32 tileRow = 0;
+    keel::i32 tileCol = 0;
+    keel::i32 tileRowSpan = 1;
+    keel::i32 tileColSpan = 1;
+
+    // Unshrunk normalized Axes Position before ColorBar / outside Legend adjustments:
+    bool hasBasePos = false;
+    keel::f64 basePos[4] = {0.13, 0.11, 0.775, 0.815};
+    // True when Legend.String is auto-derived from visible children DisplayNames:
+    bool legendAutoString = true;
 
     // AnimatedLine point buffers (exposed via addpoints / getpoints / clearpoints):
     keel::Array<keel::f64> animX;
@@ -248,6 +258,9 @@ private:
     void syncRulerToAxes(NodeId rulerId, keel::StringRef rulerProp, const Value &val, keel::Allocator *mr = nullptr);
     void computeAxesPlotBoxPt(NodeId axId, keel::f64 &plotWOut, keel::f64 &plotHOut, keel::Allocator *mr = nullptr) const;
     void recomputeAutoTicksForAxis(NodeId axId, char axisChar, keel::Allocator *mr = nullptr);
+    void adjustAxesPositionForDecorations(NodeId axId, keel::Allocator *mr = nullptr);
+    void refreshAutoLegendString(NodeId axId, keel::Allocator *mr = nullptr);
+    void relayoutTiledLayout(NodeId tlId, keel::Allocator *mr = nullptr);
     void propagateLinkedLimits(NodeId srcAxId, bool isX, const Value &limVal, keel::Allocator *mr = nullptr);
     void updateCurrentAxesAfterRemoval(NodeId figId);
 

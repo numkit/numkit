@@ -381,32 +381,109 @@ NodeId GraphicsScene::nextTile(NodeId tlId, keel::i32 tileNum, keel::i32 rowSpan
     tl->nextTileIdx = chosen + 1;
 
     const Value gs = getProperty(tlId, "GridSize", mr_);
-    const keel::i32 rows = keel::max<keel::i32>(1, keel::as<keel::i32>(gs.elemAsDouble(0)));
     const keel::i32 cols = keel::max<keel::i32>(1, keel::as<keel::i32>(gs.elemAsDouble(1)));
     const keel::i32 r0 = (chosen - 1) / cols;
     const keel::i32 c0 = (chosen - 1) % cols;
 
     const NodeId axId = createAxes(tlId);
     if (GraphicsNode *ax = findNode(axId)) {
-        const keel::f64 cellW = 0.84 / keel::as<keel::f64>(cols);
-        const keel::f64 cellH = 0.84 / keel::as<keel::f64>(rows);
-        const keel::f64 x = 0.08 + keel::as<keel::f64>(c0) * cellW;
-        const keel::f64 y = 0.92 - keel::as<keel::f64>(r0 + rowSpan) * cellH;
-        const Value pos = makeVec4Local(x, keel::max(0.05, y), cellW * colSpan * 0.9, cellH * rowSpan * 0.88, mr_);
-        ax->props.put(keel::String::from("Position", mr_), pos);
-        ax->props.put(keel::String::from("InnerPosition", mr_), pos);
-        ax->props.put(keel::String::from("OuterPosition", mr_), pos);
+        ax->tileRow = r0;
+        ax->tileCol = c0;
+        ax->tileRowSpan = keel::max<keel::i32>(1, rowSpan);
+        ax->tileColSpan = keel::max<keel::i32>(1, colSpan);
         Value lo = Value::structure(mr_);
         lo.setField(0, "Tile", Value::scalar(keel::as<keel::f64>(chosen), mr_));
         Value sp = Value::matrix(1, 2, ValueType::DOUBLE, mr_);
-        sp.doubleDataMut()[0] = keel::as<keel::f64>(rowSpan);
-        sp.doubleDataMut()[1] = keel::as<keel::f64>(colSpan);
+        sp.doubleDataMut()[0] = keel::as<keel::f64>(ax->tileRowSpan);
+        sp.doubleDataMut()[1] = keel::as<keel::f64>(ax->tileColSpan);
         lo.setField(0, "TileSpan", keel::move(sp));
         ax->props.put(keel::String::from("Layout", mr_), keel::move(lo));
     }
-    recomputeAutoTicksForAxis(axId, 'x', mr_);
-    recomputeAutoTicksForAxis(axId, 'y', mr_);
+    relayoutTiledLayout(tlId, mr_);
     return axId;
+}
+
+void GraphicsScene::relayoutTiledLayout(NodeId tlId, keel::Allocator *mr)
+{
+    auto *res = mr ? mr : mr_;
+    const GraphicsNode *tl = findNode(tlId);
+    if (!tl || tl->classId != ClassId::TiledChartLayout)
+        return;
+
+    const Value gs = getProperty(tlId, "GridSize", res);
+    const keel::i32 rows = (gs.isNumeric() && gs.numel() >= 1)
+                               ? keel::max<keel::i32>(1, keel::as<keel::i32>(gs.elemAsDouble(0)))
+                               : 1;
+    const keel::i32 cols = (gs.isNumeric() && gs.numel() >= 2)
+                               ? keel::max<keel::i32>(1, keel::as<keel::i32>(gs.elemAsDouble(1)))
+                               : 1;
+
+    const keel::String padStr = getProperty(tlId, "Padding", res).toString();
+    const keel::String spcStr = getProperty(tlId, "TileSpacing", res).toString();
+    bool hasTitle = false;
+    if (tl->titleId != kInvalidNodeId && findNode(tl->titleId))
+        hasTitle = !getProperty(tl->titleId, "String", res).toString().empty();
+
+    keel::f64 left = 0.13, bottom = 0.11, right = 0.905, top = hasTitle ? 0.8992 : 0.925;
+    if (asciiEqualNoCase(padStr, "compact")) {
+        left = 0.09; bottom = 0.08; right = 0.94; top = hasTitle ? 0.915 : 0.95;
+    } else if (asciiEqualNoCase(padStr, "tight") || asciiEqualNoCase(padStr, "none")) {
+        left = 0.06; bottom = 0.06; right = 0.97; top = hasTitle ? 0.93 : 0.97;
+    }
+
+    keel::f64 gapX = (cols > 1) ? 0.14 : 0.0;
+    keel::f64 gapY = (rows > 1) ? 0.14 : 0.0;
+    if (asciiEqualNoCase(spcStr, "compact")) {
+        gapX *= 0.6; gapY *= 0.6;
+    } else if (asciiEqualNoCase(spcStr, "tight")) {
+        gapX *= 0.35; gapY *= 0.35;
+    } else if (asciiEqualNoCase(spcStr, "none")) {
+        gapX = 0.0; gapY = 0.0;
+    }
+
+    const keel::f64 totalW = keel::max(0.1, right - left);
+    const keel::f64 totalH = keel::max(0.1, top - bottom);
+    if (cols > 1)
+        gapX = keel::min(gapX, totalW * 0.5 / keel::as<keel::f64>(cols - 1));
+    if (rows > 1)
+        gapY = keel::min(gapY, totalH * 0.5 / keel::as<keel::f64>(rows - 1));
+
+    const keel::f64 tileW = (totalW - keel::as<keel::f64>(cols - 1) * gapX) / keel::as<keel::f64>(cols);
+    const keel::f64 tileH = (totalH - keel::as<keel::f64>(rows - 1) * gapY) / keel::as<keel::f64>(rows);
+
+    keel::Array<NodeId> tiles(res);
+    for (NodeId cid : tl->children)
+        tiles.push_back(cid);
+
+    for (NodeId axId : tiles) {
+        GraphicsNode *ax = findNode(axId);
+        if (!ax || (ax->classId != ClassId::Axes && ax->classId != ClassId::PolarAxes))
+            continue;
+        const keel::i32 r0 = keel::clamp<keel::i32>(ax->tileRow, 0, rows - 1);
+        const keel::i32 c0 = keel::clamp<keel::i32>(ax->tileCol, 0, cols - 1);
+        const keel::i32 rSpan = keel::clamp<keel::i32>(ax->tileRowSpan, 1, rows - r0);
+        const keel::i32 cSpan = keel::clamp<keel::i32>(ax->tileColSpan, 1, cols - c0);
+
+        const keel::f64 x = left + keel::as<keel::f64>(c0) * (tileW + gapX);
+        const keel::f64 w = keel::as<keel::f64>(cSpan) * tileW + keel::as<keel::f64>(cSpan - 1) * gapX;
+        const keel::f64 h = keel::as<keel::f64>(rSpan) * tileH + keel::as<keel::f64>(rSpan - 1) * gapY;
+        const keel::f64 y = top - keel::as<keel::f64>(r0 + rSpan) * tileH - keel::as<keel::f64>(r0 + rSpan - 1) * gapY;
+
+        const Value pos = makeVec4Local(x, keel::max(0.02, y), keel::max(0.02, w), keel::max(0.02, h), mr_);
+        ax->hasBasePos = false;
+        ax->props.put(keel::String::from("Position", mr_), pos);
+        ax->props.put(keel::String::from("InnerPosition", mr_), pos);
+        ax->props.put(keel::String::from("OuterPosition", mr_), pos);
+        adjustAxesPositionForDecorations(axId, res);
+        if (ax->classId == ClassId::Axes) {
+            if (!ax->children.empty())
+                recomputeAxesAutoLimits(axId, res);
+            else {
+                recomputeAutoTicksForAxis(axId, 'x', res);
+                recomputeAutoTicksForAxis(axId, 'y', res);
+            }
+        }
+    }
 }
 
 NodeId GraphicsScene::createOrActivateSubplot(NodeId figId, keel::i32 m, keel::i32 n, keel::ArrayRef<keel::i32> pList)
@@ -553,7 +630,188 @@ NodeId GraphicsScene::setLabelText(NodeId ownerId, keel::StringRef slot, keel::S
     if (targetId == kInvalidNodeId)
         return kInvalidNodeId;
     setProperty(targetId, "String", Value::fromString(str, mr_), mr_);
+    if (ow->classId == ClassId::TiledChartLayout && asciiEqualNoCase(slot, "title"))
+        relayoutTiledLayout(ownerId, mr_);
     return targetId;
+}
+
+void GraphicsScene::refreshAutoLegendString(NodeId axId, keel::Allocator *mr)
+{
+    auto *res = mr ? mr : mr_;
+    const GraphicsNode *ax = findNode(axId);
+    if (!ax || (ax->classId != ClassId::Axes && ax->classId != ClassId::PolarAxes))
+        return;
+    GraphicsNode *lg = findNode(ax->legendId);
+    if (!lg || !lg->legendAutoString)
+        return;
+
+    keel::Array<keel::String> names(res);
+    keel::usize autoIdx = 1;
+    for (keel::usize ci = 0; ci < ax->children.size(); ++ci) {
+        const NodeId cid = ax->children[ci];
+        const GraphicsNode *ch = findNode(cid);
+        if (!ch || !isChartClass(ch->classId)
+            || ch->classId == ClassId::Text
+            || ch->classId == ClassId::Image
+            || ch->classId == ClassId::ConstantLine)
+            continue;
+        if (asciiEqualNoCase(getProperty(cid, "Visible", res).toString(), "off"))
+            continue;
+        if (asciiEqualNoCase(getProperty(cid, "HandleVisibility", res).toString(), "off"))
+            continue;
+        keel::String dn = hasProperty(cid, "DisplayName")
+                              ? getProperty(cid, "DisplayName", res).toString()
+                              : keel::String(res);
+        if (dn.empty())
+            dn = keel::format("data{}", autoIdx);
+        ++autoIdx;
+        names.push_back(keel::move(dn));
+    }
+    Value c = Value::cell(1, names.size(), mr_);
+    for (keel::usize i = 0; i < names.size(); ++i)
+        c.cellAt(i) = Value::fromString(names[i], mr_);
+    lg->props.put(keel::String::from("String", mr_), keel::move(c));
+}
+
+void GraphicsScene::adjustAxesPositionForDecorations(NodeId axId, keel::Allocator *mr)
+{
+    auto *res = mr ? mr : mr_;
+    GraphicsNode *ax = findNode(axId);
+    if (!ax || ax->classId != ClassId::Axes)
+        return;
+
+    const GraphicsNode *cb = (ax->colorBarId != kInvalidNodeId) ? findNode(ax->colorBarId) : nullptr;
+    const bool cbVis = cb && !asciiEqualNoCase(getProperty(ax->colorBarId, "Visible", res).toString(), "off");
+    keel::String cbLoc(res);
+    if (cbVis) {
+        cbLoc = getProperty(ax->colorBarId, "Location", res).toString();
+        cbLoc.to_ascii_lower_in_place();
+        if (cbLoc.empty())
+            cbLoc = keel::String::from("eastoutside", res);
+    }
+    const bool cbOutside = cbVis && cbLoc.size() > 7
+        && cbLoc.substr(cbLoc.size() - 7) == "outside";
+
+    const GraphicsNode *lg = (ax->legendId != kInvalidNodeId) ? findNode(ax->legendId) : nullptr;
+    const bool lgVis = lg && !asciiEqualNoCase(getProperty(ax->legendId, "Visible", res).toString(), "off");
+    keel::String lgLoc(res);
+    if (lgVis) {
+        lgLoc = getProperty(ax->legendId, "Location", res).toString();
+        lgLoc.to_ascii_lower_in_place();
+    }
+    const bool lgOutside = lgVis && lgLoc.size() > 7
+        && lgLoc.substr(lgLoc.size() - 7) == "outside";
+
+    if (!cbOutside && !lgOutside) {
+        if (!ax->hasBasePos)
+            return;
+        const Value restored = makeVec4Local(ax->basePos[0], ax->basePos[1], ax->basePos[2], ax->basePos[3], mr_);
+        ax->props.put(keel::String::from("Position", mr_), restored);
+        ax->props.put(keel::String::from("InnerPosition", mr_), restored);
+        ax->hasBasePos = false;
+        recomputeAutoTicksForAxis(axId, 'x', res);
+        recomputeAutoTicksForAxis(axId, 'y', res);
+        return;
+    }
+
+    if (!ax->hasBasePos) {
+        const Value cur = getProperty(axId, "Position", res);
+        if (cur.isNumeric() && cur.numel() >= 4) {
+            ax->basePos[0] = cur.elemAsDouble(0);
+            ax->basePos[1] = cur.elemAsDouble(1);
+            ax->basePos[2] = cur.elemAsDouble(2);
+            ax->basePos[3] = cur.elemAsDouble(3);
+            ax->hasBasePos = true;
+        } else {
+            return;
+        }
+    }
+
+    keel::f64 figW = 560.0, figH = 420.0;
+    const NodeId figId = containingFigure(axId);
+    if (figId != kInvalidNodeId) {
+        const Value fp = getProperty(figId, "Position", res);
+        if (fp.isNumeric() && fp.numel() >= 4
+            && fp.elemAsDouble(2) > 0.0 && fp.elemAsDouble(3) > 0.0) {
+            figW = fp.elemAsDouble(2);
+            figH = fp.elemAsDouble(3);
+        }
+    }
+
+    keel::f64 l = ax->basePos[0];
+    keel::f64 b = ax->basePos[1];
+    keel::f64 w = ax->basePos[2];
+    keel::f64 h = ax->basePos[3];
+    const bool isDefaultFullWidth = (keel::abs(l - 0.13) < 0.015 && keel::abs(w - 0.775) < 0.015);
+
+    if (cbOutside) {
+        const keel::f64 cbResX = (isDefaultFullWidth ? 58.0 : 64.0) / figW;
+        const keel::f64 cbResY = 42.0 / figH;
+        if (cbLoc == "eastoutside") {
+            if (isDefaultFullWidth) {
+                l -= 0.010;
+                w -= keel::max(0.02, cbResX - 0.010);
+            } else {
+                w -= cbResX;
+            }
+        } else if (cbLoc == "westoutside") {
+            l += cbResX;
+            w -= cbResX;
+        } else if (cbLoc == "southoutside") {
+            b += cbResY;
+            h -= cbResY;
+        } else if (cbLoc == "northoutside") {
+            h -= cbResY;
+        }
+    }
+
+    if (lgOutside) {
+        keel::usize nLab = 0;
+        keel::usize maxChars = 4;
+        const Value strV = getProperty(ax->legendId, "String", res);
+        if (strV.isCell()) {
+            nLab = strV.numel();
+            for (keel::usize k = 0; k < strV.numel(); ++k)
+                maxChars = keel::max(maxChars, strV.cellAt(k).toString().size());
+        } else if (strV.isChar() || strV.isString()) {
+            const keel::String s = strV.toString();
+            if (!s.empty()) { nLab = 1; maxChars = keel::max(maxChars, s.size()); }
+        }
+        const keel::f64 estW = 51.0 + keel::as<keel::f64>(maxChars) * 5.0;
+        const keel::f64 estH = 12.0 + keel::as<keel::f64>(keel::max<keel::usize>(nLab, 1)) * 15.5;
+        const bool hasTitle = (ax->titleId != kInvalidNodeId && findNode(ax->titleId)
+                               && !getProperty(ax->titleId, "String", res).toString().empty());
+
+        if (lgLoc == "northoutside") {
+            const keel::f64 resY = (estH + (hasTitle ? 22.0 : 12.0)) / figH;
+            h -= resY;
+        } else if (lgLoc == "southoutside") {
+            const keel::f64 resY = (estH + 34.0) / figH;
+            b += resY;
+            h -= resY;
+        } else if (lgLoc.find("west") != keel::kInvalidIndex) {
+            const keel::f64 resX = (estW + 14.0) / figW;
+            l += resX;
+            w -= resX;
+        } else {
+            // eastoutside / northeastoutside / southeastoutside
+            const keel::f64 resX = (estW + 4.0) / figW;
+            if (isDefaultFullWidth && !cbOutside) {
+                l -= 0.016;
+                w -= keel::max(0.02, resX - 0.016);
+            } else {
+                w -= resX;
+            }
+        }
+    }
+
+    w = keel::max(0.05, w);
+    h = keel::max(0.05, h);
+    const Value adj = makeVec4Local(l, b, w, h, mr_);
+    ax->props.put(keel::String::from("Position", mr_), adj);
+    ax->props.put(keel::String::from("InnerPosition", mr_), adj);
+    recomputeAutoTicksForAxis(axId, 'x', res);
+    recomputeAutoTicksForAxis(axId, 'y', res);
 }
 
 NodeId GraphicsScene::createOrUpdateLegend(NodeId axId, keel::ArrayRef<keel::String> labels)
@@ -574,11 +832,14 @@ NodeId GraphicsScene::createOrUpdateLegend(NodeId axId, keel::ArrayRef<keel::Str
         if (GraphicsNode *ln = findNode(lgId)) {
             ln->ownerAxesId = axId;
             ln->titleId = tId;
+            ln->legendAutoString = true;
         }
         if (GraphicsNode *ax2 = findNode(axId))
             ax2->legendId = lgId;
     }
     if (!labels.empty()) {
+        if (GraphicsNode *ln = findNode(lgId))
+            ln->legendAutoString = false;
         Value c = Value::cell(1, labels.size(), mr_);
         for (keel::usize i = 0; i < labels.size(); ++i)
             c.cellAt(i) = Value::fromString(labels[i], mr_);
@@ -597,7 +858,12 @@ NodeId GraphicsScene::createOrUpdateLegend(NodeId axId, keel::ArrayRef<keel::Str
                 }
             }
         }
+    } else {
+        if (GraphicsNode *ln = findNode(lgId))
+            ln->legendAutoString = true;
+        refreshAutoLegendString(axId, mr_);
     }
+    adjustAxesPositionForDecorations(axId, mr_);
     return lgId;
 }
 
@@ -628,6 +894,7 @@ NodeId GraphicsScene::createOrUpdateColorBar(NodeId axId)
         if (GraphicsNode *cb = findNode(cbId))
             cb->props.put(keel::String::from("Limits", mr_), clim);
     }
+    adjustAxesPositionForDecorations(axId, mr_);
     return cbId;
 }
 

@@ -302,6 +302,8 @@ void GraphicsScene::recomputeAxesAutoLimits(NodeId axId, keel::Allocator *mr)
     bool hasNonHistChart = false;
     bool hasQuiver = false;
     bool hasNonQuiverChart = false;
+    bool hasContour = false;
+    bool hasNonContourChart = false;
     for (NodeId cid : ax->children) {
         const GraphicsNode *ch = findNode(cid);
         if (!ch || !isChartClass(ch->classId))
@@ -314,6 +316,8 @@ void GraphicsScene::recomputeAxesAutoLimits(NodeId axId, keel::Allocator *mr)
         else hasNonHistChart = true;
         if (ch->classId == ClassId::Quiver) hasQuiver = true;
         else hasNonQuiverChart = true;
+        if (ch->classId == ClassId::Contour) hasContour = true;
+        else hasNonContourChart = true;
     }
 
     // Cartesian Axes (incremental scan when new children are appended under hold-on)
@@ -824,8 +828,9 @@ void GraphicsScene::recomputeAxesAutoLimits(NodeId axId, keel::Allocator *mr)
     const bool imageOnlyTight = (hasImage && !hasNonImage);
     const bool histOnlyX = (hasHistogram && !hasNonHistChart);
     const bool quiverOnly = (hasQuiver && !hasNonQuiverChart);
-    applyAxis('x', "XLim", "XLimMode", (imageOnlyTight || barCatAxisX || histOnlyX || quiverOnly) ? nullptr : "XLimitMethod", "XScale", xmin, xmax, anyX);
-    applyAxis('y', "YLim", "YLimMode", (imageOnlyTight || barCatAxisY || quiverOnly) ? nullptr : "YLimitMethod", "YScale", ymin, ymax, anyY);
+    const bool contourOnly = (hasContour && !hasNonContourChart);
+    applyAxis('x', "XLim", "XLimMode", (imageOnlyTight || barCatAxisX || histOnlyX || quiverOnly || contourOnly) ? nullptr : "XLimitMethod", "XScale", xmin, xmax, anyX);
+    applyAxis('y', "YLim", "YLimMode", (imageOnlyTight || barCatAxisY || quiverOnly || contourOnly) ? nullptr : "YLimitMethod", "YScale", ymin, ymax, anyY);
 
     // When DataAspectRatioMode is 'manual' (e.g. axis equal) with auto non-tight limits
     // and PlotBoxAspectRatioMode == 'auto', expand the narrower axis limit to fill the

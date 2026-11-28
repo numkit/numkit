@@ -468,11 +468,13 @@ void GraphicsScene::deleteNode(NodeId id, bool force)
         if (GraphicsNode *ow = findNode(ownerAxesId)) {
             if (ow->legendId == id) ow->legendId = kInvalidNodeId;
         }
+        adjustAxesPositionForDecorations(ownerAxesId, mr_);
     }
     if (cls == ClassId::ColorBar && ownerAxesId != kInvalidNodeId) {
         if (GraphicsNode *ow = findNode(ownerAxesId)) {
             if (ow->colorBarId == id) ow->colorBarId = kInvalidNodeId;
         }
+        adjustAxesPositionForDecorations(ownerAxesId, mr_);
     }
 
     emitEvent(SceneEventKind::NodeDeleted, id, parentId);
@@ -486,6 +488,8 @@ void GraphicsScene::deleteNode(NodeId id, bool force)
         }
     } else if (isChartClass(cls) && parentId != kInvalidNodeId) {
         recomputeAxesAutoLimits(parentId, mr_);
+        refreshAutoLegendString(parentId, mr_);
+        adjustAxesPositionForDecorations(parentId, mr_);
     }
 }
 
@@ -1337,6 +1341,7 @@ void GraphicsScene::setProperty(NodeId id, keel::StringRef rawProp, const Value 
         }
     } else if (n->classId == ClassId::Axes && !routedToRightRuler) {
         if (prop == "Position" || prop == "InnerPosition" || prop == "OuterPosition") {
+            n->hasBasePos = false;
             n->props.put(keel::String::from("Position", mr_), validated);
             n->props.put(keel::String::from("InnerPosition", mr_), validated);
             n->props.put(keel::String::from("OuterPosition", mr_), validated);
@@ -1403,6 +1408,26 @@ void GraphicsScene::setProperty(NodeId id, keel::StringRef rawProp, const Value 
             n->props.put(keel::String::from("Position", mr_), validated);
             n->props.put(keel::String::from("InnerPosition", mr_), validated);
             n->props.put(keel::String::from("OuterPosition", mr_), validated);
+        } else if (n->classId == ClassId::TiledChartLayout
+                   && (prop == "TileSpacing" || prop == "Padding" || prop == "GridSize")) {
+            relayoutTiledLayout(id, res);
+        }
+    } else if (n->classId == ClassId::Legend) {
+        if (prop == "String")
+            n->legendAutoString = false;
+        if (prop == "Location" || prop == "Visible" || prop == "String")
+            adjustAxesPositionForDecorations(n->ownerAxesId, res);
+    } else if (n->classId == ClassId::ColorBar) {
+        if (prop == "Location" || prop == "Visible")
+            adjustAxesPositionForDecorations(n->ownerAxesId, res);
+    } else if (n->classId == ClassId::Text) {
+        if (prop == "String" && n->ownerAxesId != kInvalidNodeId) {
+            if (const GraphicsNode *ow = findNode(n->ownerAxesId)) {
+                if (ow->classId == ClassId::TiledChartLayout && ow->titleId == id)
+                    relayoutTiledLayout(n->ownerAxesId, res);
+                else if (ow->classId == ClassId::Axes && ow->titleId == id && ow->legendId != kInvalidNodeId)
+                    adjustAxesPositionForDecorations(n->ownerAxesId, res);
+            }
         }
     } else if (isChartClass(n->classId)) {
         if (n->classId == ClassId::Histogram) {
@@ -1439,6 +1464,10 @@ void GraphicsScene::setProperty(NodeId id, keel::StringRef rawProp, const Value 
                 par->boundsScannedCount = 0;
             }
             recomputeAxesAutoLimits(n->parentId, res);
+        }
+        if (prop == "DisplayName" || prop == "HandleVisibility" || prop == "Visible") {
+            refreshAutoLegendString(n->parentId, res);
+            adjustAxesPositionForDecorations(n->parentId, res);
         }
     }
 

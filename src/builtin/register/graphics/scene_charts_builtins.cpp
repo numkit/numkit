@@ -499,7 +499,13 @@ void scatterCore(keel::ArrayRef<Value> args, keel::usize nargout,
     auto *mr = ctx.engine->allocator();
     keel::usize idx = 0;
     const NodeId leadingAx = resolveLeadingAxesOpt(scene, args, idx);
+    const NodeId targetCheck = (leadingAx != kInvalidNodeId) ? leadingAx : scene.currentAxesId();
+    const bool wasHoldOn = (targetCheck != kInvalidNodeId) && scene.isHoldOn(targetCheck);
     const NodeId axId = scene.prepareAxesForPlot(leadingAx, true, is3D);
+    if (!wasHoldOn) {
+        if (GraphicsNode *axn = scene.findNode(axId); axn && axn->classId == ClassId::Axes)
+            axn->props.put(keel::String::from("Box", mr), Value::fromString("off", mr));
+    }
 
     const NodeId sid = scene.createChartNode(ClassId::Scatter, axId, true);
     if (idx + (is3D ? 2 : 1) < args.size()) {
