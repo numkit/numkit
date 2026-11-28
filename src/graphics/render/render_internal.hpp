@@ -17,8 +17,8 @@
 namespace numkit::figrender::detail {
 
 inline constexpr RenderRgb kAxisCol(0x26, 0x26, 0x26);
-inline constexpr RenderRgb kGridCol(0xe2, 0xe2, 0xe2);
-inline constexpr RenderRgb kMinorGridCol(0xf0, 0xf0, 0xf0);
+inline constexpr RenderRgb kGridCol(0xde, 0xde, 0xde);
+inline constexpr RenderRgb kMinorGridCol(0xe8, 0xe8, 0xe8);
 inline constexpr RenderRgb kTextCol(0x18, 0x18, 0x18);
 
 struct Rect {

@@ -27,15 +27,110 @@ keel::Array<keel::f64> niceTicks(keel::f64 mn, keel::f64 mx, keel::i32 target)
     const keel::f64 step = norm <= 1.0 ? pow10
                          : norm <= 2.0 ? 2.0 * pow10
                          : norm <= 5.0 ? 5.0 * pow10 : 10.0 * pow10;
-    for (keel::f64 v = keel::ceil(mn / step) * step; v <= mx + step * 1e-6; v += step) {
+    for (keel::f64 v = keel::ceil(mn / step - 1e-9) * step; v <= mx + step * 1e-9; v += step) {
+        const keel::f64 snapped = (keel::abs(v) < step * 1e-10) ? 0.0 : v;
         char buf[64];
-        keel::StringRef s = keel::format_f64_fixed_to(buf, v, 6);
+        keel::StringRef s = keel::format_f64_fixed_to(buf, snapped, 6);
         if (s.size() > 12)
             s = s.substr(0, 12);
         auto parsed = keel::parse_f64(s);
-        major.push_back(parsed.is_ok() ? parsed.value() : v);
+        major.push_back(parsed.is_ok() ? parsed.value() : snapped);
     }
     return major;
+}
+
+namespace {
+
+keel::f64 ceilNice125(keel::f64 raw) noexcept
+{
+    if (!(raw > 0.0) || !keel::is_finite(raw))
+        return 1.0;
+    const keel::f64 p10 = keel::pow(10.0, keel::floor(keel::log10(raw)));
+    const keel::f64 norm = raw / p10;
+    const keel::f64 mult = (norm <= 1.0 + 1e-9) ? 1.0
+                         : (norm <= 2.0 + 1e-9) ? 2.0
+                         : (norm <= 5.0 + 1e-9) ? 5.0
+                                                : 10.0;
+    return mult * p10;
+}
+
+keel::f64 nextNice125(keel::f64 step) noexcept
+{
+    if (!(step > 0.0) || !keel::is_finite(step))
+        return 1.0;
+    const keel::f64 p10 = keel::pow(10.0, keel::floor(keel::log10(step) + 1e-12));
+    const keel::f64 norm = step / p10;
+    if (norm < 1.5) return 2.0 * p10;
+    if (norm < 3.5) return 5.0 * p10;
+    return 10.0 * p10;
+}
+
+keel::Array<keel::f64> generateTicksForStep(keel::f64 mn, keel::f64 mx, keel::f64 step)
+{
+    keel::Array<keel::f64> major;
+    if (!(mx > mn) || !(step > 0.0) || !keel::is_finite(step)) {
+        major.push_back(mn);
+        return major;
+    }
+    const keel::f64 start = keel::ceil(mn / step - 1e-9) * step;
+    for (keel::f64 v = start; v <= mx + step * 1e-9 && major.size() < 64; v += step) {
+        const keel::f64 snapped = (keel::abs(v) < step * 1e-10) ? 0.0 : v;
+        char buf[64];
+        keel::StringRef s = keel::format_f64_fixed_to(buf, snapped, 6);
+        if (s.size() > 12)
+            s = s.substr(0, 12);
+        auto parsed = keel::parse_f64(s);
+        major.push_back(parsed.is_ok() ? parsed.value() : snapped);
+    }
+    return major;
+}
+
+} // anonymous namespace
+
+keel::f64 niceTickStepForAxis(keel::f64 mn, keel::f64 mx, keel::f64 axisPt, bool isHorizontal) noexcept
+{
+    const keel::f64 span = mx - mn;
+    if (!(span > 0.0) || !keel::is_finite(span))
+        return 0.2;
+    const keel::f64 lenPt = (axisPt > 0.0 && keel::is_finite(axisPt))
+                                ? axisPt
+                                : (isHorizontal ? 434.0 : 342.0);
+    const keel::f64 minPx = isHorizontal ? 42.0 : 28.0;
+    const keel::f64 maxIntervals = keel::clamp(lenPt / minPx, 2.0, 10.0);
+    keel::f64 step = ceilNice125(span / maxIntervals);
+
+    if (isHorizontal) {
+        // Avoid cramped horizontal labels (e.g. "-0.5" on a narrow square box)
+        // when the next coarser nice step still covers the axis cleanly.
+        const auto ticks = generateTicksForStep(mn, mx, step);
+        keel::usize maxChars = 1;
+        for (keel::f64 tv : ticks) {
+            const keel::String lbl = tickLabel(tv);
+            if (lbl.size() > maxChars)
+                maxChars = lbl.size();
+        }
+        const keel::f64 pxPerStep = lenPt * (step / span);
+        const keel::f64 minLabelPitch = keel::max(42.0, keel::as<keel::f64>(maxChars) * 6.5 + 22.0);
+        if (pxPerStep < minLabelPitch) {
+            const keel::f64 coarser = nextNice125(step);
+            const auto cticks = generateTicksForStep(mn, mx, coarser);
+            if (cticks.size() >= 3 && (cticks.back() - cticks.front()) >= 0.85 * span)
+                step = coarser;
+        }
+    }
+    return step;
+}
+
+keel::Array<keel::f64> niceTicksForAxis(keel::f64 mn, keel::f64 mx, keel::f64 axisPt, bool isHorizontal)
+{
+    if (!(mx > mn) || !keel::is_finite(mn) || !keel::is_finite(mx)) {
+        keel::Array<keel::f64> out;
+        if (keel::is_finite(mn))
+            out.push_back(mn);
+        return out;
+    }
+    const keel::f64 step = niceTickStepForAxis(mn, mx, axisPt, isHorizontal);
+    return generateTicksForStep(mn, mx, step);
 }
 
 keel::Array<keel::f64> logTicks(keel::f64 mn, keel::f64 mx)
@@ -352,21 +447,32 @@ void renderAxesGrid(const RenderAxes &ax, const PlotTransform &tf,
         return;
     const keel::f64 xEps = (tf.xr.hi - tf.xr.lo) * 1e-6;
     const keel::f64 yEps = (tf.yr.hi - tf.yr.lo) * 1e-6;
+    auto snapPx = [](keel::f64 p) noexcept { return keel::floor(p) + 0.5; };
     if (ax.gridMinor) {
-        const keel::f64 minorW = keel::max(0.5, 0.55 * uiScale);
-        for (keel::f64 v : minorTickPositions(tf.xr, tx))
-            addLine(out, {tf.X(v), tf.X(v)}, {tf.plot.y0, tf.plot.y1}, kMinorGridCol, minorW);
-        for (keel::f64 v : minorTickPositions(tf.yr, ty))
-            addLine(out, {tf.plot.x0, tf.plot.x1}, {tf.Y(v), tf.Y(v)}, kMinorGridCol, minorW);
+        const keel::f64 minorW = keel::max(0.85, 0.75 * uiScale);
+        for (keel::f64 v : minorTickPositions(tf.xr, tx)) {
+            const keel::f64 px = snapPx(tf.X(v));
+            addLine(out, {px, px}, {tf.plot.y0, tf.plot.y1}, kMinorGridCol, minorW);
+        }
+        for (keel::f64 v : minorTickPositions(tf.yr, ty)) {
+            const keel::f64 py = snapPx(tf.Y(v));
+            addLine(out, {tf.plot.x0, tf.plot.x1}, {py, py}, kMinorGridCol, minorW);
+        }
     }
     if (ax.gridMajor) {
-        const keel::f64 gridW = keel::max(0.75, 0.75 * uiScale);
-        for (keel::f64 v : tx)
-            if (v >= tf.xr.lo - xEps && v <= tf.xr.hi + xEps)
-                addLine(out, {tf.X(v), tf.X(v)}, {tf.plot.y0, tf.plot.y1}, kGridCol, gridW);
-        for (keel::f64 v : ty)
-            if (v >= tf.yr.lo - yEps && v <= tf.yr.hi + yEps)
-                addLine(out, {tf.plot.x0, tf.plot.x1}, {tf.Y(v), tf.Y(v)}, kGridCol, gridW);
+        const keel::f64 gridW = keel::max(1.0, 0.85 * uiScale);
+        for (keel::f64 v : tx) {
+            if (v >= tf.xr.lo - xEps && v <= tf.xr.hi + xEps) {
+                const keel::f64 px = snapPx(tf.X(v));
+                addLine(out, {px, px}, {tf.plot.y0, tf.plot.y1}, kGridCol, gridW);
+            }
+        }
+        for (keel::f64 v : ty) {
+            if (v >= tf.yr.lo - yEps && v <= tf.yr.hi + yEps) {
+                const keel::f64 py = snapPx(tf.Y(v));
+                addLine(out, {tf.plot.x0, tf.plot.x1}, {py, py}, kGridCol, gridW);
+            }
+        }
     }
 }
 
@@ -423,7 +529,9 @@ void renderAxesChrome(const RenderAxes &ax, const PlotTransform &tf,
         }
 
         if (ax.yyEnabled) {
-            const auto ty2 = tf.yr2.log ? logTicks(tf.yr2.lo, tf.yr2.hi) : niceTicks(tf.yr2.lo, tf.yr2.hi);
+            const keel::f64 plotHPt = (tf.plot.y1 - tf.plot.y0) / keel::max(uiScale, 1e-6);
+            const auto ty2 = tf.yr2.log ? logTicks(tf.yr2.lo, tf.yr2.hi)
+                                        : niceTicksForAxis(tf.yr2.lo, tf.yr2.hi, plotHPt, false);
             keel::f64 maxY2W = 0.0;
             for (keel::f64 v : ty2) {
                 const keel::f64 p = tf.Y2(v);
@@ -667,12 +775,16 @@ void renderCartesianAxes(const RenderAxes &ax, Rect box, bool directPlotRect,
     if (ax.xReverse) keel::swap(tf.px0, tf.px1);
     if (ax.yReverse) keel::swap(tf.py0, tf.py1);
 
+    const keel::f64 plotWPt = (tf.plot.x1 - tf.plot.x0) / keel::max(uiScale, 1e-6);
+    const keel::f64 plotHPt = (tf.plot.y1 - tf.plot.y0) / keel::max(uiScale, 1e-6);
     const keel::Array<keel::f64> tx = !ax.xTicks.empty()
                                           ? ax.xTicks.clone()
-                                          : (tf.xr.log ? logTicks(tf.xr.lo, tf.xr.hi) : niceTicks(tf.xr.lo, tf.xr.hi));
+                                          : (tf.xr.log ? logTicks(tf.xr.lo, tf.xr.hi)
+                                                       : niceTicksForAxis(tf.xr.lo, tf.xr.hi, plotWPt, true));
     const keel::Array<keel::f64> ty = !ax.yTicks.empty()
                                           ? ax.yTicks.clone()
-                                          : (tf.yr.log ? logTicks(tf.yr.lo, tf.yr.hi) : niceTicks(tf.yr.lo, tf.yr.hi));
+                                          : (tf.yr.log ? logTicks(tf.yr.lo, tf.yr.hi)
+                                                       : niceTicksForAxis(tf.yr.lo, tf.yr.hi, plotHPt, false));
     if (!has3d)
         renderAxesGrid(ax, tf, tx.as_ref(), ty.as_ref(), uiScale, out);
 

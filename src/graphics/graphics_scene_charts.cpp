@@ -39,8 +39,22 @@ void scanNumericBounds(const Value &v, keel::f64 &lo, keel::f64 &hi, bool &any) 
     }
 }
 
+keel::f64 ceilNiceStep125(keel::f64 raw) noexcept
+{
+    if (!(raw > 0.0) || !keel::is_finite(raw))
+        return 1.0;
+    const keel::f64 p10 = keel::pow(10.0, keel::floor(keel::log10(raw)));
+    const keel::f64 s = raw / p10;
+    const keel::f64 m = (s <= 1.0 + 1e-9) ? 1.0
+                      : (s <= 2.0 + 1e-9) ? 2.0
+                      : (s <= 5.0 + 1e-9) ? 5.0
+                                          : 10.0;
+    return m * p10;
+}
+
 void computeNiceLimitRange(keel::f64 dmin, keel::f64 dmax, keel::StringRef method,
-                           bool isLog, keel::f64 &loOut, keel::f64 &hiOut) noexcept
+                           bool isLog, keel::f64 axisPt, bool isHorizontal,
+                           keel::f64 &loOut, keel::f64 &hiOut) noexcept
 {
     if (dmax <= dmin) {
         if (dmin == 0.0) {
@@ -71,15 +85,25 @@ void computeNiceLimitRange(keel::f64 dmin, keel::f64 dmax, keel::StringRef metho
         hiOut = dmax + pad;
         return;
     }
-    // Default 'tickaligned': snap outer bounds to clean nice tick step.
-    const keel::f64 p10 = keel::pow(10.0, keel::floor(keel::log10(span)));
-    const keel::f64 s = span / p10;
-    const keel::f64 step = (s <= 1.0 + 1e-9) ? 0.1 * p10
-                         : (s <= 2.0 + 1e-9) ? 0.2 * p10
-                         : (s <= 5.0 + 1e-9) ? 0.5 * p10
-                                             : 1.0 * p10;
-    loOut = keel::floor(dmin / step + 1e-12) * step;
-    hiOut = keel::ceil(dmax / step - 1e-12) * step;
+    // Default 'tickaligned': pick a tick step appropriate for the rendered axis length
+    // and snap outer bounds when doing so does not introduce excessive empty margin.
+    const keel::f64 lenPt = (axisPt > 0.0 && keel::is_finite(axisPt))
+                                ? axisPt
+                                : (isHorizontal ? 434.0 : 342.0);
+    const keel::f64 maxIntervals = isHorizontal
+                                       ? keel::clamp((lenPt - 36.0) / 38.0, 2.0, 10.0)
+                                       : keel::clamp(lenPt / 28.0, 2.0, 10.0);
+    keel::f64 step = ceilNiceStep125(span / maxIntervals);
+    keel::f64 loCand = keel::floor(dmin / step + 1e-12) * step;
+    keel::f64 hiCand = keel::ceil(dmax / step - 1e-12) * step;
+    if ((hiCand - loCand) / step > maxIntervals + 1e-9) {
+        step = ceilNiceStep125((hiCand - loCand) / maxIntervals);
+        loCand = keel::floor(dmin / step + 1e-12) * step;
+        hiCand = keel::ceil(dmax / step - 1e-12) * step;
+    }
+    constexpr keel::f64 kMaxSnapFrac = 0.21;
+    loOut = ((dmin - loCand) <= kMaxSnapFrac * span + 1e-9) ? loCand : dmin;
+    hiOut = ((hiCand - dmax) <= kMaxSnapFrac * span + 1e-9) ? hiCand : dmax;
     if (hiOut <= loOut) {
         loOut = dmin;
         hiOut = dmax;
@@ -262,7 +286,7 @@ void GraphicsScene::recomputeAxesAutoLimits(NodeId axId, keel::Allocator *mr)
         }
         if (anyR) {
             keel::f64 lo = 0.0, hi = 1.0;
-            computeNiceLimitRange(keel::min(0.0, rmin), rmax, "tickaligned", false, lo, hi);
+            computeNiceLimitRange(keel::min(0.0, rmin), rmax, "tickaligned", false, 300.0, false, lo, hi);
             Value rl = Value::matrix(1, 2, ValueType::DOUBLE, res);
             rl.doubleDataMut()[0] = keel::max(0.0, lo);
             rl.doubleDataMut()[1] = keel::max(rl.doubleDataMut()[0] + 1e-6, hi);
@@ -762,6 +786,9 @@ void GraphicsScene::recomputeAxesAutoLimits(NodeId axId, keel::Allocator *mr)
         if (ymax < baseVal) ymax = baseVal;
     }
 
+    keel::f64 plotWPt = 434.0, plotHPt = 342.0;
+    computeAxesPlotBoxPt(axId, plotWPt, plotHPt, res);
+
     auto applyAxis = [&](char axisChar, const char *limP, const char *modeP,
                          const char *methP, const char *sclP,
                          keel::f64 dmin, keel::f64 dmax, bool any) {
@@ -772,8 +799,10 @@ void GraphicsScene::recomputeAxesAutoLimits(NodeId axId, keel::Allocator *mr)
         const keel::String meth = methP ? getProperty(axId, methP, res).toString()
                                         : keel::String::from("tight", res);
         const bool isLog = sclP && asciiEqualNoCase(getProperty(axId, sclP, res).toString(), "log");
+        const bool isHoriz = (axisChar == 'x');
+        const keel::f64 axisPt = isHoriz ? plotWPt : plotHPt;
         keel::f64 lo = 0.0, hi = 1.0;
-        computeNiceLimitRange(dmin, dmax, meth, isLog, lo, hi);
+        computeNiceLimitRange(dmin, dmax, meth, isLog, axisPt, isHoriz, lo, hi);
         Value lv = Value::matrix(1, 2, ValueType::DOUBLE, res);
         lv.doubleDataMut()[0] = lo;
         lv.doubleDataMut()[1] = hi;

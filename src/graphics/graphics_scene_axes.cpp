@@ -12,6 +12,7 @@
 #include <keel/ref.h>
 #include <keel/string.h>
 
+#include <numkit/graphics/figure_render.hpp>
 #include <numkit/graphics/graphics_scene.hpp>
 #include <numkit/value/error.hpp>
 
@@ -19,22 +20,8 @@ namespace numkit::gfx {
 
 namespace {
 
-keel::f64 niceTickStep(keel::f64 span, keel::i32 targetTicks) noexcept
-{
-    if (!(span > 0.0) || !keel::is_finite(span))
-        return 0.2;
-    const keel::f64 rawStep = span / keel::as<keel::f64>(keel::max<keel::i32>(targetTicks, 2));
-    const keel::f64 mag = keel::pow(10.0, keel::floor(keel::log10(rawStep)));
-    const keel::f64 norm = rawStep / mag;
-    keel::f64 nice = 1.0;
-    if (norm <= 1.5)      nice = 1.0;
-    else if (norm <= 3.0) nice = 2.0;
-    else if (norm <= 7.0) nice = 5.0;
-    else                  nice = 10.0;
-    return nice * mag;
-}
-
 void buildNiceTicks(keel::f64 lo, keel::f64 hi, bool isLog,
+                    keel::f64 axisPt, bool isHorizontal,
                     Value &ticksOut, Value &labelsOut, keel::Allocator *mr)
 {
     keel::Array<keel::f64> tv(mr);
@@ -44,12 +31,10 @@ void buildNiceTicks(keel::f64 lo, keel::f64 hi, bool isLog,
         for (keel::i32 p = p0; p <= p1 && tv.size() < 32; ++p)
             tv.push_back(keel::pow(10.0, keel::as<keel::f64>(p)));
     } else if (hi > lo && keel::is_finite(lo) && keel::is_finite(hi)) {
-        const keel::f64 step = niceTickStep(hi - lo, 5);
-        const keel::f64 start = keel::ceil(lo / step - 1e-9) * step;
-        for (keel::f64 v = start; v <= hi + step * 1e-9 && tv.size() < 64; v += step) {
-            const keel::f64 snapped = (keel::abs(v) < step * 1e-10) ? 0.0 : v;
-            tv.push_back(snapped);
-        }
+        const keel::Array<keel::f64> generated =
+            numkit::figrender::niceTicksForAxis(lo, hi, axisPt, isHorizontal);
+        for (keel::f64 v : generated)
+            tv.push_back(v);
     }
     ticksOut = Value::matrix(1, tv.size(), ValueType::DOUBLE, mr);
     for (keel::usize i = 0; i < tv.size(); ++i)
@@ -419,6 +404,8 @@ NodeId GraphicsScene::nextTile(NodeId tlId, keel::i32 tileNum, keel::i32 rowSpan
         lo.setField(0, "TileSpan", keel::move(sp));
         ax->props.put(keel::String::from("Layout", mr_), keel::move(lo));
     }
+    recomputeAutoTicksForAxis(axId, 'x', mr_);
+    recomputeAutoTicksForAxis(axId, 'y', mr_);
     return axId;
 }
 
@@ -520,6 +507,8 @@ NodeId GraphicsScene::createOrActivateSubplot(NodeId figId, keel::i32 m, keel::i
         ax->props.put(keel::String::from("InnerPosition", mr_), pos);
         ax->props.put(keel::String::from("OuterPosition", mr_), pos);
     }
+    recomputeAutoTicksForAxis(axId, 'x', mr_);
+    recomputeAutoTicksForAxis(axId, 'y', mr_);
     return axId;
 }
 
@@ -720,6 +709,73 @@ void GraphicsScene::linkAxes(keel::ArrayRef<NodeId> axIds, keel::StringRef mode)
     linkGroups_.push_back(keel::move(grp));
 }
 
+void GraphicsScene::computeAxesPlotBoxPt(NodeId axId, keel::f64 &plotWOut, keel::f64 &plotHOut,
+                                         keel::Allocator *mr) const
+{
+    auto *res = mr ? mr : mr_;
+    keel::f64 figW = 560.0, figH = 420.0;
+    const NodeId figId = containingFigure(axId);
+    if (figId != kInvalidNodeId) {
+        const Value fp = getProperty(figId, "Position", res);
+        if (fp.isNumeric() && fp.numel() >= 4
+            && fp.elemAsDouble(2) > 0.0 && fp.elemAsDouble(3) > 0.0) {
+            figW = fp.elemAsDouble(2);
+            figH = fp.elemAsDouble(3);
+        }
+    }
+    keel::f64 posW = 0.775, posH = 0.815;
+    const Value axPos = getProperty(axId, "Position", res);
+    if (axPos.isNumeric() && axPos.numel() >= 4
+        && axPos.elemAsDouble(2) > 0.0 && axPos.elemAsDouble(3) > 0.0) {
+        posW = axPos.elemAsDouble(2);
+        posH = axPos.elemAsDouble(3);
+    }
+    keel::f64 w = figW * posW;
+    keel::f64 h = figH * posH;
+
+    auto shrinkToAspect = [&](keel::f64 targetAspect) {
+        if (!(targetAspect > 0.0) || !(w > 0.0) || !(h > 0.0))
+            return;
+        if (w / h > targetAspect)
+            w = h * targetAspect;
+        else
+            h = w / targetAspect;
+    };
+
+    const GraphicsNode *ax = findNode(axId);
+    if (ax && ax->classId == ClassId::Axes) {
+        if (asciiEqualNoCase(getProperty(axId, "PlotBoxAspectRatioMode", res).toString(), "manual")) {
+            const Value pbar = getProperty(axId, "PlotBoxAspectRatio", res);
+            if (pbar.isNumeric() && pbar.numel() >= 2
+                && pbar.elemAsDouble(0) > 0.0 && pbar.elemAsDouble(1) > 0.0) {
+                shrinkToAspect(pbar.elemAsDouble(0) / pbar.elemAsDouble(1));
+            }
+        } else if (asciiEqualNoCase(getProperty(axId, "DataAspectRatioMode", res).toString(), "manual")) {
+            const bool limAuto = asciiEqualNoCase(getProperty(axId, "XLimMode", res).toString(), "auto")
+                && asciiEqualNoCase(getProperty(axId, "YLimMode", res).toString(), "auto")
+                && !asciiEqualNoCase(getProperty(axId, "XLimitMethod", res).toString(), "tight")
+                && !asciiEqualNoCase(getProperty(axId, "YLimitMethod", res).toString(), "tight");
+            const bool imageOnly = ax->boundsHasImage && !ax->boundsHasNonImage;
+            const bool expandLimits = limAuto && !imageOnly;
+            if (!expandLimits) {
+                const Value dar = getProperty(axId, "DataAspectRatio", res);
+                const Value xl = getProperty(axId, "XLim", res);
+                const Value yl = getProperty(axId, "YLim", res);
+                if (dar.isNumeric() && dar.numel() >= 2 && xl.isNumeric() && xl.numel() >= 2
+                    && yl.isNumeric() && yl.numel() >= 2) {
+                    const keel::f64 darRatio = dar.elemAsDouble(0) / keel::max(dar.elemAsDouble(1), 1e-12);
+                    const keel::f64 dx = xl.elemAsDouble(1) - xl.elemAsDouble(0);
+                    const keel::f64 dy = yl.elemAsDouble(1) - yl.elemAsDouble(0);
+                    if (darRatio > 0.0 && dx > 0.0 && dy > 0.0)
+                        shrinkToAspect((dx / dy) / darRatio);
+                }
+            }
+        }
+    }
+    plotWOut = w;
+    plotHOut = h;
+}
+
 void GraphicsScene::recomputeAutoTicksForAxis(NodeId axId, char axisChar, keel::Allocator *mr)
 {
     auto *res = mr ? mr : mr_;
@@ -744,8 +800,13 @@ void GraphicsScene::recomputeAutoTicksForAxis(NodeId axId, char axisChar, keel::
     const Value scl = getProperty(axId, sclProp, res);
     const bool isLog = asciiEqualNoCase(scl.toString(), "log");
 
+    keel::f64 plotW = 434.0, plotH = 342.0;
+    computeAxesPlotBoxPt(axId, plotW, plotH, res);
+    const bool isHoriz = (axisChar == 'x');
+    const keel::f64 axisPt = isHoriz ? plotW : plotH;
+
     Value ticks, labels;
-    buildNiceTicks(lim.elemAsDouble(0), lim.elemAsDouble(1), isLog, ticks, labels, res);
+    buildNiceTicks(lim.elemAsDouble(0), lim.elemAsDouble(1), isLog, axisPt, isHoriz, ticks, labels, res);
 
     const bool routeRight = (axisChar == 'y' && ax->yyRightActive && ax->yAxisRightId != kInvalidNodeId);
     const Value tlm = getProperty(axId, tlmProp, res);

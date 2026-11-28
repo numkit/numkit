@@ -1286,6 +1286,21 @@ void GraphicsScene::setProperty(NodeId id, keel::StringRef rawProp, const Value 
             n->props.put(keel::String::from("Position", mr_), validated);
             n->props.put(keel::String::from("InnerPosition", mr_), validated);
             n->props.put(keel::String::from("OuterPosition", mr_), validated);
+            for (NodeId cid : n->children) {
+                const GraphicsNode *cn = findNode(cid);
+                if (!cn) continue;
+                if (cn->classId == ClassId::Axes) {
+                    recomputeAutoTicksForAxis(cid, 'x', res);
+                    recomputeAutoTicksForAxis(cid, 'y', res);
+                } else if (cn->classId == ClassId::TiledChartLayout) {
+                    for (NodeId tcid : cn->children) {
+                        if (const GraphicsNode *tcn = findNode(tcid); tcn && tcn->classId == ClassId::Axes) {
+                            recomputeAutoTicksForAxis(tcid, 'x', res);
+                            recomputeAutoTicksForAxis(tcid, 'y', res);
+                        }
+                    }
+                }
+            }
         } else if (prop == "IntegerHandle") {
             const bool isOn = asciiEqualNoCase(validated.toString(), "on");
             if (!isOn) {
@@ -1325,6 +1340,12 @@ void GraphicsScene::setProperty(NodeId id, keel::StringRef rawProp, const Value 
             n->props.put(keel::String::from("Position", mr_), validated);
             n->props.put(keel::String::from("InnerPosition", mr_), validated);
             n->props.put(keel::String::from("OuterPosition", mr_), validated);
+            recomputeAutoTicksForAxis(id, 'x', res);
+            recomputeAutoTicksForAxis(id, 'y', res);
+        } else if (prop == "PlotBoxAspectRatio" || prop == "PlotBoxAspectRatioMode"
+                   || prop == "DataAspectRatio" || prop == "DataAspectRatioMode") {
+            recomputeAutoTicksForAxis(id, 'x', res);
+            recomputeAutoTicksForAxis(id, 'y', res);
         } else if (prop == "FontSize" && validated.isNumeric() && validated.numel() == 1) {
             const keel::f64 fs = validated.toScalar();
             const keel::f64 tMult = getProperty(id, "TitleFontSizeMultiplier", res).toScalar();

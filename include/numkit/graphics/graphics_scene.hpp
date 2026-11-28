@@ -246,6 +246,7 @@ private:
                    keel::StringRef propName = {});
     void syncAxesToRuler(NodeId axId, char axisChar, keel::StringRef axProp, const Value &val, keel::Allocator *mr = nullptr);
     void syncRulerToAxes(NodeId rulerId, keel::StringRef rulerProp, const Value &val, keel::Allocator *mr = nullptr);
+    void computeAxesPlotBoxPt(NodeId axId, keel::f64 &plotWOut, keel::f64 &plotHOut, keel::Allocator *mr = nullptr) const;
     void recomputeAutoTicksForAxis(NodeId axId, char axisChar, keel::Allocator *mr = nullptr);
     void propagateLinkedLimits(NodeId srcAxId, bool isX, const Value &limVal, keel::Allocator *mr = nullptr);
     void updateCurrentAxesAfterRemoval(NodeId figId);
