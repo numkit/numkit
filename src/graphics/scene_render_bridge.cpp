@@ -13,6 +13,7 @@
 
 #include <numkit/graphics/figure_render_state.hpp>
 #include <numkit/graphics/graphics_scene.hpp>
+#include "layout_metrics.hpp"
 
 namespace numkit::gfx {
 
@@ -492,6 +493,20 @@ void projectOneAxes(const GraphicsScene &scene, NodeId axId, keel::f64 figHeight
                 if (dst.colorbarLocation.empty())
                     dst.colorbarLocation = keel::String::from("eastoutside");
                 projectFontStyle(scene, ax->colorBarId, axHeightPt, dst.colorbarFont, mr);
+                if (scene.hasProperty(ax->colorBarId, "TicksMode")
+                    && asciiEqualNoCase(scene.getProperty(ax->colorBarId, "TicksMode", mr).toString(), "manual")
+                    && scene.hasProperty(ax->colorBarId, "Ticks")) {
+                    dst.colorbarTicks = extractVec1D(scene.getProperty(ax->colorBarId, "Ticks", mr));
+                }
+                if (scene.hasProperty(ax->colorBarId, "TickLabelsMode")
+                    && asciiEqualNoCase(scene.getProperty(ax->colorBarId, "TickLabelsMode", mr).toString(), "manual")
+                    && scene.hasProperty(ax->colorBarId, "TickLabels")) {
+                    dst.colorbarTickLabels = extractStringList(scene.getProperty(ax->colorBarId, "TickLabels", mr));
+                }
+                if (scene.hasProperty(ax->colorBarId, "TickDirection")) {
+                    dst.colorbarTickDirection = scene.getProperty(ax->colorBarId, "TickDirection", mr).toString();
+                    dst.colorbarTickDirection.to_ascii_lower_in_place();
+                }
                 if (cbNode->xLabelId != kInvalidNodeId) {
                     if (const GraphicsNode *lblNode = scene.findNode(cbNode->xLabelId)) {
                         dst.colorbarLabel = scene.getProperty(cbNode->xLabelId, "String", mr).toString();
@@ -911,8 +926,9 @@ bool projectSceneFigureToRenderState(const GraphicsScene &scene, NodeId figId,
                 if (!out.superTitle.empty()) {
                     const GraphicsNode *tn = scene.findNode(ch->titleId);
                     const bool hasCustomFs = tn && tn->props.get("FontSize") != nullptr;
-                    const keel::f64 fs = hasCustomFs ? fontSizeInPoints(scene, ch->titleId, figHeightPt, res) : 13.0;
-                    out.superTitleFontSize = (fs > 0.0 && keel::is_finite(fs)) ? fs : 13.0;
+                    const keel::f64 fs = hasCustomFs ? fontSizeInPoints(scene, ch->titleId, figHeightPt, res)
+                                                     : layout::kTiledTitleDefaultPt;
+                    out.superTitleFontSize = (fs > 0.0 && keel::is_finite(fs)) ? fs : layout::kTiledTitleDefaultPt;
                     out.superTitleBold = asciiEqualNoCase(scene.getProperty(ch->titleId, "FontWeight", res).toString(), "bold");
                     out.superTitleItalic = scene.hasProperty(ch->titleId, "FontAngle")
                                            && asciiEqualNoCase(scene.getProperty(ch->titleId, "FontAngle", res).toString(), "italic");

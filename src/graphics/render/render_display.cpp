@@ -404,19 +404,19 @@ void renderColorbar(const RenderAxes &ax, const Rect &plot, keel::StringRef cbSi
 
     const keel::f64 baseFS = ax.fontSize > 0.0 ? ax.fontSize : 10.0;
     const keel::f64 cbPt = (ax.colorbarFont.hasCustom && ax.colorbarFont.sizePt > 0.0)
-                               ? ax.colorbarFont.sizePt : (baseFS * 0.9);
+                               ? ax.colorbarFont.sizePt : (baseFS * gfx::layout::kColorBarFontScale);
     const keel::f64 cbFS = cbPt * ptToPx;
     const keel::StringRef cbFam = (ax.colorbarFont.hasCustom && !ax.colorbarFont.family.empty())
                                       ? ax.colorbarFont.family.as_ref() : ax.fontName.as_ref();
     const bool cbBold = ax.colorbarFont.hasCustom ? ax.colorbarFont.bold : ax.fontBold;
     const bool cbItalic = ax.colorbarFont.hasCustom ? ax.colorbarFont.italic : ax.fontItalic;
-    const keel::f64 thick = 16.0 * uiScale;
+    const keel::f64 thick = gfx::layout::kColorBarThickPx * uiScale;
     const bool vert = (cbSide == "east" || cbSide == "west");
     const keel::f64 eastExtra = (cbSide == "east") ? keel::max(0.0, rightXTickOverhangPx) : 0.0;
     const keel::f64 gap = vert
-                              ? (10.5 * uiScale + eastExtra)
+                              ? (gfx::layout::kColorBarGapPx * uiScale + eastExtra)
                               : (cbSide == "north"
-                                     ? ((ax.title.empty() ? 10.5 : 26.0) * uiScale)
+                                     ? ((ax.title.empty() ? gfx::layout::kColorBarGapPx : 26.0) * uiScale)
                                      : ((ax.xlabel.empty() ? 22.0 : 38.0) * uiScale));
     const keel::f64 sx = vert ? (cbSide == "west" ? plot.x0 - gap - thick : plot.x1 + gap) : plot.x0;
     const keel::f64 sy = vert ? plot.y0 : (cbSide == "north" ? plot.y0 - gap - thick : plot.y1 + gap);
@@ -454,19 +454,38 @@ void renderColorbar(const RenderAxes &ax, const Rect &plot, keel::StringRef cbSi
     const keel::f64 span = (hi > lo) ? (hi - lo) : 1.0;
     const keel::f64 cbFsScale = keel::max(0.6, cbPt / 10.0);
     const keel::f64 cbAxisPt = (vert ? sh : sw) / (keel::max(uiScale, 1e-6) * cbFsScale);
-    const auto ticks = niceTicksForAxis(lo, hi, cbAxisPt, !vert);
-    const keel::f64 tlen = 3.5 * uiScale;
-    const keel::f64 tickTextGap = 5.5 * uiScale;
+    const keel::Array<keel::f64> ticks = !ax.colorbarTicks.empty()
+                                             ? ax.colorbarTicks.clone()
+                                             : niceTicksForAxis(lo, hi, cbAxisPt, !vert);
+
+    const keel::StringRef tdir = ax.colorbarTickDirection.empty()
+                                     ? keel::StringRef("in")
+                                     : ax.colorbarTickDirection.as_ref();
+    const bool drawTickIn = (tdir == "in" || tdir == "both");
+    const bool drawTickOut = (tdir == "out" || tdir == "both");
+    const keel::f64 tlen = gfx::layout::kColorBarTickLenPx * uiScale;
+    const keel::f64 tickTextGap = (gfx::layout::kColorBarTickTextGapPx
+                                   + gfx::layout::colorBarOutwardTickExtraPx(tdir)) * uiScale;
+
     keel::f64 maxCbTickW = 0.0;
-    for (keel::f64 v : ticks) {
+    for (keel::usize k = 0; k < ticks.size(); ++k) {
+        const keel::f64 v = ticks[k];
         const keel::f64 t = (v - lo) / span;
         if (t < -1e-9 || t > 1.0 + 1e-9) continue;
-        const keel::String lab = tickLabel(v);
+        const keel::String lab = (k < ax.colorbarTickLabels.size())
+                                     ? ax.colorbarTickLabels[k].clone()
+                                     : tickLabel(v);
         if (vert) {
             const keel::f64 pyv = sy + sh - t * sh;
             const bool west = (cbSide == "west");
-            // Inward ticks on colorbar border (reference TickDirection='in' default).
-            addLine(out, {west ? sx : sx + sw - tlen, west ? sx + tlen : sx + sw}, {pyv, pyv}, kAxisCol, frameW);
+            if (drawTickIn || drawTickOut) {
+                const keel::f64 edge = west ? sx : (sx + sw);
+                const keel::f64 xIn = west ? (edge + tlen) : (edge - tlen);
+                const keel::f64 xOut = west ? (edge - tlen) : (edge + tlen);
+                const keel::f64 xA = drawTickIn ? xIn : edge;
+                const keel::f64 xB = drawTickOut ? xOut : edge;
+                addLine(out, {xA, xB}, {pyv, pyv}, kAxisCol, frameW);
+            }
             const keel::f64 tw = addAlignedText(out, lab, west ? sx - tickTextGap : sx + sw + tickTextGap, pyv,
                                                 cbFS, kTextCol, west ? RenderHAlign::Right : RenderHAlign::Left,
                                                 TextVAlign::Middle, false, cbBold, cbFam, cbItalic);
@@ -475,7 +494,14 @@ void renderColorbar(const RenderAxes &ax, const Rect &plot, keel::StringRef cbSi
         } else {
             const keel::f64 pxv = sx + t * sw;
             const bool north = (cbSide == "north");
-            addLine(out, {pxv, pxv}, {north ? sy : sy + sh - tlen, north ? sy + tlen : sy + sh}, kAxisCol, frameW);
+            if (drawTickIn || drawTickOut) {
+                const keel::f64 edge = north ? sy : (sy + sh);
+                const keel::f64 yIn = north ? (edge + tlen) : (edge - tlen);
+                const keel::f64 yOut = north ? (edge - tlen) : (edge + tlen);
+                const keel::f64 yA = drawTickIn ? yIn : edge;
+                const keel::f64 yB = drawTickOut ? yOut : edge;
+                addLine(out, {pxv, pxv}, {yA, yB}, kAxisCol, frameW);
+            }
             addAlignedText(out, lab, pxv, north ? sy - tickTextGap : sy + sh + tickTextGap,
                            cbFS, kTextCol, RenderHAlign::Center,
                            north ? TextVAlign::Baseline : TextVAlign::Top, false, cbBold, cbFam, cbItalic);
@@ -492,19 +518,20 @@ void renderColorbar(const RenderAxes &ax, const Rect &plot, keel::StringRef cbSi
         const bool cbLblItalic = ax.colorbarLabelFont.hasCustom ? ax.colorbarLabelFont.italic : cbItalic;
         const keel::f64 cbLblCapH = fontCapHeightPx(cbLblFS, cbLblBold, cbLblItalic, cbLblFam);
         const keel::f64 cbTickCapH = fontCapHeightPx(cbFS, cbBold, cbItalic, cbFam);
+        const keel::f64 lblGap = gfx::layout::kColorBarLabelGapPx * uiScale;
         if (vert) {
             const bool west = (cbSide == "west");
             const keel::f64 lx = west
-                                     ? (sx - tickTextGap - maxCbTickW - 5.5 * uiScale)
-                                     : (sx + sw + tickTextGap + maxCbTickW + 5.5 * uiScale + cbLblCapH);
+                                     ? (sx - tickTextGap - maxCbTickW - lblGap)
+                                     : (sx + sw + tickTextGap + maxCbTickW + lblGap + cbLblCapH);
             addAlignedText(out, ax.colorbarLabel, lx, sy + sh * 0.5, cbLblFS, kTextCol,
                            RenderHAlign::Center, TextVAlign::Baseline, true,
                            cbLblBold, cbLblFam, cbLblItalic);
         } else {
             const bool north = (cbSide == "north");
             const keel::f64 ly = north
-                                     ? (sy - tickTextGap - cbTickCapH - 5.0 * uiScale)
-                                     : (sy + sh + tickTextGap + cbTickCapH + 5.0 * uiScale);
+                                     ? (sy - tickTextGap - cbTickCapH - lblGap)
+                                     : (sy + sh + tickTextGap + cbTickCapH + lblGap);
             addAlignedText(out, ax.colorbarLabel, sx + sw * 0.5, ly, cbLblFS, kTextCol,
                            RenderHAlign::Center, north ? TextVAlign::Baseline : TextVAlign::Top, false,
                            cbLblBold, cbLblFam, cbLblItalic);
@@ -566,7 +593,7 @@ void renderAxesChrome(const RenderAxes &ax, const PlotTransform &tf,
     const keel::f64 lMult = ax.labelFontSizeMultiplier > 0.0 ? ax.labelFontSizeMultiplier : 1.1;
     const keel::f64 tickCapH = fontCapHeightPx(tickFS, ax.fontBold, ax.fontItalic, ax.fontName);
     const keel::f64 tickLen = 5.0 * uiScale;
-    const keel::f64 tickGap = 6.0 * uiScale;
+    const keel::f64 tickGap = gfx::layout::kAxisTickGapPx * uiScale;
     const keel::f64 xEps = (tf.xr.hi - tf.xr.lo) * 1e-6;
     const keel::f64 yEps = (tf.yr.hi - tf.yr.lo) * 1e-6;
 
@@ -1016,31 +1043,26 @@ void renderCartesianAxes(const RenderAxes &ax, Rect box, bool directPlotRect,
     if (ax.axisVisible && !has3d && !tx.empty()) {
         const keel::f64 baseFS = ax.fontSize > 0.0 ? ax.fontSize : 10.0;
         const keel::f64 tickFS = baseFS * ptToPx;
+        const keel::f64 plotW = tf.plot.x1 - tf.plot.x0;
         const keel::f64 xEps = (tf.xr.hi - tf.xr.lo) * 1e-6;
-        for (keel::usize k = 0; k < tx.size(); ++k) {
-            const keel::f64 v = tx[k];
-            if (v < tf.xr.lo - xEps || v > tf.xr.hi + xEps)
-                continue;
-            const keel::f64 p = tf.X(v);
-            keel::String lab;
-            if (k < ax.xTickLabels.size())
-                lab = decodeTexToUtf8(ax.xTickLabels[k]);
-            else if (ax.xTickFormat.size() > 1 && ax.xTickFormat[0] == '%')
-                lab = formatTickSpec(ax.xTickFormat.as_ref(), v);
-            else
-                lab = tickLabel(v);
-            const keel::f64 tw = measureTextWidthPx(lab, tickFS, ax.fontBold, ax.fontItalic, ax.fontName);
-            keel::f64 rightExtent = 0.5 * tw;
-            if (keel::abs(ax.xTickRotation) > 1e-3) {
-                const keel::f64 rad = ax.xTickRotation * (keel::kPi / 180.0);
-                const keel::f64 tickCapH = fontCapHeightPx(tickFS, ax.fontBold, ax.fontItalic, ax.fontName);
-                rightExtent = (ax.xTickRotation > 0.0 && ax.xTickRotation < 180.0)
-                                  ? (tickCapH * keel::abs(keel::sin(rad)))
-                                  : (tw * keel::abs(keel::cos(rad)) + tickCapH * keel::abs(keel::sin(rad)));
+        if (plotW > 0.0) {
+            for (keel::usize k = 0; k < tx.size(); ++k) {
+                const keel::f64 v = tx[k];
+                if (v < tf.xr.lo - xEps || v > tf.xr.hi + xEps)
+                    continue;
+                const keel::f64 u = (tf.X(v) - tf.plot.x0) / plotW;
+                keel::String lab;
+                if (k < ax.xTickLabels.size())
+                    lab = ax.xTickLabels[k].clone();
+                else if (ax.xTickFormat.size() > 1 && ax.xTickFormat[0] == '%')
+                    lab = formatTickSpec(ax.xTickFormat.as_ref(), v);
+                else
+                    lab = tickLabel(v);
+                const keel::f64 over = gfx::layout::tickLabelRightOverhangPx(
+                    lab, u, plotW, tickFS, ax.fontBold, ax.fontItalic, ax.fontName, ax.xTickRotation);
+                if (over > rightXTickOverhangPx)
+                    rightXTickOverhangPx = over;
             }
-            const keel::f64 over = (p + rightExtent) - tf.plot.x1;
-            if (over > rightXTickOverhangPx)
-                rightXTickOverhangPx = over;
         }
     }
     renderColorbar(ax, tf.plot, cbSide.as_ref(), rightXTickOverhangPx, uiScale, ptToPx, out);
@@ -1442,7 +1464,7 @@ void renderTitleAndSubtitle(const RenderAxes &ax, const Rect &plot,
     const bool subBold = ax.subtitleFont.hasCustom ? ax.subtitleFont.bold : ax.subtitleFontBold;
     const bool subItalic = ax.subtitleFont.hasCustom ? ax.subtitleFont.italic : ax.fontItalic;
     const keel::f64 cx = (plot.x0 + plot.x1) * 0.5;
-    keel::f64 baseY = plot.y0 - 6.4 * uiScale;
+    keel::f64 baseY = plot.y0 - gfx::layout::kAxisTitleGapPx * uiScale;
 
     if (!ax.subtitle.empty()) {
         addAlignedText(out, ax.subtitle, cx, baseY, subFS, kTextCol,

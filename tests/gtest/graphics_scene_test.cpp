@@ -1585,6 +1585,7 @@ TEST_P(GraphicsSceneTest, TiledLayoutPixelInsetAndColorBarLabelParity)
          "end;"
          "clim(ax4, [-4.5 0]);"
          "p1b = ax1.Position; p2b = ax2.Position; p4b = ax4.Position; cp1b = cb1.Position;"
+         "ti1 = ax1.TightInset; ti7 = ax7.TightInset; op1 = ax1.OuterPosition;"
          "yt = ax1.YTick; nYt = numel(yt); ytStep = yt(2) - yt(1);"
          "exportgraphics(f, '" + svgFile2 + "');"
          "svgTxt2 = fileread('" + svgFile2 + "');"
@@ -1593,12 +1594,36 @@ TEST_P(GraphicsSceneTest, TiledLayoutPixelInsetAndColorBarLabelParity)
     EXPECT_NEAR(evalScalar("(p2b(1) - (p1b(1) + p1b(3))) * 1520"), 125.4, 4.0);
     EXPECT_NEAR(evalScalar("p1b(3) * 1520"), 365.0, 5.0);
     EXPECT_NEAR(evalScalar("p1b(4) * 880"), 233.5, 4.0);
+    EXPECT_NEAR(evalScalar("ti1(1) * 1520"), 48.7, 4.0);
+    EXPECT_NEAR(evalScalar("ti1(2) * 880"), 20.0, 2.0);
+    EXPECT_NEAR(evalScalar("ti1(3) * 1520"), 11.0, 2.0);
+    EXPECT_NEAR(evalScalar("ti1(4) * 880"), 18.0, 2.0);
+    EXPECT_NEAR(evalScalar("ti7(2) * 880"), 39.8, 3.0);
+    EXPECT_LT(evalScalar("op1(1)"), evalScalar("p1b(1)"));
+    EXPECT_GT(evalScalar("op1(3)"), evalScalar("p1b(3)"));
+    EXPECT_GT(evalScalar("op1(4)"), evalScalar("p1b(4)"));
     EXPECT_DOUBLE_EQ(evalScalar("nYt"), 10.0);
     EXPECT_DOUBLE_EQ(evalScalar("ytStep"), 20.0);
     ASSERT_NE(getVarPtr("svgTxt2"), nullptr);
     const keel::String svg2 = getVarPtr("svgTxt2")->toString();
     EXPECT_NE(svg2.find(">-4.5<"), keel::kInvalidIndex);
     EXPECT_NE(svg2.find(">-0.5<"), keel::kInvalidIndex);
+
+    // 1c. Custom ColorBar Ticks / TickLabels / TickDirection propagate to renderer and layout.
+    const std::string svgFile3 = "numkit_tiled_cb3_" + tag + ".svg";
+    eval("gxBefore = (ax2.Position(1) - (ax1.Position(1) + ax1.Position(3))) * 1520;"
+         "cb1.Ticks = [-25, 0];"
+         "cb1.TickLabels = {'MinFloor', 'PeakCeiling'};"
+         "cb1.TickDirection = 'out';"
+         "gxAfter = (ax2.Position(1) - (ax1.Position(1) + ax1.Position(3))) * 1520;"
+         "exportgraphics(f, '" + svgFile3 + "');"
+         "svgTxt3 = fileread('" + svgFile3 + "');"
+         "delete('" + svgFile3 + "');");
+    EXPECT_GT(evalScalar("gxAfter"), evalScalar("gxBefore") + 20.0);
+    ASSERT_NE(getVarPtr("svgTxt3"), nullptr);
+    const keel::String svg3 = getVarPtr("svgTxt3")->toString();
+    EXPECT_NE(svg3.find(">MinFloor<"), keel::kInvalidIndex);
+    EXPECT_NE(svg3.find(">PeakCeiling<"), keel::kInvalidIndex);
 
     // 2. Padding/TileSpacing mode ordering: tight > compact > loose tile area, and 'none' has 0 gap.
     eval("f2 = figure('Visible', 'off', 'Position', [0 0 560 420]);"
@@ -1613,6 +1638,16 @@ TEST_P(GraphicsSceneTest, TiledLayoutPixelInsetAndColorBarLabelParity)
     EXPECT_GT(evalScalar("wTight"), evalScalar("wCompact"));
     EXPECT_NEAR(evalScalar("gapNone"), 0.0, 1e-9);
     EXPECT_DOUBLE_EQ(evalScalar("rotH"), 0.0);
+
+    // 3. Standalone axes with colorbar syncs ColorBar.Position cleanly beside Axes.Position.
+    eval("f3 = figure('Visible', 'off', 'Position', [0 0 600 400]);"
+         "axS = axes(f3); imagesc(axS, [0 360], [0 180], [0 1; 2 3]);"
+         "set(axS, 'XLim', [0 360], 'XTick', 0:60:360);"
+         "cbSolo = colorbar(axS); cbSolo.Label.String = 'dB';"
+         "sp = axS.Position; scp = cbSolo.Position;");
+    EXPECT_NEAR(evalScalar("(scp(1) - (sp(1) + sp(3))) * 600"), 21.7, 2.0);
+    EXPECT_NEAR(evalScalar("scp(3) * 600"), 16.0, 0.5);
+    EXPECT_NEAR(evalScalar("scp(4)"), evalScalar("sp(4)"), 1e-6);
 }
 
 INSTANTIATE_DUAL(GraphicsSceneTest);

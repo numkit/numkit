@@ -223,6 +223,9 @@ struct RenderAxes {
     keel::Array<RenderRgb> customColormap;
     keel::String colorbarLocation;
     keel::String colorbarLabel;
+    keel::Array<keel::f64> colorbarTicks;
+    keel::Array<keel::String> colorbarTickLabels;
+    keel::String colorbarTickDirection; // "in" (default), "out", "both", "none"
     keel::f64 colorbarLabelRotation = 90.0;
     bool hasColorbarLabelRotation = false;
 

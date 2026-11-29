@@ -269,6 +269,7 @@ private:
     void syncAxesToRuler(NodeId axId, char axisChar, keel::StringRef axProp, const Value &val, keel::Allocator *mr = nullptr);
     void syncRulerToAxes(NodeId rulerId, keel::StringRef rulerProp, const Value &val, keel::Allocator *mr = nullptr);
     void computeAxesPlotBoxPt(NodeId axId, keel::f64 &plotWOut, keel::f64 &plotHOut, keel::Allocator *mr = nullptr) const;
+    Value computeAxesTightInsetNormalized(NodeId axId, keel::Allocator *mr = nullptr) const;
     void recomputeAutoTicksForAxis(NodeId axId, char axisChar, keel::Allocator *mr = nullptr);
     void adjustAxesPositionForDecorations(NodeId axId, keel::Allocator *mr = nullptr);
     void refreshAutoLegendString(NodeId axId, keel::Allocator *mr = nullptr);

@@ -11,6 +11,7 @@
 #include <keel/static_array.h>
 #include <keel/string.h>
 #include <numkit/graphics/figure_render.hpp>
+#include "layout_metrics.hpp"
 
 #include <initializer_list>
 
@@ -227,12 +228,6 @@ keel::Array<keel::u8> imageCmdRgb(const Cmd &c);
 // ── Typography & TeX helpers (render_text.cpp) ───────────────────────
 const keel::font::FontFace *getPlotFontFace(keel::StringRef family, bool bold, bool italic,
                                             bool &syntheticBold, bool &syntheticItalic);
-keel::String decodeTexToUtf8(keel::StringRef src);
-keel::f64 measureTextWidthPx(keel::StringRef utf8Text, keel::f64 fontSizePx,
-                             bool bold = false, bool italic = false,
-                             keel::StringRef family = "");
-keel::f64 fontCapHeightPx(keel::f64 fontSizePx, bool bold = false,
-                          bool italic = false, keel::StringRef family = "");
 const keel::u8 *font5x7(char c) noexcept;
 
 // ── Display-list primitives (render_display.cpp) ─────────────────────

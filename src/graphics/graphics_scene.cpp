@@ -1094,6 +1094,7 @@ Value GraphicsScene::getProperty(NodeId id, keel::StringRef rawProp, keel::Alloc
         }
         if (prop == "ZLabel") return makeHandleValue(n->zLabelId, res);
         if (prop == "Legend") return makeHandleValue(n->legendId, res);
+        if (prop == "TightInset") return computeAxesTightInsetNormalized(id, res);
         if (prop == "ContextMenu") return makeEmptyPlaceholder(res);
 
         // When yyaxis right is active, Y-axis scalar properties read from right ruler.
@@ -1122,6 +1123,7 @@ Value GraphicsScene::getProperty(NodeId id, keel::StringRef rawProp, keel::Alloc
         if (prop == "Title") return makeHandleValue(n->titleId, res);
         if (prop == "Subtitle") return makeHandleValue(n->subtitleId, res);
         if (prop == "Legend") return makeHandleValue(n->legendId, res);
+        if (prop == "TightInset") return computeAxesTightInsetNormalized(id, res);
         if (prop == "ContextMenu") return makeEmptyPlaceholder(res);
     }
 
@@ -1683,7 +1685,8 @@ void GraphicsScene::setProperty(NodeId id, keel::StringRef rawProp, const Value 
         }
         if (prop == "Location" || prop == "Visible"
             || prop == "FontSize" || prop == "FontName" || prop == "FontUnits"
-            || prop == "Limits" || prop == "Ticks")
+            || prop == "Limits" || prop == "Ticks" || prop == "TicksMode"
+            || prop == "TickLabels" || prop == "TickLabelsMode" || prop == "TickDirection")
             adjustAxesPositionForDecorations(n->ownerAxesId, res);
     } else if (n->classId == ClassId::Text) {
         if ((prop == "String" || prop == "FontSize" || prop == "FontUnits")
