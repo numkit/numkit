@@ -1334,6 +1334,143 @@ bool execTransDiv(const Value *ops, keel::usize n, Value &out,
     return false;
 }
 
+// ---- abs(X).^2 and real(sum(conj(A) .* B, dim)) --------------------------
+
+bool isPureFusableExpr(const ASTNode *n, keel::i32 depth = 0) {
+    if (!n || depth > 8) return false;
+    if (isPureLeaf(n)) return true;
+    if (n->type == NodeType::UNARY_OP && n->children.size() == 1) {
+        const auto &op = n->strValue;
+        if (op == "-" || op == "+" || op == "'" || op == ".'")
+            return isPureFusableExpr(n->children[0].get(), depth + 1);
+        return false;
+    }
+    if (n->type == NodeType::BINARY_OP && n->children.size() == 2) {
+        const auto &op = n->strValue;
+        if (op == "+" || op == "-" || op == "*" || op == ".*" || op == "/" || op == "./")
+            return isPureFusableExpr(n->children[0].get(), depth + 1)
+                && isPureFusableExpr(n->children[1].get(), depth + 1);
+        return false;
+    }
+    return false;
+}
+
+keel::Optional<keel::Array<const ASTNode *>> matchAbsSq(const ASTNode *node) {
+    const ASTNode *base = asSquare(node);
+    if (!base) return keel::kNullOpt;
+    const ASTNode *arg = unaryCallArg(base, "abs");
+    if (!arg || !isPureFusableExpr(arg)) return keel::kNullOpt;
+    return keel::Array<const ASTNode *>{arg};
+}
+
+bool execAbsSq(const Value *ops, keel::usize n, Value &out, keel::Allocator *mr) {
+    if (n != 1) return false;
+    const Value &x = ops[0];
+    if (x.isEmpty() || x.isScalar() || x.isSingleComplex()) return false;
+    if (x.isComplex()) {
+        out = ops::createLikeUninit(x, ValueType::DOUBLE, mr);
+        ops::fusedAbsSqCx(x.complexData(), out.doubleDataMut(), x.numel());
+        return true;
+    }
+    if (x.type() == ValueType::DOUBLE && x.numel() >= 16) {
+        out = ops::createLikeUninit(x, ValueType::DOUBLE, mr);
+        ops::fusedAbsSqReal(x.doubleData(), out.doubleDataMut(), x.numel());
+        return true;
+    }
+    return false;
+}
+
+// Match real(sum(conj(A) .* B, dim)) or real(sum(A .* conj(B), dim)) (optional dim).
+keel::Optional<keel::Array<const ASTNode *>> matchRealSumConjMul(const ASTNode *node) {
+    const ASTNode *sumNode = unaryCallArg(node, "real");
+    if (!sumNode) return keel::kNullOpt;
+    const ASTNode *sumCallee = calleeName(sumNode);
+    if (!sumCallee || sumCallee->strValue != "sum") return keel::kNullOpt;
+    if (sumNode->children.size() != 2 && sumNode->children.size() != 3)
+        return keel::kNullOpt;
+    const ASTNode *prod = asBinOp(sumNode->children[1].get(), ".*");
+    if (!prod) return keel::kNullOpt;
+    const ASTNode *lhs = prod->children[0].get();
+    const ASTNode *rhs = prod->children[1].get();
+    const ASTNode *aNode = nullptr;
+    const ASTNode *bNode = nullptr;
+    if (const ASTNode *ca = unaryCallArg(lhs, "conj")) {
+        aNode = ca;
+        bNode = rhs;
+    } else if (const ASTNode *cb = unaryCallArg(rhs, "conj")) {
+        aNode = lhs;
+        bNode = cb;
+    } else {
+        return keel::kNullOpt;
+    }
+    if (!isPureFusableExpr(aNode) || !isPureFusableExpr(bNode))
+        return keel::kNullOpt;
+    if (sumNode->children.size() == 3) {
+        const ASTNode *dimNode = sumNode->children[2].get();
+        if (!isPureLeaf(dimNode)) return keel::kNullOpt;
+        return keel::Array<const ASTNode *>{aNode, bNode, dimNode};
+    }
+    return keel::Array<const ASTNode *>{aNode, bNode};
+}
+
+bool execRealSumConjMul(const Value *ops, keel::usize n, Value &out, keel::Allocator *mr) {
+    if (n != 2 && n != 3) return false;
+    const Value &a = ops[0];
+    const Value &b = ops[1];
+    if (a.isEmpty() || b.isEmpty() || a.dims() != b.dims()) return false;
+    if (a.dims().is3D() || a.dims().ndim() != 2) return false;
+    if (a.isSingleComplex() || b.isSingleComplex()) return false;
+
+    const keel::usize R = a.dims().rows();
+    const keel::usize C = a.dims().cols();
+    keel::i32 dim = 1;
+    if (n == 3) {
+        if (!isRealDoubleScalar(ops[2])) return false;
+        const keel::f64 dv = ops[2].toScalar();
+        if (dv == 1.0) dim = 1;
+        else if (dv == 2.0) dim = 2;
+        else return false;
+    } else {
+        dim = (R > 1) ? 1 : ((C > 1) ? 2 : 1);
+    }
+
+    if (a.isComplex() && b.isComplex()) {
+        if (dim == 1) {
+            if (C == 1) {
+                keel::f64 s = 0.0;
+                ops::fusedRealDotConjDim1(a.complexData(), b.complexData(), &s, R, 1);
+                out = Value::scalar(s, mr);
+            } else {
+                out = Value::matrixUninit(1, C, ValueType::DOUBLE, mr);
+                ops::fusedRealDotConjDim1(a.complexData(), b.complexData(), out.doubleDataMut(), R, C);
+            }
+            return true;
+        }
+        if (R == 1) {
+            keel::f64 s = 0.0;
+            ops::fusedRealDotConjDim2(a.complexData(), b.complexData(), &s, 1, C);
+            out = Value::scalar(s, mr);
+        } else {
+            out = Value::matrixUninit(R, 1, ValueType::DOUBLE, mr);
+            ops::fusedRealDotConjDim2(a.complexData(), b.complexData(), out.doubleDataMut(), R, C);
+        }
+        return true;
+    }
+
+    if (a.type() == ValueType::DOUBLE && b.type() == ValueType::DOUBLE && dim == 1) {
+        if (C == 1) {
+            keel::f64 s = 0.0;
+            ops::fusedRealDotDim1(a.doubleData(), b.doubleData(), &s, R, 1);
+            out = Value::scalar(s, mr);
+        } else {
+            out = Value::matrixUninit(1, C, ValueType::DOUBLE, mr);
+            ops::fusedRealDotDim1(a.doubleData(), b.doubleData(), out.doubleDataMut(), R, C);
+        }
+        return true;
+    }
+    return false;
+}
+
 // Wrap a rule's execute so an all-real complex fused result narrows to real,
 // matching the per-op path (elementwiseComplex / unaryComplex narrow). Keeps
 // fused==unfused parity AND MATLAB-correctness; no-op for real (DOUBLE) results.
@@ -1653,6 +1790,23 @@ void registerFusionRules(Engine &engine) {
     addTransDiv("log1p_div", "log1p", TF::Log1p);
     addTransDiv("cosh_div",  "cosh",  TF::Cosh);
     addTransDiv("tan_div",   "tan",   TF::Tan);
+
+    // Complex/real squared-magnitude abs(X).^2 and real(sum(conj(A) .* B, dim)).
+    // Both always produce real DOUBLE output, so no complex narrowing wrapper is needed.
+    {
+        FusionRule absSq;
+        absSq.name = "abs_sq";
+        absSq.match = matchAbsSq;
+        absSq.execute = execAbsSq;
+        engine.addFusionRule(keel::move(absSq));
+    }
+    {
+        FusionRule realSumConjMul;
+        realSumConjMul.name = "real_sum_conj_mul";
+        realSumConjMul.match = matchRealSumConjMul;
+        realSumConjMul.execute = execRealSumConjMul;
+        engine.addFusionRule(keel::move(realSumConjMul));
+    }
 }
 
 } // namespace numkit

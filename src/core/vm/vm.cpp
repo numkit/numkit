@@ -1055,6 +1055,9 @@ enter_frame:
                 } else if (ix.isLogical()) {
                     R[I.a] = mv.logicalIndex(ix.logicalData(), ix.numel(),
                                              engine_.mr_);
+                } else if (ix.type() == ValueType::DOUBLE && ix.numel() > 1 && ix.dims().ndim() <= 2
+                           && (mv.type() == ValueType::DOUBLE || mv.type() == ValueType::COMPLEX)) {
+                    R[I.a] = mv.indexGetByDouble(ix, engine_.mr_);
                 } else {
                     auto indices = Value::resolveIndices(ix, mv.numel());
                     Value res = mv.indexGet(indices.data(), indices.size(), engine_.mr_);

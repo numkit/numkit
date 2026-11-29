@@ -482,6 +482,124 @@ TEST_P(Wave4PerfTest, CoreEngineDebloatedOfAlienCommAndDspSystemObjects)
     EXPECT_FALSE(engine.hasFunction("iqimbal"));
 }
 
+TEST_P(Wave4PerfTest, DirectGatherBroadcastAndComplexFusionFastPaths)
+{
+    eval(R"(
+        % 1. Direct DOUBLE(DOUBLE_ARRAY) gather: matrix shape, vector shape, complex narrowing, errors.
+        sig = (1:100)' * 0.5;
+        idx_mat = (1:8)' + (0:4) * 10;
+        g_mat = sig(idx_mat);
+        g_mat_ok = isequal(size(g_mat), [8, 5]) && max(abs(g_mat(:) - idx_mat(:) * 0.5)) == 0;
+
+        idx_row = [3, 7, 11, 2, 99];
+        g_vec = sig(idx_row);
+        g_vec_ok = isequal(size(g_vec), [5, 1]) && max(abs(g_vec - idx_row' * 0.5)) == 0;
+
+        row_src = (1:20) * 2.0;
+        g_rvec = row_src([4; 1; 9]);
+        g_rvec_ok = isequal(size(g_rvec), [1, 3]) && isequal(g_rvec, [8, 2, 18]);
+
+        z_src = [1 + 0i, 2 + 0i, 3 + 4i, 5 + 0i];
+        gz_real = z_src([1, 2, 4]);
+        gz_cplx = z_src([1, 3; 2, 4]);
+        g_cplx_ok = isreal(gz_real) && ~isreal(gz_cplx) && isequal(size(gz_cplx), [2, 2]) && gz_cplx(1, 2) == (3 + 4i);
+
+        g_err_oob = 0;
+        try, tmp = sig([1, 2, 101]); catch, g_err_oob = 1; end
+        g_err_frac = 0;
+        try, tmp = sig([1, 2.5, 3]); catch, g_err_frac = 1; end
+        g_err_nan = 0;
+        try, tmp = sig([1, NaN, 3]); catch, g_err_nan = 1; end
+
+        % 2. SIMD 2D column/row/scalar broadcast (incl. outR==2 flat path).
+        A2 = reshape(1:66, 2, 33) * 1.0;
+        b2 = [2.0; 5.0];
+        q2 = A2 ./ b2;
+        q2_ref = [A2(1, :) / 2.0; A2(2, :) / 5.0];
+        bc_r2_err = max(abs(q2(:) - q2_ref(:)));
+
+        Mbig = reshape(1:1024, 64, 16) * 0.25;
+        wcol = (1:64)' * 0.1;
+        wrow = (1:16) * 0.3;
+        bc_col_err = max(max(abs((Mbig .* wcol) - (Mbig .* repmat(wcol, 1, 16)))));
+        bc_row_err = max(max(abs((Mbig - wrow) - (Mbig - repmat(wrow, 64, 1)))));
+
+        % 3. Direct dim=1 sum and mean (R=2, R=3, R=128).
+        s2_err = max(abs(sum(A2, 1) - (A2(1, :) + A2(2, :))));
+        M3 = reshape(1:90, 3, 30) * 1.0;
+        s3_err = max(abs(sum(M3, 1) - (M3(1, :) + M3(2, :) + M3(3, :))));
+        M128 = reshape(1:384, 128, 3) * 0.5;
+        m128_err = max(abs(mean(M128, 1) - [mean(M128(:,1)), mean(M128(:,2)), mean(M128(:,3))]));
+
+        % 4. Fused abs(Z).^2 (including matrix multiply + ctranspose + Inf+NaN*1i).
+        En = [1+2i, -3+1i; 0.5-1i, 2+0.5i; -1+0.2i, 1.5-2i];
+        Ak = reshape(1:99, 3, 33) * 0.1 + 1i * reshape(99:-1:1, 3, 33) * 0.05;
+        p_fused = abs(En' * Ak).^2;
+        Z_tmp = En' * Ak;
+        p_ref = real(Z_tmp).^2 + imag(Z_tmp).^2;
+        abs_sq_err = max(abs(p_fused(:) - p_ref(:)));
+        z_inf = [complex(Inf, NaN), 3 + 4i, 0 + 0i, 1 - 2i];
+        p_inf = abs(z_inf).^2;
+        abs_sq_inf_ok = isinf(p_inf(1)) && p_inf(1) > 0 && abs(p_inf(2) - 25.0) < 1e-12 && p_inf(3) == 0 && abs(p_inf(4) - 5.0) < 1e-12;
+
+        % 5. Fused real(sum(conj(A) .* B, dim)) across dim=1, dim=2, self-dot, matrix-mul, default dim.
+        Rk = [3, 1+1i, -0.5i; 1-1i, 4, 0.2+0.3i; 0.5i, 0.2-0.3i, 2.5];
+        B = Rk * Ak;
+        d1_mul = real(sum(conj(Ak) .* (Rk * Ak), 1));
+        d1_ref = zeros(1, 33);
+        for c = 1:33
+            d1_ref(c) = real(Ak(:, c)' * B(:, c));
+        end
+        dot_mul_err = max(abs(d1_mul - d1_ref));
+
+        d1_self = real(sum(conj(B) .* B, 1));
+        d1_self_ref = sum(real(B).^2 + imag(B).^2, 1);
+        dot_self_err = max(abs(d1_self - d1_self_ref));
+
+        d2_rev = real(sum(Ak .* conj(B), 2));
+        d2_ref = zeros(3, 1);
+        for r = 1:3
+            d2_ref(r) = real(Ak(r, :) * B(r, :)');
+        end
+        dot_d2_err = max(abs(d2_rev - d2_ref));
+
+        d_def = real(sum(conj(Ak) .* B));
+        dot_def_err = max(abs(d_def - d1_ref));
+
+        % 6. Complex SIMD elementwise narrowing (imag cancels to exact 0 -> real).
+        Z1 = reshape(1:16, 4, 4) + 1i * reshape(16:-1:1, 4, 4);
+        Z2 = conj(Z1);
+        Z_sum_real = Z1 + Z2;
+        Z_prod_real = Z1 .* Z2;
+        cx_narrow_ok = isreal(Z_sum_real) && isreal(Z_prod_real) && max(abs(Z_sum_real(:) - 2 * real(Z1(:)))) < 1e-12;
+    )");
+
+    EXPECT_DOUBLE_EQ(getVar("g_mat_ok"), 1.0);
+    EXPECT_DOUBLE_EQ(getVar("g_vec_ok"), 1.0);
+    EXPECT_DOUBLE_EQ(getVar("g_rvec_ok"), 1.0);
+    EXPECT_DOUBLE_EQ(getVar("g_cplx_ok"), 1.0);
+    EXPECT_DOUBLE_EQ(getVar("g_err_oob"), 1.0);
+    EXPECT_DOUBLE_EQ(getVar("g_err_frac"), 1.0);
+    EXPECT_DOUBLE_EQ(getVar("g_err_nan"), 1.0);
+
+    EXPECT_LT(getVar("bc_r2_err"), 1e-13);
+    EXPECT_LT(getVar("bc_col_err"), 1e-12);
+    EXPECT_LT(getVar("bc_row_err"), 1e-12);
+
+    EXPECT_LT(getVar("s2_err"), 1e-13);
+    EXPECT_LT(getVar("s3_err"), 1e-13);
+    EXPECT_LT(getVar("m128_err"), 1e-13);
+
+    EXPECT_LT(getVar("abs_sq_err"), 1e-11);
+    EXPECT_DOUBLE_EQ(getVar("abs_sq_inf_ok"), 1.0);
+
+    EXPECT_LT(getVar("dot_mul_err"), 1e-11);
+    EXPECT_LT(getVar("dot_self_err"), 1e-11);
+    EXPECT_LT(getVar("dot_d2_err"), 1e-11);
+    EXPECT_LT(getVar("dot_def_err"), 1e-11);
+    EXPECT_DOUBLE_EQ(getVar("cx_narrow_ok"), 1.0);
+}
+
 INSTANTIATE_DUAL(Wave4PerfTest);
 
 } // namespace

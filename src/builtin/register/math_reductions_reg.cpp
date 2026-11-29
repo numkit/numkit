@@ -328,10 +328,10 @@ inline Value allocComplexReduceOutput(const Value &x, keel::i32 redDim, keel::Al
     if (x.dims().ndim() >= 4 && redDim >= 1 && redDim <= x.dims().ndim()) {
         keel::ArenaTemp scratch = keel::get_scratch(mr);
         auto shape = numkit::ops::outShapeForDimND(x, redDim, scratch.allocator());
-        return Value::matrixND(shape.data(), (keel::i32) shape.size(), ValueType::COMPLEX, mr);
+        return Value::matrixNDUninit(shape.data(), (keel::i32) shape.size(), ValueType::COMPLEX, mr);
     }
     auto outShape = numkit::ops::outShapeForDim(x, redDim);
-    return createMatrix(outShape, ValueType::COMPLEX, mr);
+    return createMatrixUninit(outShape, ValueType::COMPLEX, mr);
 }
 
 template <typename AccumOp, typename Finalize>
