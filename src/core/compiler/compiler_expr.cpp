@@ -457,15 +457,16 @@ keel::u16 Compiler::compileMultiAssign(const ASTNode *node)
         // an rvalue expression (`f().m()`, `a.b.m()`), so no IDENTIFIER gate:
         // CALL_METHOD_MULTI dispatches on the value in objReg either way (a
         // handle's shared state still propagates through the register copy).
-        if (nout <= 255 && (callNode->children.size() - 1) <= 255) {
+        if (nout <= 65535u && (callNode->children.size() - 1) <= 65535u) {
             keel::u16 objReg = compileNode(fa->children[0].get());
             keel::u16 argBase = 0;
             keel::usize nargs = compileArgsBlock(argBase, /*splatCsl=*/true);
             keel::u16 outBase = reserveRegs(nout);
             keel::i32 nameIdx = addStringConstant(fa->strValue);
-            keel::u16 packed = keel::as<keel::u16>((nargs << 8) | (nout & 0xFF));
-            emit(Instruction::make_abcde(OpCode::CALL_METHOD_MULTI, outBase, objReg,
-                                         argBase, nameIdx, packed));
+            emit(Instruction::make_abcdef(OpCode::CALL_METHOD_MULTI, outBase, objReg,
+                                          argBase, nameIdx,
+                                          keel::as<keel::u16>(nargs),
+                                          keel::as<keel::u16>(nout)));
             distribute(outBase);
             if (complex)
                 return nout ? outBase : 0;

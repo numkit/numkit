@@ -24,6 +24,7 @@ namespace numkit {
 class TreeWalker;
 class VM;
 class Compiler;
+class QuotaAllocator;
 namespace gfx { class GraphicsScene; }
 class DebugFacade;       // grouped debugger handle (engine.debug()); defined below
 struct FunctionRegistryState; // encapsulated function/namespace/persistent state; engine_internal.hpp
@@ -144,11 +145,19 @@ public:
     void clearClassDefs();
     // Run a classdef method body (args already include `self` first) /
     // constructor body (with `obj` seeded to the default instance) on the
-    // TreeWalker, regardless of the active backend.
+    // active backend (native VM frame when Backend::VM, TreeWalker otherwise).
     keel::Array<Value> invokeClassMethod(const UserFunction &uf, keel::ArrayRef<Value> args,
                                          keel::usize nout);
     Value invokeClassCtor(const UserFunction &ctor, const Value &seed,
                           keel::ArrayRef<Value> args);
+    // Handle-object lifecycle: explicit `delete(h)` (invoking user `delete`
+    // destructor if defined and marking `ObjectState::deleted`), `isvalid(h)`
+    // (logical array matching `h.dims()`), and cycle collection.
+    void deleteHandleObject(const Value &obj);
+    Value isValidHandleObject(const Value &obj) const;
+    keel::usize collectHandleCycles();
+    bool hasPendingFinalizers() const noexcept;
+    void drainUnreferencedFinalizers();
     // Compile a classdef method/constructor body into the VM's global compiled
     // table (idempotent), returning its chunk — so the VM can run the body as
     // a native frame. See vm_callbacks_plan.md.
@@ -464,8 +473,27 @@ public:
     void setMaxRecursionDepth(keel::i32 depth);
     keel::i32 maxRecursionDepth() const noexcept { return maxRecursionDepth_; }
 
-    // Cooperative execution cancellation (checked on loop back-edges and call
-    // entries in both VM and TreeWalker). Thread-safe via keel::Atomic<bool>.
+    // Per-engine memory quota & live usage telemetry (`0` = unlimited).
+    void setMaxMemoryBytes(keel::usize maxBytes) noexcept;
+    [[nodiscard]] keel::usize maxMemoryBytes() const noexcept;
+    [[nodiscard]] keel::usize memoryUsageBytes() const noexcept;
+
+    // Per-eval monotonic wall-clock execution timeout (`0` = disabled).
+    void setExecutionTimeoutMs(keel::u64 timeoutMs) noexcept
+    {
+        timeoutMs_.store(timeoutMs, keel::MemoryOrder::Release);
+    }
+    [[nodiscard]] keel::u64 executionTimeoutMs() const noexcept
+    {
+        return timeoutMs_.load(keel::MemoryOrder::Acquire);
+    }
+
+    // Per-session `pause on/off` state.
+    bool pauseEnabled() const noexcept;
+    void setPauseEnabled(bool on) noexcept;
+
+    // Cooperative execution cancellation & timeout enforcement (checked on loop
+    // back-edges, call entries, and PluginContext callbacks). Thread-safe.
     void requestCancel() noexcept
     {
         cancelRequested_.store(true, keel::MemoryOrder::Release);
@@ -474,15 +502,9 @@ public:
     {
         cancelRequested_.store(false, keel::MemoryOrder::Release);
     }
-    [[nodiscard]] bool isCancelRequested() const noexcept
-    {
-        return cancelRequested_.load(keel::MemoryOrder::Acquire);
-    }
-    void checkCancelled() const
-    {
-        if (isCancelRequested())
-            throw Error("Execution interrupted", 0, 0, "", "", "numkit:interrupted");
-    }
+    [[nodiscard]] bool isCancelRequested() const noexcept override;
+    void checkCancelled() const override;
+    void checkCancelledNow() const;
 
     keel::Array<keel::String> workspaceVarNames() const;
     void outputText(keel::StringRef s);
@@ -505,11 +527,10 @@ public:
     bool hasCallableName(keel::StringRef name) const;
 
     // ── Public callback API for builtins ──────────────────────
-    // Invoke a function-handle Value from C++. Routes through TW so
-    // both built-in (externalFuncs_) and user/anonymous handles work
-    // regardless of the active backend. `env` defaults to
-    // workspaceEnv() when nullptr; pass the CallContext env if you
-    // want the callee to see the caller's local scope.
+    // Invoke a function-handle Value from C++ on the active backend (native VM
+    // re-entrant dispatch when Backend::VM, TreeWalker when Backend::TreeWalker).
+    // `env` defaults to workspaceEnv() when nullptr; pass the CallContext env
+    // if you want the callee to see the caller's local scope.
     //
     // Single-output and multi-output forms; the multi-output form
     // returns whatever the handle produces (truncated/extended to
@@ -858,7 +879,12 @@ public:
     const keel::String &lastFopenError() const { return fsCtx_.lastFopenError(); }
 
 private:
-    keel::Allocator *mr_;  // not owned; caller-supplied or get_default_resource()
+    struct QuotaOwner
+    {
+        QuotaAllocator *ptr = nullptr;
+        ~QuotaOwner() noexcept;
+    } quotaOwner_;
+    keel::Allocator *mr_;  // quota-wrapped allocator; outlives Engine if Values survive
     keel::Arc<Environment> globalsEnv_;        // shared across functions & closures
     keel::UniquePtr<Environment> constantsEnv_; // pi, eps, inf, etc. — parent for all scopes
     keel::UniquePtr<Environment> workspaceEnv_; // top-level workspace (base workspace)
@@ -981,6 +1007,13 @@ private:
     Backend backend_ = Backend::VM;
     keel::i32 maxRecursionDepth_ = 500;
     keel::Atomic<bool> cancelRequested_{false};
+    keel::Atomic<keel::u64> timeoutMs_{0};
+    mutable keel::u64 deadlineNs_ = 0;
+    mutable keel::u32 timeoutCheckTick_ = 0;
+    keel::u32 evalEntryDepth_ = 0;
+
+    void deleteSingleHandleState_(const keel::Arc<ObjectState> &st);
+    void teardownAllHandleStates_();
 
     // Backend dispatch facade helpers — single entry points for VM vs TreeWalker
     // selection, variable write-through, and user-function / classdef invocation.

@@ -1209,6 +1209,8 @@ void VM::popCallFrame(Value retVal)
         R_ = nullptr;
         lastResult_ = keel::move(retVal);
     }
+    if (!isScriptFrame && engine_.hasPendingFinalizers())
+        engine_.drainUnreferencedFinalizers();
 }
 
 bool VM::startContinuation(keel::Arc<VmContinuation> cont)

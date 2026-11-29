@@ -15,6 +15,7 @@
 #include <keel/string.h>
 #include <keel/utf8.h>
 #include <keel/math.h>
+#include <keel/time.h>
 #include <numkit/core/engine.hpp>
 #include <numkit/value/error.hpp>
 #include <numkit/graphics/graphics_scene.hpp>
@@ -40,15 +41,25 @@ namespace numkit {
 // No explicit allocator → recycle large transient buffers through a
 // process-wide cache (see caching_allocator.hpp). Embedders that supply
 // their own allocator are used as-is and never wrapped.
+Engine::QuotaOwner::~QuotaOwner() noexcept
+{
+    if (ptr) {
+        ptr->releaseEngineOwner();
+        ptr = nullptr;
+    }
+}
+
 Engine::Engine() : Engine(numkit::defaultCachedAllocator()) {}
 
 Engine::Engine(keel::Allocator *mr)
-    : mr_(mr ? mr : numkit::defaultCachedAllocator())
+    : quotaOwner_{QuotaAllocator::create(mr ? mr : numkit::defaultCachedAllocator())}
+    , mr_(quotaOwner_.ptr->allocator())
     , funcReg_(keel::make_unique<FunctionRegistryState>())
     , classReg_(keel::make_unique<ClassRegistryState>())
     , mFileReg_(keel::make_unique<MFileResolverState>())
     , session_(keel::make_unique<SessionState>())
 {
+    numkit::installOomHandler();
     globalsEnv_ = keel::make_arc<Environment>();
     constantsEnv_ = keel::make_unique<Environment>(nullptr, globalsEnv_.get());
     workspaceEnv_ = keel::make_unique<Environment>(constantsEnv_.get(), globalsEnv_.get());
@@ -83,6 +94,15 @@ Engine::~Engine()
     // Flush any files the user left open — best-effort, swallow any
     // backend errors because we're already tearing down.
     closeAllFiles();
+    // Clear workspace and persistent containers first, then deterministically
+    // finalize & break all remaining handle cycles while VM/TW/classDefs are
+    // still alive so user `delete(obj)` destructors can execute cleanly.
+    if (workspaceEnv_)
+        workspaceEnv_->clearAll();
+    if (funcReg_)
+        clearAllPersistent();
+    teardownAllHandleStates_();
+
     vm_.reset();
     compiler_.reset();
     treeWalker_.reset();
@@ -258,6 +278,64 @@ TimePoint Engine::ticTimer() const
 bool Engine::ticWasCalled() const
 {
     return session_->ticCalled;
+}
+
+void Engine::setMaxMemoryBytes(keel::usize maxBytes) noexcept
+{
+    if (quotaOwner_.ptr)
+        quotaOwner_.ptr->setMaxBytes(maxBytes);
+}
+
+keel::usize Engine::maxMemoryBytes() const noexcept
+{
+    return quotaOwner_.ptr ? quotaOwner_.ptr->maxBytes() : 0;
+}
+
+keel::usize Engine::memoryUsageBytes() const noexcept
+{
+    return quotaOwner_.ptr ? quotaOwner_.ptr->usedBytes() : 0;
+}
+
+bool Engine::pauseEnabled() const noexcept
+{
+    return session_ ? session_->pauseEnabled : true;
+}
+
+void Engine::setPauseEnabled(bool on) noexcept
+{
+    if (session_)
+        session_->pauseEnabled = on;
+}
+
+bool Engine::isCancelRequested() const noexcept
+{
+    if (cancelRequested_.load(keel::MemoryOrder::Acquire))
+        return true;
+    if (deadlineNs_ != 0 && ((++timeoutCheckTick_ & 63u) == 0u))
+        return keel::monotonic_ns() >= deadlineNs_;
+    return false;
+}
+
+void Engine::checkCancelled() const
+{
+    if (cancelRequested_.load(keel::MemoryOrder::Acquire)) [[unlikely]]
+        throw Error("Execution interrupted", 0, 0, "", "", "numkit:interrupted");
+    if (deadlineNs_ != 0 && ((++timeoutCheckTick_ & 63u) == 0u)) [[unlikely]] {
+        if (keel::monotonic_ns() >= deadlineNs_) {
+            throw Error("Execution timed out.", 0, 0, "", "",
+                        "numkit:ExecutionTimeout", keel::ErrorCode::TimedOut);
+        }
+    }
+}
+
+void Engine::checkCancelledNow() const
+{
+    if (cancelRequested_.load(keel::MemoryOrder::Acquire)) [[unlikely]]
+        throw Error("Execution interrupted", 0, 0, "", "", "numkit:interrupted");
+    if (deadlineNs_ != 0 && keel::monotonic_ns() >= deadlineNs_) [[unlikely]] {
+        throw Error("Execution timed out.", 0, 0, "", "",
+                    "numkit:ExecutionTimeout", keel::ErrorCode::TimedOut);
+    }
 }
 
 void Engine::setLastWarn(keel::StringRef msg, keel::StringRef id)
@@ -901,9 +979,216 @@ void Engine::rewriteVarHeadedCommands(ASTNode *root)
         node->captureResult = capture;
     }
 }
+namespace {
+
+bool isWorkspaceMutatingBuiltin(keel::StringRef name) noexcept
+{
+    return name == "clear" || name == "clearvars" || name == "who" || name == "whos"
+           || name == "eval" || name == "evalin" || name == "assignin" || name == "feval"
+           || name == "load" || name == "save" || name == "exist" || name == "run"
+           || name == "builtin" || name == "input" || name == "keyboard" || name == "cd"
+           || name == "addpath" || name == "rmpath" || name == "rehash" || name == "which";
+}
+
+void collectLhsAssignedNames(const ASTNode *lhs, keel::Array<keel::StringRef> &out)
+{
+    if (!lhs)
+        return;
+    switch (lhs->type) {
+    case NodeType::IDENTIFIER:
+        if (!lhs->strValue.empty())
+            out.push_back(lhs->strValue.as_ref());
+        break;
+    case NodeType::CALL:
+    case NodeType::INDEX:
+    case NodeType::CELL_INDEX:
+    case NodeType::FIELD_ACCESS:
+    case NodeType::DYNAMIC_FIELD_ACCESS:
+        if (!lhs->children.empty())
+            collectLhsAssignedNames(lhs->children[0].get(), out);
+        break;
+    case NodeType::MATRIX_LITERAL:
+        for (const auto &el : lhs->children)
+            collectLhsAssignedNames(el.get(), out);
+        break;
+    default:
+        break;
+    }
+}
+
+bool scanBatchPurity(const ASTNode *node,
+                     const Engine &eng,
+                     const keel::HashSet<keel::StringRef> &knownVars,
+                     keel::Array<keel::StringRef> &writesOut,
+                     keel::Array<keel::StringRef> &callableReadsOut,
+                     keel::usize &nodeCount)
+{
+    if (!node)
+        return true;
+    if (++nodeCount > 4096)
+        return false;
+
+    switch (node->type) {
+    case NodeType::COMMAND_CALL:
+    case NodeType::GLOBAL_STMT:
+    case NodeType::PERSISTENT_STMT:
+    case NodeType::CLASSDEF_DEF:
+    case NodeType::FUNCTION_DEF:
+    case NodeType::TRY_STMT:
+    case NodeType::ANON_FUNC:
+        return false;
+
+    case NodeType::UNARY_OP:
+        if (node->strValue == "@")
+            return false;
+        break;
+
+    case NodeType::ASSIGN:
+    case NodeType::DELETE_ASSIGN: {
+        if (node->children.size() >= 2 && node->type == NodeType::ASSIGN) {
+            if (!scanBatchPurity(node->children[1].get(), eng, knownVars,
+                                 writesOut, callableReadsOut, nodeCount))
+                return false;
+        }
+        if (!node->children.empty()) {
+            const ASTNode *lhs = node->children[0].get();
+            collectLhsAssignedNames(lhs, writesOut);
+            if (lhs && lhs->type != NodeType::IDENTIFIER) {
+                for (keel::usize i = 1; i < lhs->children.size(); ++i) {
+                    if (!scanBatchPurity(lhs->children[i].get(), eng, knownVars,
+                                         writesOut, callableReadsOut, nodeCount))
+                        return false;
+                }
+            }
+            return true;
+        }
+        return false;
+    }
+
+    case NodeType::MULTI_ASSIGN: {
+        if (!node->children.empty()) {
+            if (!scanBatchPurity(node->children[0].get(), eng, knownVars,
+                                 writesOut, callableReadsOut, nodeCount))
+                return false;
+        }
+        for (const auto &rn : node->returnNames) {
+            if (!rn.empty() && rn != "~")
+                writesOut.push_back(rn.as_ref());
+        }
+        for (const auto &lt : node->lhsTargets) {
+            if (!lt) continue;
+            collectLhsAssignedNames(lt.get(), writesOut);
+            if (lt->type != NodeType::IDENTIFIER) {
+                for (keel::usize i = 1; i < lt->children.size(); ++i) {
+                    if (!scanBatchPurity(lt->children[i].get(), eng, knownVars,
+                                         writesOut, callableReadsOut, nodeCount))
+                        return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    case NodeType::FOR_STMT:
+        if (!node->strValue.empty())
+            writesOut.push_back(node->strValue.as_ref());
+        break;
+
+    case NodeType::IDENTIFIER: {
+        const keel::StringRef nm = node->strValue.as_ref();
+        if (nm.empty())
+            return true;
+        if (isWorkspaceMutatingBuiltin(nm))
+            return false;
+        if (!knownVars.contains(nm) && !eng.isReservedName(nm)) {
+            if (!eng.isKnownLeafName(nm))
+                return false;
+            callableReadsOut.push_back(nm);
+        }
+        return true;
+    }
+
+    case NodeType::CALL: {
+        if (!node->children.empty() && node->children[0]
+            && node->children[0]->type == NodeType::IDENTIFIER) {
+            const keel::StringRef nm = node->children[0]->strValue.as_ref();
+            if (isWorkspaceMutatingBuiltin(nm))
+                return false;
+            if (!knownVars.contains(nm) && !eng.isReservedName(nm)) {
+                if (!eng.isKnownLeafName(nm))
+                    return false;
+                callableReadsOut.push_back(nm);
+            }
+            for (keel::usize i = 1; i < node->children.size(); ++i) {
+                if (!scanBatchPurity(node->children[i].get(), eng, knownVars,
+                                     writesOut, callableReadsOut, nodeCount))
+                    return false;
+            }
+            return true;
+        }
+        break;
+    }
+
+    default:
+        break;
+    }
+
+    for (const auto &ch : node->children) {
+        if (!scanBatchPurity(ch.get(), eng, knownVars, writesOut, callableReadsOut, nodeCount))
+            return false;
+    }
+    for (const auto &br : node->branches) {
+        if (!scanBatchPurity(br.cond.get(), eng, knownVars, writesOut, callableReadsOut, nodeCount))
+            return false;
+        if (!scanBatchPurity(br.body.get(), eng, knownVars, writesOut, callableReadsOut, nodeCount))
+            return false;
+    }
+    if (node->elseBranch) {
+        if (!scanBatchPurity(node->elseBranch.get(), eng, knownVars, writesOut, callableReadsOut, nodeCount))
+            return false;
+    }
+    return true;
+}
+
+} // namespace
+
 Value Engine::eval(keel::StringRef code, bool suppressTopLevelDisplay)
 {
-    checkCancelled();
+    struct EvalTimeoutGuard {
+        Engine &e;
+        bool topLevel;
+        explicit EvalTimeoutGuard(Engine &eng) noexcept
+            : e(eng), topLevel(eng.evalEntryDepth_ == 0)
+        {
+            ++e.evalEntryDepth_;
+            if (topLevel) {
+                const keel::u64 ms = e.timeoutMs_.load(keel::MemoryOrder::Acquire);
+                if (ms > 0) {
+                    const keel::u64 now = keel::monotonic_ns();
+                    const keel::u64 delta = (ms > (keel::Limits<keel::u64>::kMax / 1000000ULL))
+                                                ? keel::Limits<keel::u64>::kMax
+                                                : (ms * 1000000ULL);
+                    e.deadlineNs_ = (now > keel::Limits<keel::u64>::kMax - delta)
+                                        ? keel::Limits<keel::u64>::kMax
+                                        : (now + delta);
+                    e.timeoutCheckTick_ = 0;
+                } else {
+                    e.deadlineNs_ = 0;
+                }
+            }
+        }
+        ~EvalTimeoutGuard()
+        {
+            --e.evalEntryDepth_;
+            if (topLevel) {
+                e.deadlineNs_ = 0;
+                if (e.hasPendingFinalizers())
+                    e.drainUnreferencedFinalizers();
+            }
+        }
+    } _timeoutGuard{*this};
+
+    checkCancelledNow();
     auto src = keel::make_arc<const keel::String>(keel::String::from(code));
     if (callerDepth() == 0)
         session_->lastErrorStack.clear();
@@ -957,40 +1242,131 @@ Value Engine::eval(keel::StringRef code, bool suppressTopLevelDisplay)
     if (backend_ != Backend::VM)
         return treeWalker_->execute(ast.get(), workspaceEnv_.get());
 
-    // VM: a whole multi-statement script compiled as a single chunk keeps
-    // its variables in chunk-local registers and only commits them to
-    // workspaceEnv on completion. That leaves mid-script `whos` / `clear x`
-    // blind to the running state. Match MATLAB by executing every top-level
-    // statement as its own mini-chunk, with a sync in between.
-    //
-    // An attached debug observer runs the whole eval as one chunk: the
-    // observer expects step/line semantics to correspond to the source as
-    // a unit, and a split would re-fire initial-stop events between every
-    // top-level statement.
+    // VM: top-level scripts group consecutive workspace-pure statements into
+    // bounded batches (<= 256 statements, <= 2048 distinct variables) so large
+    // flat scripts avoid per-statement compiler/VM overhead without exceeding
+    // the 65k register ceiling, while immediately splitting at any workspace-
+    // introspecting/mutating barrier (`clear`, `whos`, `eval`, user `.m` calls,
+    // `global`, `import`, commands, or function-to-variable shadowing).
     const bool splittable = !debugObserver_ && ast
                             && ast->type == NodeType::BLOCK
                             && ast->children.size() > 1;
     if (splittable) {
-        // Pre-compile FUNCTION_DEF children: the per-statement
-        // loop below skips them (they're definitions, not stmts),
-        // so if nothing else compiles them they'd be unreachable.
-        // In script mode, beginScript has already routed them into
-        // scriptLocalCompiledFuncs_. Outside script mode we register
-        // into the workspace bucket so REPL-style forward references
-        // keep working.
         if (!isScript) {
             for (auto &c : ast->children) {
                 if (c && c->type == NodeType::FUNCTION_DEF)
                     compiler_->registerFunction(c.get());
             }
         }
-        Value result = Value();
-        for (auto &c : ast->children) {
-            if (!c || c->type == NodeType::FUNCTION_DEF)
-                continue;
-            rewriteVarHeadedCommands(c.get());
-            result = runOneChunk(c.get(), src);
+        const bool canBatch = (callerDepth() == 0);
+        if (!canBatch) {
+            Value result = Value();
+            for (auto &c : ast->children) {
+                if (!c || c->type == NodeType::FUNCTION_DEF)
+                    continue;
+                rewriteVarHeadedCommands(c.get());
+                result = runOneChunk(c.get(), src);
+            }
+            return result;
         }
+
+        static constexpr keel::usize kMaxBatchStmts = 256;
+        static constexpr keel::usize kMaxBatchVars  = 2048;
+
+        Value result = Value();
+        keel::Array<keel::usize> batchIndices;
+        batchIndices.reserve(kMaxBatchStmts);
+        keel::HashSet<keel::StringRef> batchVars;
+        keel::HashSet<keel::StringRef> batchCallableReads;
+        keel::Array<keel::StringRef> stmtWrites;
+        keel::Array<keel::StringRef> stmtCallableReads;
+
+        auto seedWorkspaceVars = [&]() {
+            batchVars.clear();
+            batchCallableReads.clear();
+            workspaceEnv_->forEachLocal([&](const keel::String &n, const Value &v) {
+                if (!v.isUnset() && !v.isDeleted())
+                    batchVars.insert(n.as_ref());
+            });
+        };
+
+        auto flushBatch = [&]() {
+            if (batchIndices.empty())
+                return;
+            if (batchIndices.size() == 1) {
+                ASTNode *single = ast->children[batchIndices[0]].get();
+                batchIndices.clear();
+                rewriteVarHeadedCommands(single);
+                result = runOneChunk(single, src);
+                seedWorkspaceVars();
+                return;
+            }
+            ASTNode batchBlock(NodeType::BLOCK);
+            ASTNode *first = ast->children[batchIndices[0]].get();
+            batchBlock.line = first->line;
+            batchBlock.col = first->col;
+            batchBlock.children.reserve(batchIndices.size());
+            for (keel::usize idx : batchIndices)
+                batchBlock.children.push_back(keel::move(ast->children[idx]));
+
+            struct RestoreBatchChildren {
+                ASTNode *root;
+                ASTNode &blk;
+                const keel::Array<keel::usize> &idxs;
+                ~RestoreBatchChildren() {
+                    for (keel::usize k = 0; k < idxs.size() && k < blk.children.size(); ++k)
+                        root->children[idxs[k]] = keel::move(blk.children[k]);
+                }
+            } _restore{ast.get(), batchBlock, batchIndices};
+
+            rewriteVarHeadedCommands(&batchBlock);
+            result = runOneChunk(&batchBlock, src);
+            batchIndices.clear();
+            seedWorkspaceVars();
+        };
+
+        seedWorkspaceVars();
+        for (keel::usize idx = 0; idx < ast->children.size(); ++idx) {
+            ASTNode *stmt = ast->children[idx].get();
+            if (!stmt || stmt->type == NodeType::FUNCTION_DEF)
+                continue;
+
+            stmtWrites.clear();
+            stmtCallableReads.clear();
+            keel::usize stmtNodes = 0;
+            const bool pure = scanBatchPurity(stmt, *this, batchVars,
+                                              stmtWrites, stmtCallableReads, stmtNodes);
+            if (!pure) {
+                flushBatch();
+                rewriteVarHeadedCommands(stmt);
+                result = runOneChunk(stmt, src);
+                seedWorkspaceVars();
+                continue;
+            }
+
+            // If this statement assigns a name that was earlier called as a
+            // function in the current batch, flush the batch first so prior
+            // calls resolve as the function before shadowing takes effect.
+            bool shadowsPriorCall = false;
+            for (keel::StringRef w : stmtWrites) {
+                if (batchCallableReads.contains(w)) {
+                    shadowsPriorCall = true;
+                    break;
+                }
+            }
+            if (shadowsPriorCall
+                || batchIndices.size() >= kMaxBatchStmts
+                || (batchVars.size() + stmtWrites.size()) > kMaxBatchVars) {
+                flushBatch();
+            }
+
+            batchIndices.push_back(idx);
+            for (keel::StringRef r : stmtCallableReads)
+                batchCallableReads.insert(r);
+            for (keel::StringRef w : stmtWrites)
+                batchVars.insert(w);
+        }
+        flushBatch();
         return result;
     }
 
@@ -1044,7 +1420,7 @@ keel::Array<CallStackFrame> Engine::captureCallStack() const
 void Engine::recordLastError(keel::StringRef msg, keel::StringRef id,
                              keel::ArrayRef<CallStackFrame> stack)
 {
-    session_->lastErrorStruct = makeExceptionStruct(msg, id, stack, mr_);
+    session_->lastErrorStruct = makeExceptionStruct(msg, id, stack, keel::default_allocator());
 }
 
 void Engine::setLastError(const Value &errStruct)
@@ -1056,7 +1432,7 @@ Value Engine::lastError() const
 {
     if (session_->lastErrorStruct.isStruct())
         return session_->lastErrorStruct;
-    return makeExceptionStruct("", "", {}, mr_);
+    return makeExceptionStruct("", "", {}, keel::default_allocator());
 }
 
 // ============================================================
@@ -1073,11 +1449,11 @@ Engine::EvalResult Engine::evalSafe(keel::StringRef code)
     } catch (const Error &e) {
         r.ok = false;
         r.errorMessage.assign(e.what());
-        r.errorId = e.identifier().clone();
+        r.errorId = keel::String::from(e.identifier().as_ref());
         r.errorLine = e.line();
         r.errorCol = e.col();
-        r.errorFunc = e.funcName().clone();
-        r.errorContext = e.context().clone();
+        r.errorFunc = keel::String::from(e.funcName().as_ref());
+        r.errorContext = keel::String::from(e.context().as_ref());
         r.errorStack = takeLastErrorStack();
     } catch (const std::exception &e) {
         r.ok = false;

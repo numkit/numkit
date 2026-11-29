@@ -682,7 +682,8 @@ Value TreeWalker::execTryCatch(const ASTNode *node, Environment *env)
             return result;
         return result;
     } catch (const Error &mle) {
-        if (mle.identifier() == "numkit:interrupted")
+        if (mle.identifier() == "numkit:interrupted"
+            || mle.identifier() == "numkit:ExecutionTimeout")
             throw;
         auto stack = engine_.takeLastErrorStack();
         if (stack.empty())
@@ -693,7 +694,8 @@ Value TreeWalker::execTryCatch(const ASTNode *node, Environment *env)
         engine_.recordLastError(mle.what(), id, stack.as_ref());
         if (node->children.size() > 1) {
             if (!node->strValue.empty()) {
-                Value err = makeExceptionStruct(mle.what(), id, stack.as_ref(), engine_.mr_);
+                Value err = makeExceptionStruct(mle.what(), id, stack.as_ref(),
+                                                keel::default_allocator());
                 env->set(node->strValue, keel::move(err));
             }
             return execNode(node->children[1].get(), env);
@@ -706,7 +708,8 @@ Value TreeWalker::execTryCatch(const ASTNode *node, Environment *env)
         engine_.recordLastError(e.what(), "numkit:error", stack.as_ref());
         if (node->children.size() > 1) {
             if (!node->strValue.empty()) {
-                Value err = makeExceptionStruct(e.what(), "numkit:error", stack.as_ref(), engine_.mr_);
+                Value err = makeExceptionStruct(e.what(), "numkit:error", stack.as_ref(),
+                                                keel::default_allocator());
                 env->set(node->strValue, keel::move(err));
             }
             return execNode(node->children[1].get(), env);
@@ -897,6 +900,18 @@ Value TreeWalker::callUserFunction(const UserFunction &funcIn,
     const bool useLexicalHeap =
         !directNested.empty() || (resolvedClosure && resolvedClosure->isLexicalScope());
 
+    struct FinalizerDrainGuard {
+        Engine &eng;
+        ~FinalizerDrainGuard() noexcept {
+            if (eng.hasPendingFinalizers()) {
+                try {
+                    eng.drainUnreferencedFinalizers();
+                } catch (...) {
+                }
+            }
+        }
+    } finalizerDrain{engine_};
+
     keel::Optional<Environment> stackEnv;
     keel::Arc<Environment> heapEnv;
     if (useLexicalHeap) {
@@ -1009,6 +1024,18 @@ keel::Array<Value> TreeWalker::callUserFunctionMulti(const UserFunction &funcIn,
     scope::collectDirectNestedDefs(func.body.get(), directNested);
     const bool useLexicalHeap =
         !directNested.empty() || (resolvedClosure && resolvedClosure->isLexicalScope());
+
+    struct FinalizerDrainGuard {
+        Engine &eng;
+        ~FinalizerDrainGuard() noexcept {
+            if (eng.hasPendingFinalizers()) {
+                try {
+                    eng.drainUnreferencedFinalizers();
+                } catch (...) {
+                }
+            }
+        }
+    } finalizerDrain{engine_};
 
     keel::Optional<Environment> stackEnv;
     keel::Arc<Environment> heapEnv;
@@ -1148,6 +1175,18 @@ Value TreeWalker::runClassCtor(const UserFunction &func, const Value &seed,
     scope::collectDirectNestedDefs(func.body.get(), directNested);
     const bool useLexicalHeap =
         !directNested.empty() || (resolvedClosure && resolvedClosure->isLexicalScope());
+
+    struct FinalizerDrainGuard {
+        Engine &eng;
+        ~FinalizerDrainGuard() noexcept {
+            if (eng.hasPendingFinalizers()) {
+                try {
+                    eng.drainUnreferencedFinalizers();
+                } catch (...) {
+                }
+            }
+        }
+    } finalizerDrain{engine_};
 
     keel::Optional<Environment> stackEnv;
     keel::Arc<Environment> heapEnv;

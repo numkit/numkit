@@ -292,6 +292,7 @@ const BytecodeChunk *Engine::resolveSubsasgnChunk(const Value &self, keel::Array
 bool Engine::tryObjectSubsref(Value &self, keel::ArrayRef<Value> args, keel::usize nargout,
                               Value &out, Environment *env)
 {
+    ensureValidHandleObject(self);
     const BuiltinClass *cls = findClass(self.objectClassNameRef());
     if (!cls || !cls->subsref)
         return false;
@@ -304,6 +305,7 @@ bool Engine::tryObjectSubsref(Value &self, keel::ArrayRef<Value> args, keel::usi
 
 bool Engine::tryObjectSubsasgn(Value &self, keel::ArrayRef<Value> idxAndVal, Environment *env)
 {
+    ensureValidHandleObject(self);
     const BuiltinClass *cls = findClass(self.objectClassNameRef());
     if (!cls || !cls->subsasgn)
         return false;
@@ -315,6 +317,8 @@ bool Engine::tryObjectSubsasgn(Value &self, keel::ArrayRef<Value> idxAndVal, Env
 
 Value Engine::objectPropGet(const Value &obj, keel::StringRef name, Environment *env)
 {
+    if (!isDeletedHandleAllowedMethod(name))
+        ensureValidHandleObject(obj);
     const keel::StringRef clsName = obj.objectClassNameRef();
     const BuiltinClass *cls = findClass(clsName);
     if (cls) {
@@ -340,6 +344,7 @@ Value Engine::objectPropGet(const Value &obj, keel::StringRef name, Environment 
 void Engine::objectPropSet(Value &objSlot, keel::StringRef name,
                            const Value &rhs, Environment *env)
 {
+    ensureValidHandleObject(objSlot);
     const BuiltinClass *cls = findClass(objSlot.objectClassNameRef());
     if (cls && cls->propSet) {
         CallContext ctx{this, env};
@@ -744,10 +749,190 @@ Value Engine::makeDefaultInstance(keel::StringRef className)
                                 className);
         throw numkit::Error(msg.c_str());
     }
+    if (desc->isHandle && !classReg_->inHandleGc) {
+        if (++classReg_->handleAllocsSinceGc >= ClassRegistryState::kHandleGcThreshold)
+            collectHandleCycles();
+    }
     auto st = keel::make_arc_in<ObjectState>(mr_, mr_);
+    st->className = desc->name.clone(mr_);
     for (const auto &p : desc->props)
         st->props.put(p.name.clone(), p.def);
+    if (desc->isHandle) {
+        st->linkToRegistry(classReg_->liveHandleHead);
+        if (desc->methods.contains("delete")) {
+            st->hasFinalizerRef = true;
+            classReg_->finalizerPool.push_back(st);
+        }
+    }
     return Value::object(desc->name, st, desc->isHandle, mr_);
+}
+
+void Engine::deleteSingleHandleState_(const keel::Arc<ObjectState> &st)
+{
+    if (!st || st->deleted || !classReg_)
+        return;
+
+    for (const ObjectState *active : classReg_->deletingStates) {
+        if (active == st.get())
+            return;
+    }
+
+    if (st->hasFinalizerRef) {
+        st->hasFinalizerRef = false;
+        for (keel::usize i = classReg_->finalizerPool.size(); i-- > 0;) {
+            if (classReg_->finalizerPool[i].get() == st.get()) {
+                classReg_->finalizerPool.remove_at(i);
+                break;
+            }
+        }
+    }
+
+    struct FinalizeStateGuard {
+        ClassRegistryState *reg;
+        ObjectState *raw;
+        ~FinalizeStateGuard() noexcept {
+            if (reg && !reg->deletingStates.empty() && reg->deletingStates.back() == raw)
+                reg->deletingStates.pop_back();
+            raw->deleted = true;
+            raw->props.clear();
+            raw->native.reset();
+            raw->unlinkFromRegistry();
+        }
+    } _finGuard{classReg_.get(), st.get()};
+
+    classReg_->deletingStates.push_back(st.get());
+
+    if (!st->className.empty()) {
+        if (const auto *dp = classReg_->classDefs.get(st->className)) {
+            if (const auto *mp = (*dp)->methods.get("delete"); mp && *mp) {
+                keel::Arc<UserFunction> delFn = *mp;
+                try {
+                    Value selfVal = Value::object(st->className, st, /*isHandle=*/true, mr_);
+                    invokeClassMethod(*delFn, keel::ArrayRef<Value>(&selfVal, 1), 0);
+                } catch (...) {
+                    // Per handle destructor rules, exceptions in `delete(obj)`
+                    // never prevent marking the handle deleted or breaking cycles.
+                }
+            }
+        }
+    }
+}
+
+void Engine::deleteHandleObject(const Value &obj)
+{
+    if (!obj.isObject() || !obj.objectIsHandle())
+        return;
+    const keel::usize n = obj.objectCount();
+    for (keel::usize i = 0; i < n; ++i) {
+        keel::Arc<ObjectState> st = obj.objectStateArcAt(i);
+        if (st && !st->deleted)
+            deleteSingleHandleState_(st);
+    }
+}
+
+Value Engine::isValidHandleObject(const Value &obj) const
+{
+    if (!obj.isObject() || !obj.objectIsHandle())
+        return Value::logicalScalar(false, mr_);
+    const Dims &d = obj.dims();
+    const keel::usize n = d.numel();
+    Value res = makeLogicalWithDims(d, mr_);
+    keel::u8 *out = res.logicalDataMut();
+    const keel::usize count = obj.objectCount();
+    for (keel::usize i = 0; i < n; ++i) {
+        const ObjectState *st = (i < count) ? obj.objectStateAt(i) : nullptr;
+        out[i] = (st && !st->deleted) ? 1u : 0u;
+    }
+    return res;
+}
+
+bool Engine::hasPendingFinalizers() const noexcept
+{
+    return classReg_ && !classReg_->inHandleGc && !classReg_->finalizerPool.empty();
+}
+
+void Engine::drainUnreferencedFinalizers()
+{
+    if (!classReg_ || classReg_->inHandleGc || classReg_->finalizerPool.empty())
+        return;
+
+    struct GcReentryGuard {
+        bool &flag;
+        explicit GcReentryGuard(bool &f) noexcept : flag(f) { flag = true; }
+        ~GcReentryGuard() noexcept { flag = false; }
+    } _guard{classReg_->inHandleGc};
+
+    for (;;) {
+        keel::Arc<ObjectState> ready;
+        for (keel::usize i = 0; i < classReg_->finalizerPool.size(); ++i) {
+            const auto &arc = classReg_->finalizerPool[i];
+            if (!arc || arc->deleted) {
+                classReg_->finalizerPool.remove_at(i);
+                --i;
+                continue;
+            }
+            if (arc.use_count() == 1u) {
+                ready = arc;
+                break;
+            }
+        }
+        if (!ready)
+            break;
+        deleteSingleHandleState_(ready);
+    }
+}
+
+keel::usize Engine::collectHandleCycles()
+{
+    if (!classReg_ || classReg_->inHandleGc)
+        return 0;
+    classReg_->handleAllocsSinceGc = 0;
+    if (!classReg_->liveHandleHead && classReg_->finalizerPool.empty())
+        return 0;
+
+    struct GcReentryGuard {
+        bool &flag;
+        explicit GcReentryGuard(bool &f) noexcept : flag(f) { flag = true; }
+        ~GcReentryGuard() noexcept { flag = false; }
+    } _guard{classReg_->inHandleGc};
+
+    keel::Array<keel::Arc<ObjectState>> garbage(keel::default_allocator());
+    findUnreachableHandleCycles(classReg_->liveHandleHead,
+                                classReg_->finalizerPool.as_ref(),
+                                garbage,
+                                keel::default_allocator());
+    for (const auto &st : garbage) {
+        if (st && !st->deleted)
+            deleteSingleHandleState_(st);
+    }
+    return garbage.size();
+}
+
+void Engine::teardownAllHandleStates_()
+{
+    if (!classReg_)
+        return;
+    classReg_->inHandleGc = true;
+    // Run destructors on any remaining finalizable handles first while VM/TW live.
+    while (!classReg_->finalizerPool.empty()) {
+        keel::Arc<ObjectState> arc = classReg_->finalizerPool.back();
+        classReg_->finalizerPool.pop_back();
+        if (arc) {
+            arc->hasFinalizerRef = false;
+            if (!arc->deleted)
+                deleteSingleHandleState_(arc);
+        }
+    }
+    // Deterministically break any remaining handle property cycles and unlink
+    // surviving ObjectStates so Values outliving ~Engine() never dangle.
+    while (classReg_->liveHandleHead) {
+        ObjectState *st = classReg_->liveHandleHead;
+        st->unlinkFromRegistry();
+        st->deleted = true;
+        st->props.clear();
+        st->native.reset();
+    }
+    classReg_->inHandleGc = false;
 }
 
 const UserFunction *Engine::classCtor(keel::StringRef className) const

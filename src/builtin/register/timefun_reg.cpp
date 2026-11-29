@@ -24,13 +24,14 @@ void date_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> 
 void pause_reg(keel::ArrayRef<Value> args, keel::usize nargout, keel::MutArrayRef<Value> outs,
                CallContext &ctx) {
     argcheck::checkNargin(args.size(), 0, 1, "pause");
-    static bool pauseEnabled = true;
+    auto &eng = coreEngine(ctx);
+    const bool wasEnabled = eng.pauseEnabled();
     if (!args.empty() && (args[0].isChar() || args[0].isString())) {
-        const char *prev = pauseEnabled ? "on" : "off";
+        const char *prev = wasEnabled ? "on" : "off";
         keel::String mode = args[0].toString();
         mode.to_ascii_lower_in_place();
-        if (mode == "off") pauseEnabled = false;
-        else if (mode == "on") pauseEnabled = true;
+        if (mode == "off") eng.setPauseEnabled(false);
+        else if (mode == "on") eng.setPauseEnabled(true);
         if (nargout > 0 || mode == "query") {
             outs[0] = Value::fromString(prev, ctx.engine->allocator());
         } else {
@@ -38,9 +39,27 @@ void pause_reg(keel::ArrayRef<Value> args, keel::usize nargout, keel::MutArrayRe
         }
         return;
     }
-    keel::f64 s = args.empty() ? 0.0 : args[0].toScalar();
-    if (pauseEnabled && s > 0.0) {
-        numkit::builtin::pause(s);
+    const keel::f64 s = args.empty() ? 0.0 : args[0].toScalar();
+    eng.checkCancelledNow();
+    if (wasEnabled && s > 0.0) {
+        if (keel::is_inf(s)) {
+            for (;;) {
+                eng.checkCancelledNow();
+                keel::sleep_ms(10);
+            }
+        }
+        const keel::u64 startNs = keel::monotonic_ns();
+        const keel::f64 clampedSec = keel::min(s, 3.1536e9); // 100 years max safe u64
+        const keel::u64 targetNs = startNs + keel::as<keel::u64>(clampedSec * 1e9);
+        for (;;) {
+            eng.checkCancelledNow();
+            const keel::u64 nowNs = keel::monotonic_ns();
+            if (nowNs >= targetNs)
+                break;
+            const keel::u64 remNs = targetNs - nowNs;
+            const keel::u64 stepNs = keel::min<keel::u64>(remNs, 10000000ULL); // 10 ms slice
+            keel::sleep_ns(stepNs);
+        }
     }
     outs[0] = Value();
 }

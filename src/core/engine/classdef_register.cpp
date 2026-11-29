@@ -141,6 +141,7 @@ struct AccessorGuard
 bool classPropGet(const ClassDefDesc &desc, const Value &self, keel::StringRef nameRef,
                   Value &out, CallContext &ctx)
 {
+    ensureValidHandleObject(self);
     if (desc.anyNonPublicProp) {
         if (const PropInfo *pi = findProp(desc, nameRef);
             pi && pi->getAccess != Access::Public) {
@@ -167,6 +168,7 @@ bool classPropGet(const ClassDefDesc &desc, const Value &self, keel::StringRef n
 bool classPropSet(const ClassDefDesc &desc, Value &self, keel::StringRef nameRef,
                   const Value &val, CallContext &ctx)
 {
+    ensureValidHandleObject(self);
     const PropInfo *pi = findProp(desc, nameRef);
     if (pi) {
         if (pi->isConstant) {
@@ -208,6 +210,8 @@ void classInvokeMethod(const ClassDefDesc &desc, const UserFunction &uf,
                        keel::MutArrayRef<Value> outs, CallContext &ctx)
 {
     const keel::StringRef mname = leafOfMethodName(uf.name);
+    if (!isDeletedHandleAllowedMethod(mname))
+        ensureValidHandleObject(self);
     if (const auto *ma = desc.methodAccess.get(mname); ma && ma->level != Access::Public)
         enforceAccess(coreEnginePtr(ctx), ma->level, ma->declClass, "method", mname);
     keel::Array<Value> callArgs;
@@ -289,8 +293,10 @@ keel::String classDispText(const ClassDefDesc &desc, const Value &self)
 {
     if (self.objectCount() != 1)
         return keel::String{};
-    keel::String body = keel::format("  {} with properties:\n\n", desc.name);
     const auto *st = self.objectStateConst();
+    if (desc.isHandle && st && st->deleted)
+        return keel::format("  handle to deleted {}\n", desc.name);
+    keel::String body = keel::format("  {} with properties:\n\n", desc.name);
     for (const auto &p : desc.props) {
         keel::format_into(body, "    {}", p.name);
         if (st) {
@@ -338,6 +344,70 @@ keel::String enumDispText(const Value &self)
     if (st && !st->enumName.empty())
         return keel::format("    {}\n", st->enumName);
     return keel::String{};
+}
+
+void handleDeleteMethod(Value &self, keel::ArrayRef<Value>, keel::usize,
+                        keel::MutArrayRef<Value> outs, CallContext &ctx)
+{
+    coreEngine(ctx).deleteHandleObject(self);
+    if (!outs.empty())
+        outs[0] = Value();
+}
+
+void handleIsValidMethod(Value &self, keel::ArrayRef<Value>, keel::usize,
+                         keel::MutArrayRef<Value> outs, CallContext &ctx)
+{
+    if (!outs.empty())
+        outs[0] = coreEngine(ctx).isValidHandleObject(self);
+}
+
+Value evalHandleCompare(const Value &self, keel::ArrayRef<Value> args, bool negate,
+                        keel::Allocator *mr)
+{
+    const Value &lhs = (args.size() >= 2) ? args[0] : self;
+    const Value &rhs = (args.size() >= 2) ? args[1] : (args.size() == 1 ? args[0] : Value::Empty);
+    if (!lhs.isObject() || !rhs.isObject()) {
+        return Value::logicalScalar(negate, mr);
+    }
+    const keel::usize nl = lhs.objectCount();
+    const keel::usize nr = rhs.objectCount();
+    if (nl == 1 && nr == 1) {
+        const bool same = (lhs.objectStateConst() == rhs.objectStateConst());
+        return Value::logicalScalar(negate ? !same : same, mr);
+    }
+    if (nl == 0 || nr == 0) {
+        const Dims &d = (nl == 0) ? lhs.dims() : rhs.dims();
+        return makeLogicalWithDims(d, mr);
+    }
+    if (nl != 1 && nr != 1 && lhs.dims() != rhs.dims()) {
+        throw numkit::Error("Matrix dimensions must agree.", 0, 0, "", "",
+                            "numkit:dimagree");
+    }
+    const Dims &outDims = (nl >= nr) ? lhs.dims() : rhs.dims();
+    const keel::usize total = outDims.numel();
+    Value res = makeLogicalWithDims(outDims, mr);
+    keel::u8 *out = res.logicalDataMut();
+    for (keel::usize i = 0; i < total; ++i) {
+        const ObjectState *sa = lhs.objectStateAt(nl == 1 ? 0 : i);
+        const ObjectState *sb = rhs.objectStateAt(nr == 1 ? 0 : i);
+        const bool same = (sa == sb);
+        out[i] = (negate ? !same : same) ? 1u : 0u;
+    }
+    return res;
+}
+
+void handleEq(Value &self, keel::ArrayRef<Value> args, keel::usize,
+              keel::MutArrayRef<Value> outs, CallContext &ctx)
+{
+    if (!outs.empty())
+        outs[0] = evalHandleCompare(self, args, /*negate=*/false, ctx.engine->allocator());
+}
+
+void handleNe(Value &self, keel::ArrayRef<Value> args, keel::usize,
+              keel::MutArrayRef<Value> outs, CallContext &ctx)
+{
+    if (!outs.empty())
+        outs[0] = evalHandleCompare(self, args, /*negate=*/true, ctx.engine->allocator());
 }
 
 // Mirror merged classdef member attributes into BuiltinClass for reflection
@@ -425,6 +495,10 @@ BuiltinClass synthesizeBuiltinClass(const keel::Arc<ClassDefDesc> &desc)
     };
 
     for (auto [mname, uf] : desc->methods) {
+        if (desc->isHandle && mname == "delete") {
+            cls.methods.put(keel::String::from("delete"), &handleDeleteMethod);
+            continue;
+        }
         cls.methodFns.put(mname.clone(), keel::Arc<const UserFunction>(uf));
         const UserFunction *ufPtr = uf.get();
         auto methodHook = [desc, ufPtr](Value &self, keel::ArrayRef<Value> args,
@@ -444,6 +518,21 @@ BuiltinClass synthesizeBuiltinClass(const keel::Arc<ClassDefDesc> &desc)
             static_assert(sizeof(opHook) <= 32, "opHook must fit in SmallFunction SBO");
             cls.ops.put(mname.clone(), keel::move(opHook));
         }
+    }
+
+    if (desc->isHandle) {
+        if (!cls.methods.contains("delete"))
+            cls.methods.put(keel::String::from("delete"), &handleDeleteMethod);
+        if (!cls.methods.contains("isvalid"))
+            cls.methods.put(keel::String::from("isvalid"), &handleIsValidMethod);
+        if (!cls.ops.contains("eq"))
+            cls.ops.put(keel::String::from("eq"), &handleEq);
+        if (!cls.ops.contains("ne"))
+            cls.ops.put(keel::String::from("ne"), &handleNe);
+        if (!cls.methods.contains("eq"))
+            cls.methods.put(keel::String::from("eq"), &handleEq);
+        if (!cls.methods.contains("ne"))
+            cls.methods.put(keel::String::from("ne"), &handleNe);
     }
 
     if (const auto *ufp = desc->methods.get("subsref")) {

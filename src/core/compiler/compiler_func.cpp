@@ -635,7 +635,7 @@ BytecodeChunk Compiler::compileFunction(const ASTNode *funcDef,
 
     // Set source location to the 'end' keyword so breakpoints on it fire
     if (funcDef->endLine > 0)
-        currentLoc_ = {keel::as<keel::u16>(funcDef->endLine), 1};
+        currentLoc_ = {funcDef->endLine, 1};
 
     // Emit return: collect return values
     const auto &rnames = funcDef->returnNames;

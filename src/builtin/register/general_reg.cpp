@@ -411,6 +411,12 @@ void delete_impl_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<
             }
             if (anyHandled)
                 continue;
+            if (a.objectIsHandle()) {
+                coreEngine(ctx).deleteHandleObject(a);
+                continue;
+            }
+        } else if (a.isObject() && a.objectIsHandle()) {
+            continue;
         }
         if (a.isNumeric() || a.isEmpty())
             continue;
@@ -545,6 +551,11 @@ void formatteddisplaytext_impl_reg(keel::ArrayRef<Value> args, keel::usize,
 {
     if (args.empty())
         throw numkit::Error("formatteddisplaytext requires 1 argument");
+    if (args[0].isObject()) {
+        outs[0] = Value::fromString(coreEngine(ctx).formatObjectDisplay("", args[0]),
+                                    ctx.engine->allocator());
+        return;
+    }
     outs[0] = Value::fromString(args[0].formatDisplay(""), ctx.engine->allocator());
 }
 

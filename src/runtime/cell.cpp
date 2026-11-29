@@ -697,30 +697,30 @@ void cell_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> 
         auto dims = keel::Array<keel::usize>(n, scratch.allocator());
         for (keel::usize i = 0; i < n; ++i)
             dims[i] = keel::as<keel::usize>(args[0].elemAsDouble(i));
-        outs[0] = Value::cellND(dims.data(), keel::as<keel::i32>(n));
+        outs[0] = Value::cellND(dims.data(), keel::as<keel::i32>(n), mr);
         return;
     }
     keel::usize r = keel::as<keel::usize>(args[0].toScalar());
     if (args.size() == 1) {
-        outs[0] = Value::cell(r, r);
+        outs[0] = Value::cell(r, r, mr);
         return;
     }
     if (args.size() == 2) {
         keel::usize c = keel::as<keel::usize>(args[1].toScalar());
-        outs[0] = Value::cell(r, c);
+        outs[0] = Value::cell(r, c, mr);
         return;
     }
     if (args.size() == 3) {
         keel::usize c = keel::as<keel::usize>(args[1].toScalar());
         keel::usize p = keel::as<keel::usize>(args[2].toScalar());
-        outs[0] = (p > 0) ? Value::cell3D(r, c, p) : Value::cell(r, c);
+        outs[0] = (p > 0) ? Value::cell3D(r, c, p, mr) : Value::cell(r, c, mr);
         return;
     }
     // 4+ scalar args: cell(m, n, p, q, ...).
     auto dims = keel::Array<keel::usize>(args.size(), scratch.allocator());
     for (keel::usize i = 0; i < args.size(); ++i)
         dims[i] = keel::as<keel::usize>(args[i].toScalar());
-    outs[0] = Value::cellND(dims.data(), keel::as<keel::i32>(args.size()));
+    outs[0] = Value::cellND(dims.data(), keel::as<keel::i32>(args.size()), mr);
 }
 
 void num2cell_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs, CallContext &ctx)

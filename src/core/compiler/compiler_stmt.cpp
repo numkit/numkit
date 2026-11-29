@@ -75,7 +75,7 @@ keel::u16 Compiler::compileIf(const ASTNode *node)
     // Emit NOP for the 'end' keyword so breakpoints on it fire
     keel::usize endNopPos = currentPos();
     if (node->endLine > 0) {
-        currentLoc_ = {keel::as<keel::u16>(node->endLine), 1};
+        currentLoc_ = {node->endLine, 1};
         emitNone(OpCode::NOP);
     }
 
@@ -182,7 +182,7 @@ keel::u16 Compiler::compileSwitch(const ASTNode *node)
     // Emit NOP for the 'end' keyword so breakpoints on it fire
     keel::usize endNopPos = currentPos();
     if (node->endLine > 0) {
-        currentLoc_ = {keel::as<keel::u16>(node->endLine), 1};
+        currentLoc_ = {node->endLine, 1};
         emitNone(OpCode::NOP);
     }
 
@@ -295,7 +295,7 @@ keel::u16 Compiler::compileTryCatch(const ASTNode *node)
     // Emit NOP for the 'end' keyword so breakpoints on it fire
     keel::usize endNopPos = currentPos();
     if (node->endLine > 0) {
-        currentLoc_ = {keel::as<keel::u16>(node->endLine), 1};
+        currentLoc_ = {node->endLine, 1};
         emitNone(OpCode::NOP);
     }
 
@@ -345,7 +345,7 @@ keel::u16 Compiler::compileWhile(const ASTNode *node)
 
     // Emit source location for the 'end' keyword so breakpoints on it fire
     if (node->endLine > 0)
-        currentLoc_ = {keel::as<keel::u16>(node->endLine), 1};
+        currentLoc_ = {node->endLine, 1};
 
     // JMP back to start
     emitD(OpCode::JMP, keel::as<keel::i32>(loopStart) - keel::as<keel::i32>(currentPos()));
@@ -473,7 +473,7 @@ keel::u16 Compiler::compileFor(const ASTNode *node)
 
     // Emit source location for the 'end' keyword so breakpoints on it fire
     if (node->endLine > 0)
-        currentLoc_ = {keel::as<keel::u16>(node->endLine), 1};
+        currentLoc_ = {node->endLine, 1};
 
     emitAD(OpCode::FOR_NEXT, vReg, 0);
     chunk_.code.back().d =

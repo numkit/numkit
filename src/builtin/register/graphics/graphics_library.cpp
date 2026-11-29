@@ -95,6 +95,10 @@ void isvalid_reg(keel::ArrayRef<Value> args, keel::usize,
 {
     if (gfx::detail::trySceneIsValid(args, outs, ctx))
         return;
+    if (!args.empty() && args[0].isObject() && args[0].objectIsHandle()) {
+        outs[0] = coreEngine(ctx).isValidHandleObject(args[0]);
+        return;
+    }
     outs[0] = args.empty() ? Value() : Value::logicalScalar(false, ctx.engine->allocator());
 }
 

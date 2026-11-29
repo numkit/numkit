@@ -720,8 +720,8 @@ keel::u16 Compiler::compileNodeExpand(const ASTNode *node)
 
     // Update current source location from AST node (if it has valid line info)
     if (node->line > 0) {
-        currentLoc_.line = keel::as<keel::u16>(node->line);
-        currentLoc_.col = keel::as<keel::u16>(node->col);
+        currentLoc_.line = node->line;
+        currentLoc_.col = node->col;
     }
 
     switch (node->type) {

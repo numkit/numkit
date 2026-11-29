@@ -148,24 +148,28 @@ void clear_reg(keel::ArrayRef<Value> args, keel::usize,
             coreEngine(ctx).markClearAll();
         }
         coreEngine(ctx).syncEnvRemovalsToFrame(env);
+        coreEngine(ctx).collectHandleCycles();
     } else if (first == "all" || first == "classes") {
         if (insideFunc) {
             env->clearAll();
             coreEngine(ctx).syncEnvRemovalsToFrame(env);
+            coreEngine(ctx).collectHandleCycles();
         } else {
             env->clearAll();
             coreEngine(ctx).clearAllPersistent();
+            coreEngine(ctx).syncEnvRemovalsToFrame(env);
+            coreEngine(ctx).collectHandleCycles();
             coreEngine(ctx).clearUserFunctions();
             coreEngine(ctx).clearClassDefs();
             coreEngine(ctx).reinstallBuiltinSources();
             coreEngine(ctx).graphicsScene().closeAllFigures(true, true);
             coreEngine(ctx).reinstallConstants();
             coreEngine(ctx).markClearAll();
-            coreEngine(ctx).syncEnvRemovalsToFrame(env);
         }
     } else if (first == "functions") {
         if (!insideFunc) {
             coreEngine(ctx).clearAllPersistent();
+            coreEngine(ctx).collectHandleCycles();
             coreEngine(ctx).clearUserFunctions();
             coreEngine(ctx).reinstallBuiltinSources();
         }
@@ -179,6 +183,7 @@ void clear_reg(keel::ArrayRef<Value> args, keel::usize,
             }
         }
         coreEngine(ctx).syncEnvRemovalsToFrame(env);
+        coreEngine(ctx).collectHandleCycles();
     }
     outs[0] = Value();
 }

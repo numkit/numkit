@@ -1104,7 +1104,7 @@ Value TreeWalker::execCellLiteral(const ASTNode *node, Environment *env)
             throw numkit::Error(
                 "Dimensions of cell arrays being concatenated are not consistent");
 
-    auto cell = Value::cell(numRows, numCols);
+    auto cell = Value::cell(numRows, numCols, engine_.mr_);
     for (keel::usize r = 0; r < numRows; ++r)
         for (keel::usize c = 0; c < numCols; ++c)
             cell.cellAt(cell.dims().sub2ind(r, c)) = keel::move(rows[r][c]);

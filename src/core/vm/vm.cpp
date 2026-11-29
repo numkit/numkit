@@ -1469,7 +1469,7 @@ enter_frame:
             }
             case OpCode::CELL_LITERAL: {
                 keel::u16 base = I.b, count = I.c;
-                auto cell = Value::cell(count == 0 ? 0 : 1, count);
+                auto cell = Value::cell(count == 0 ? 0 : 1, count, engine_.mr_);
                 for (keel::u16 i = 0; i < count; ++i) {
                     cell.cellAt(i) = R[base + i];
                 }
@@ -1684,7 +1684,7 @@ enter_frame:
                 keel::usize nr = R[I.a].dims().rows(), nc = R[I.a].dims().cols();
                 if (r + 1 > nr || c + 1 > nc) {
                     keel::usize newR = keel::max(nr, r + 1), newC = keel::max(nc, c + 1);
-                    auto grown = Value::cell(newR, newC);
+                    auto grown = Value::cell(newR, newC, engine_.mr_);
                     for (keel::usize cc = 0; cc < nc; ++cc)
                         for (keel::usize rr = 0; rr < nr; ++rr)
                             grown.cellAt(cc * newR + rr) = R[I.a].cellAt(cc * nr + rr);
@@ -2205,10 +2205,11 @@ enter_frame:
     } catch (Error &mle) {
         rollbackLvalDetaches();
         frame.ip = ip;
-        keel::String id = mle.identifier().empty()
-                              ? keel::String::from("numkit:error")
-                              : mle.identifier().clone();
-        if (id != "numkit:interrupted" && dispatchTryCatch(mle.what(), id.c_str()))
+        keel::SmallString<64> id = mle.identifier().empty()
+                                       ? keel::SmallString<64>("numkit:error")
+                                       : mle.identifier().clone();
+        if (id != "numkit:interrupted" && id != "numkit:ExecutionTimeout"
+            && dispatchTryCatch(mle.what(), id.c_str()))
             goto enter_frame;
         enrichError(mle, ip, chunk);
         if (stopOnError_ && debugCtl()) {

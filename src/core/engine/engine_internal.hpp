@@ -120,6 +120,8 @@ struct ClassCtxFrame
 // Encapsulated class-registry and classdef metadata state owned by Engine.
 struct ClassRegistryState
 {
+    static constexpr keel::usize kHandleGcThreshold = 1024;
+
     keel::HashMap<keel::String, keel::Arc<BuiltinClass>> classes;
     keel::HashMap<keel::String, keel::Arc<ClassDefDesc>> classDefs;
     keel::HashMap<keel::String, keel::Arc<const ASTNode>> classDefAst;
@@ -127,6 +129,13 @@ struct ClassRegistryState
     keel::Array<keel::String> activePropAccessors;
     keel::Array<keel::String> builtinClassSourceTexts;
     keel::Array<ClassCtxFrame> classCtx;
+
+    // Live `classdef < handle` instances for O(1) self-unlinking & cycle GC.
+    ObjectState *liveHandleHead = nullptr;
+    keel::Array<keel::Arc<ObjectState>> finalizerPool;
+    keel::SmallArray<const ObjectState *, 8> deletingStates;
+    keel::usize handleAllocsSinceGc = 0;
+    bool inHandleGc = false;
 };
 
 struct MFileCacheEntry
@@ -184,6 +193,7 @@ struct SessionState
     TimePoint ticBase{};
     bool ticCalled = false;
     bool clearAllCalled = false;
+    bool pauseEnabled = true;
     keel::Array<CallStackFrame> lastErrorStack;
     Value lastErrorStruct;
     keel::Array<FusionRule> fusionRules;
@@ -295,6 +305,37 @@ inline Value buildSubsStruct(const char *type, keel::ArrayRef<Value> subscripts,
     s.setField(0, "type", Value::fromString(type, mr));
     s.setField(0, "subs", subs);
     return s;
+}
+
+inline bool isDeletedHandleAllowedMethod(keel::StringRef name) noexcept
+{
+    return name == "isvalid" || name == "delete" || name == "eq" || name == "ne"
+           || name == "disp" || name == "display" || name == "class" || name == "isa";
+}
+
+inline Value makeLogicalWithDims(const Dims &d, keel::Allocator *mr)
+{
+    if (d.ndim() <= 2)
+        return Value::matrix(d.rows(), d.cols(), ValueType::LOGICAL, mr);
+    keel::usize buf[Dims::kMaxRank];
+    const keel::i32 nd = keel::min<keel::i32>(d.ndim(), Dims::kMaxRank);
+    for (keel::i32 i = 0; i < nd; ++i)
+        buf[i] = d.dim(i);
+    return Value::matrixND(buf, nd, ValueType::LOGICAL, mr);
+}
+
+inline void ensureValidHandleObject(const Value &obj)
+{
+    if (!obj.isObject() || !obj.objectIsHandle())
+        return;
+    const keel::usize n = obj.objectCount();
+    for (keel::usize i = 0; i < n; ++i) {
+        const ObjectState *st = obj.objectStateAt(i);
+        if (st && st->deleted) {
+            throw numkit::Error("Invalid or deleted object.", 0, 0, "", "",
+                                "numkit:class:InvalidHandle");
+        }
+    }
 }
 
 } // namespace numkit

@@ -295,11 +295,25 @@ struct Instruction
     keel::u16 a = 0; // dst / reg
     keel::u16 b = 0; // src1 / base
     keel::u16 c = 0; // src2 / nargs
-    keel::u16 e = 0; // 5th operand (nout for CALL_MULTI, etc.)
-    keel::u16 pad2 = 0;
+    keel::u16 e = 0; // 5th operand (nout for CALL_MULTI, nargs for CALL_METHOD_MULTI, etc.)
+    keel::u16 f = 0; // 6th operand (nout for CALL_METHOD_MULTI)
     keel::i32 d = 0;  // offset / constIdx / funcIdx / nameIdx
 
     Instruction() = default;
+
+    static Instruction make_abcdef(OpCode op, keel::u16 a, keel::u16 b, keel::u16 c,
+                                   keel::i32 d, keel::u16 e, keel::u16 f)
+    {
+        Instruction i;
+        i.op = op;
+        i.a = a;
+        i.b = b;
+        i.c = c;
+        i.d = d;
+        i.e = e;
+        i.f = f;
+        return i;
+    }
 
     static Instruction make_abcde(OpCode op, keel::u16 a, keel::u16 b, keel::u16 c, keel::i32 d, keel::u16 e)
     {
@@ -367,8 +381,8 @@ static_assert(sizeof(Instruction) == 16, "Instruction must be 16 bytes");
 // ============================================================
 struct SourceLoc
 {
-    keel::u16 line = 0;
-    keel::u16 col = 0;
+    keel::i32 line = 0;
+    keel::i32 col = 0;
 };
 
 struct VarRegEntry

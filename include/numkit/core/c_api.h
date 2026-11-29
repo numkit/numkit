@@ -110,6 +110,15 @@ NUMKIT_ENGINE_API void numkit_engine_request_cancel(numkit_engine_ctx *ctx);
 NUMKIT_ENGINE_API void numkit_engine_clear_cancel(numkit_engine_ctx *ctx);
 NUMKIT_ENGINE_API int numkit_engine_is_cancel_requested(const numkit_engine_ctx *ctx);
 
+/* Per-engine memory quota (`0` = unlimited) and live allocation telemetry. */
+NUMKIT_ENGINE_API void numkit_engine_set_memory_limit(numkit_engine_ctx *ctx, size_t max_bytes);
+NUMKIT_ENGINE_API size_t numkit_engine_get_memory_limit(const numkit_engine_ctx *ctx);
+NUMKIT_ENGINE_API size_t numkit_engine_memory_usage(const numkit_engine_ctx *ctx);
+
+/* Per-eval monotonic wall-clock execution timeout in milliseconds (`0` = disabled). */
+NUMKIT_ENGINE_API void numkit_engine_set_timeout_ms(numkit_engine_ctx *ctx, uint64_t timeout_ms);
+NUMKIT_ENGINE_API uint64_t numkit_engine_get_timeout_ms(const numkit_engine_ctx *ctx);
+
 /* ── Handle Graphics Scene Model (GUI-ready DOM & change events) ───────── */
 typedef enum numkit_gfx_event_kind_e {
     NUMKIT_GFX_EVENT_NODE_CREATED     = 0,

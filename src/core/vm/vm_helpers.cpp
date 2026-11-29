@@ -19,6 +19,7 @@
 #include <numkit/value/error.hpp>
 #include <numkit/core/engine.hpp>
 #include <numkit/value/index.hpp>
+#include "core/engine/engine_internal.hpp"
 #include "core/vm/vm_internal.hpp"
 
 
@@ -561,6 +562,8 @@ bool VM::execFieldGet(keel::u16 dstReg, keel::u16 objReg, keel::StringRef fname,
                       Value *R, CallFrame &frame, const Instruction *ip)
 {
     if (R[objReg].isObject()) {
+        if (!isDeletedHandleAllowedMethod(fname))
+            ensureValidHandleObject(R[objReg]);
         const keel::StringRef cn = R[objReg].objectClassNameRef();
         if (const UserFunction *g = engine_.classGetter(cn, fname)) {
             if (const BytecodeChunk *gc = engine_.ensureClassMethodChunk(*g)) {
@@ -629,6 +632,7 @@ bool VM::execFieldSet(keel::u16 objReg, keel::u16 valReg, keel::StringRef fname,
                       Value *R, CallFrame &frame, const Instruction *ip)
 {
     if (R[objReg].isObject()) {
+        ensureValidHandleObject(R[objReg]);
         const keel::StringRef cn = R[objReg].objectClassNameRef();
         if (const UserFunction *s = engine_.classSetter(cn, fname)) {
             if (const BytecodeChunk *sc = engine_.ensureClassMethodChunk(*s)) {
@@ -675,6 +679,8 @@ bool VM::execCallMethod(const Instruction &I, Value *R,
     const Value *argPtr = splat.data();
     keel::usize argN = splat.size();
     if (obj.isObject()) {
+        if (!isDeletedHandleAllowedMethod(mname))
+            ensureValidHandleObject(obj);
         const BuiltinClass *cls = engine_.findClass(obj.objectClassNameRef());
         if (cls) {
             if (const auto *mfp = cls->methodFns.get(mname)) {
@@ -725,8 +731,8 @@ bool VM::execCallMethodMulti(const Instruction &I, Value *R,
 {
     const BytecodeChunk &chunk = *frame.chunk;
     keel::u16 outBase = I.a, objReg = I.b, argBase = I.c;
-    keel::u16 na = keel::as<keel::u16>((I.e >> 8) & 0xFF);
-    keel::u16 nout = keel::as<keel::u16>(I.e & 0xFF);
+    keel::u16 na = I.e;
+    keel::u16 nout = I.f;
     const keel::String &mname = chunk.strings[I.d];
     Value &obj = R[objReg];
     if (!obj.isObject())
@@ -734,6 +740,8 @@ bool VM::execCallMethodMulti(const Instruction &I, Value *R,
             keel::format("Dot-indexing multi-output requires an object; '{}' is not a method of a {}",
                          mname, mtypeName(obj.type()))
                 .c_str());
+    if (!isDeletedHandleAllowedMethod(mname))
+        ensureValidHandleObject(obj);
     SplatArgs splat = splatCallArgs(R, argBase, na);
     const Value *argPtr = splat.data();
     keel::usize argN = splat.size();

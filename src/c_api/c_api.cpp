@@ -478,6 +478,33 @@ int numkit_engine_is_cancel_requested(const numkit_engine_ctx *ctx)
     return (ctx && ctx->engine.isCancelRequested()) ? 1 : 0;
 }
 
+void numkit_engine_set_memory_limit(numkit_engine_ctx *ctx, size_t max_bytes)
+{
+    if (ctx)
+        ctx->engine.setMaxMemoryBytes(max_bytes);
+}
+
+size_t numkit_engine_get_memory_limit(const numkit_engine_ctx *ctx)
+{
+    return ctx ? ctx->engine.maxMemoryBytes() : 0;
+}
+
+size_t numkit_engine_memory_usage(const numkit_engine_ctx *ctx)
+{
+    return ctx ? ctx->engine.memoryUsageBytes() : 0;
+}
+
+void numkit_engine_set_timeout_ms(numkit_engine_ctx *ctx, uint64_t timeout_ms)
+{
+    if (ctx)
+        ctx->engine.setExecutionTimeoutMs(timeout_ms);
+}
+
+uint64_t numkit_engine_get_timeout_ms(const numkit_engine_ctx *ctx)
+{
+    return ctx ? ctx->engine.executionTimeoutMs() : 0;
+}
+
 int32_t numkit_gfx_root(const numkit_engine_ctx *ctx)
 {
     if (!ctx) return numkit::gfx::kInvalidNodeId;

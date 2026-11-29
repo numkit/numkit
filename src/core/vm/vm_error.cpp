@@ -111,7 +111,7 @@ bool VM::dispatchTryCatch(const char *msg, const char *identifier)
     }
 
     engine_.recordLastError(msg, identifier, stack.as_ref());
-    frame.R[th.exReg] = makeExceptionStruct(msg, identifier, stack.as_ref(), engine_.mr_);
+    frame.R[th.exReg] = makeExceptionStruct(msg, identifier, stack.as_ref(), keel::default_allocator());
     frame.ip = th.catchIp;
     return true;
 }
