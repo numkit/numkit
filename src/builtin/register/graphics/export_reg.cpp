@@ -69,8 +69,57 @@ void figureExportSize(const FigureState &fig, keel::i32 dpi, keel::i32 &W, keel:
 {
     const keel::f64 figW = (fig.figWidth > 0.0) ? fig.figWidth : 560.0;
     const keel::f64 figH = (fig.figHeight > 0.0) ? fig.figHeight : 420.0;
-    W = keel::max(64, keel::as<keel::i32>(keel::round_i64(figW * keel::as<keel::f64>(dpi) / 100.0)));
-    H = keel::max(64, keel::as<keel::i32>(keel::round_i64(figH * keel::as<keel::f64>(dpi) / 100.0)));
+    W = keel::max(64, keel::as<keel::i32>(keel::round_i64(figW * keel::as<keel::f64>(dpi) / 96.0)));
+    H = keel::max(64, keel::as<keel::i32>(keel::round_i64(figH * keel::as<keel::f64>(dpi) / 96.0)));
+}
+
+keel::Array<keel::u8> cropRgbToContent(keel::ArrayRef<keel::u8> rgb, keel::i32 W, keel::i32 H,
+                                       const RenderRgb &bg, keel::i32 padPx,
+                                       keel::i32 &outW, keel::i32 &outH)
+{
+    keel::i32 minX = W, maxX = -1, minY = H, maxY = -1;
+    const keel::usize wU = keel::as<keel::usize>(W);
+    for (keel::i32 y = 0; y < H; ++y) {
+        const keel::usize rowOff = keel::as<keel::usize>(y) * wU * 3u;
+        for (keel::i32 x = 0; x < W; ++x) {
+            const keel::usize o = rowOff + keel::as<keel::usize>(x) * 3u;
+            const keel::i32 dr = keel::as<keel::i32>(rgb[o]) - keel::as<keel::i32>(bg.r);
+            const keel::i32 dg = keel::as<keel::i32>(rgb[o + 1u]) - keel::as<keel::i32>(bg.g);
+            const keel::i32 db = keel::as<keel::i32>(rgb[o + 2u]) - keel::as<keel::i32>(bg.b);
+            if (keel::abs(dr) > 3 || keel::abs(dg) > 3 || keel::abs(db) > 3) {
+                if (x < minX) minX = x;
+                if (x > maxX) maxX = x;
+                if (y < minY) minY = y;
+                if (y > maxY) maxY = y;
+            }
+        }
+    }
+    if (maxX < minX || maxY < minY) {
+        outW = W;
+        outH = H;
+        keel::Array<keel::u8> copy;
+        copy.resize(rgb.size());
+        for (keel::usize k = 0; k < rgb.size(); ++k)
+            copy[k] = rgb[k];
+        return copy;
+    }
+    const keel::i32 p = keel::max<keel::i32>(0, padPx);
+    const keel::i32 x0 = keel::max<keel::i32>(0, minX - p);
+    const keel::i32 y0 = keel::max<keel::i32>(0, minY - p);
+    const keel::i32 x1 = keel::min<keel::i32>(W - 1, maxX + p);
+    const keel::i32 y1 = keel::min<keel::i32>(H - 1, maxY + p);
+    outW = x1 - x0 + 1;
+    outH = y1 - y0 + 1;
+    keel::Array<keel::u8> cropped;
+    cropped.resize(keel::as<keel::usize>(outW) * keel::as<keel::usize>(outH) * 3u);
+    const keel::usize dstRowBytes = keel::as<keel::usize>(outW) * 3u;
+    for (keel::i32 r = 0; r < outH; ++r) {
+        const keel::usize srcOff = (keel::as<keel::usize>(y0 + r) * wU + keel::as<keel::usize>(x0)) * 3u;
+        const keel::usize dstOff = keel::as<keel::usize>(r) * dstRowBytes;
+        for (keel::usize b = 0; b < dstRowBytes; ++b)
+            cropped[dstOff + b] = rgb[srcOff + b];
+    }
+    return cropped;
 }
 
 const char kBase64[] =
@@ -116,6 +165,10 @@ struct ExportArgs {
     FigureState fig;
     bool hasFig = false;
     bool rgbImage = false;
+    bool cropToContent = false;
+    bool hasCropPadPts = false;
+    keel::f64 cropPadPts = 0.0;
+    keel::i32 cropPadPx = 2;
     keel::String path;
     keel::String ext;
     keel::i32 dpi = 150;
@@ -160,9 +213,10 @@ bool resolveTargetFigure(Engine &engine, const Value &v, ExportArgs &out)
 // target, one filename, format flags ('-dpng', 'png'), '-r###'
 // resolution, and (ignored, accepted) Name-Value pairs.
 ExportArgs parseExportArgs(Engine &engine, keel::ArrayRef<Value> args,
-                            const char *who, bool needTarget)
+                            const char *who, bool needTarget, bool defaultCrop = false)
 {
     ExportArgs out;
+    out.cropToContent = defaultCrop;
     bool havePath = false, haveTarget = false;
     for (keel::usize i = 0; i < args.size(); ++i) {
         const Value &a = args[i];
@@ -197,11 +251,34 @@ ExportArgs parseExportArgs(Engine &engine, keel::ArrayRef<Value> args,
             // accepted and ignored
             continue;
         }
-        // Name-Value options for exportgraphics (e.g. 'Resolution', 400).
+        // Name-Value options for exportgraphics (e.g. 'Resolution', 400, 'Padding', 'tight').
         if (havePath && i + 1 < args.size()) {
             if (sl == "resolution" && args[i + 1].isScalar()) {
                 const keel::i32 dpiVal = keel::as<keel::i32>(args[i + 1].toScalar());
                 out.dpi = keel::max(30, dpiVal);
+                ++i;
+                continue;
+            }
+            if (sl == "padding") {
+                const Value &pv = args[i + 1];
+                if (pv.isChar() || pv.isString()) {
+                    keel::String ps = pv.toString();
+                    ps.to_ascii_lower_in_place();
+                    if (ps == "figure") {
+                        out.cropToContent = false;
+                    } else if (ps == "tight") {
+                        out.cropToContent = true;
+                        out.hasCropPadPts = false;
+                        out.cropPadPx = 2;
+                    }
+                } else if (pv.isScalar()) {
+                    const keel::f64 pts = pv.toScalar();
+                    if (keel::is_finite(pts) && pts >= 0.0) {
+                        out.cropToContent = true;
+                        out.hasCropPadPts = true;
+                        out.cropPadPts = pts;
+                    }
+                }
                 ++i;
                 continue;
             }
@@ -280,7 +357,15 @@ void runExport(Engine &engine, const ExportArgs &ea, const char *who)
             who, ea.ext).c_str());
     }
     keel::Array<keel::u8> rgb = figrender::renderFigureRgb(*targetFig, W, H);
-    Value A = rgbBufferToValue(rgb.as_ref(), W, H, engine.allocator());
+    keel::i32 outW = W, outH = H;
+    if (ea.cropToContent) {
+        const keel::i32 padPx = ea.hasCropPadPts
+                                    ? keel::max<keel::i32>(0, keel::as<keel::i32>(keel::round_i64(
+                                          ea.cropPadPts * keel::as<keel::f64>(ea.dpi) / 72.0)))
+                                    : ea.cropPadPx;
+        rgb = cropRgbToContent(rgb.as_ref(), W, H, targetFig->bgColor, padPx, outW, outH);
+    }
+    Value A = rgbBufferToValue(rgb.as_ref(), outW, outH, engine.allocator());
     keel::String bytes = image::imwriteToBytes(A, ea.ext, engine.allocator());
     rp.fs->writeFileBytes(rp.path, bytes);
 }
@@ -293,7 +378,7 @@ void saveas_reg(keel::ArrayRef<Value> args, keel::usize,
     bool firstIsTarget = args[0].isObject()
                          || (args[0].isScalar() && !args[0].isChar());
     ExportArgs ea = parseExportArgs(
-        coreEngine(ctx), args, "saveas", /*needTarget=*/!firstIsTarget);
+        coreEngine(ctx), args, "saveas", /*needTarget=*/!firstIsTarget, /*defaultCrop=*/false);
     runExport(coreEngine(ctx), ea, "saveas");
     outs[0] = Value();
 }
@@ -304,7 +389,8 @@ void exportgraphics_reg(keel::ArrayRef<Value> args, keel::usize,
     argcheck::checkNargin(args.size(), 2, "exportgraphics");
     ExportArgs ea = parseExportArgs(coreEngine(ctx), args,
                                     "exportgraphics",
-                                    /*needTarget=*/false);
+                                    /*needTarget=*/false,
+                                    /*defaultCrop=*/true);
     runExport(coreEngine(ctx), ea, "exportgraphics");
     outs[0] = Value();
 }

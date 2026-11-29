@@ -1120,11 +1120,13 @@ TEST_P(GraphicsSceneTest, SpanningSubplotMarkersTexLegendAndPngExport)
         "xlabel('Azimuth \\theta, deg'); title('SpanBottom');"
         "legend('Location', 'northeast');"
         "exportgraphics(f, '" + svgFile + "');"
-        "exportgraphics(f, '" + pngFile + "', 'Resolution', 100);"
+        "exportgraphics(f, '" + pngFile + "', 'Resolution', 96, 'Padding', 'figure');"
         "exportgraphics(f, '" + pdfFile + "');"
         "svgTxt = fileread('" + svgFile + "');"
         "pdfTxt = fileread('" + pdfFile + "');"
         "pngImg = imread('" + pngFile + "');"
+        "exportgraphics(f, '" + pngFile + "', 'Resolution', 96);"
+        "pngTight = imread('" + pngFile + "');"
         "delete('" + svgFile + "'); delete('" + pngFile + "'); delete('" + pdfFile + "');";
     eval(code);
     ASSERT_NE(getVarPtr("svgTxt"), nullptr);
@@ -1143,10 +1145,16 @@ TEST_P(GraphicsSceneTest, SpanningSubplotMarkersTexLegendAndPngExport)
     const keel::String pdf = getVarPtr("pdfTxt")->toString();
     EXPECT_NE(pdf.find("0 1 -1 0 "), keel::kInvalidIndex);
     EXPECT_NE(pdf.find(" c "), keel::kInvalidIndex);
-    // PNG exported with canvas matching Figure.Position (800x500 at 100 dpi).
+    // Padding='figure' at 96 dpi preserves exact Figure.Position canvas (800x500);
+    // default exportgraphics ('tight') crops outer whitespace cleanly.
     ASSERT_NE(getVarPtr("pngImg"), nullptr);
     EXPECT_EQ(getVarPtr("pngImg")->dims().rows(), 500u);
     EXPECT_EQ(getVarPtr("pngImg")->dims().cols(), 800u);
+    ASSERT_NE(getVarPtr("pngTight"), nullptr);
+    EXPECT_LT(getVarPtr("pngTight")->dims().rows(), 500u);
+    EXPECT_LT(getVarPtr("pngTight")->dims().cols(), 800u);
+    EXPECT_GT(getVarPtr("pngTight")->dims().rows(), 380u);
+    EXPECT_GT(getVarPtr("pngTight")->dims().cols(), 620u);
 }
 
 TEST_P(GraphicsSceneTest, FontSystemParityAndPhysicalInvariants)
@@ -1546,26 +1554,51 @@ TEST_P(GraphicsSceneTest, TiledLayoutPixelInsetAndColorBarLabelParity)
          "delete('" + svgFile + "');");
 
     // Verify outer margins & inter-tile gaps match reference pixel insets closely (1520x880 compact):
-    // Reference: L=80px (0.0526), R=82.8px, B=43.3px (0.0492), Top=47.7px (0.0542),
-    //            gx=110.8px, gy=43.3px, axW~378px, axH~234px, cbGap=10.7px, cbW=16.0px.
+    // Reference: L=80px (0.0526), R=82.8px, B=45.2px (0.0513), Top=47.7px (0.0542),
+    //            gx=110.8px, gy=43.3px, axW~378px, axH~233.5px, cbGap=10.5px, cbW=16.0px.
     EXPECT_NEAR(evalScalar("p1(1) * 1520"), 80.0, 4.0);
-    EXPECT_NEAR(evalScalar("p7(2) * 880"), 43.3, 4.0);
-    EXPECT_NEAR(evalScalar("(1 - (p1(2) + p1(4))) * 880"), 47.7, 5.0);
+    EXPECT_NEAR(evalScalar("p7(2) * 880"), 45.2, 4.0);
+    EXPECT_NEAR(evalScalar("(1 - (p1(2) + p1(4))) * 880"), 47.7, 4.0);
     EXPECT_NEAR(evalScalar("(1 - (p9(1) + p9(3))) * 1520"), 82.8, 6.0);
     EXPECT_NEAR(evalScalar("(p2(1) - (p1(1) + p1(3))) * 1520"), 110.8, 8.0);
-    EXPECT_NEAR(evalScalar("(p1(2) - (p4(2) + p4(4))) * 880"), 43.3, 5.0);
+    EXPECT_NEAR(evalScalar("(p1(2) - (p4(2) + p4(4))) * 880"), 43.3, 3.0);
     EXPECT_NEAR(evalScalar("p1(3) * 1520"), 378.5, 10.0);
-    EXPECT_NEAR(evalScalar("p1(4) * 880"), 234.1, 8.0);
-    EXPECT_NEAR(evalScalar("(cp1(1) - (p1(1) + p1(3))) * 1520"), 10.7, 0.5);
+    EXPECT_NEAR(evalScalar("p1(4) * 880"), 233.5, 6.0);
+    EXPECT_NEAR(evalScalar("(cp1(1) - (p1(1) + p1(3))) * 1520"), 10.5, 0.5);
     EXPECT_NEAR(evalScalar("cp1(3) * 1520"), 16.0, 0.5);
     EXPECT_NEAR(evalScalar("tip(1)"), evalScalar("p1(1)"), 1e-6);
     EXPECT_NEAR(evalScalar("tip(2)"), evalScalar("p7(2)"), 1e-6);
     EXPECT_DOUBLE_EQ(evalScalar("rotV"), 90.0);
+    EXPECT_DOUBLE_EQ(evalScalar("cb1.Label.FontSize"), 9.0);
 
     // ColorBar.Label.String must appear rotated in SVG export.
     ASSERT_NE(getVarPtr("svgTxt"), nullptr);
     const keel::String svg = getVarPtr("svgTxt")->toString();
     EXPECT_NE(svg.find(">dB<"), keel::kInvalidIndex);
+
+    // 1b. Right-edge XTick ('360' at XLim(2)) overhangs into cbGap -> ~21.7px gap,
+    //     vertical YTick on [0 180] gets step 20 (10 ticks), and colorbar [-4.5 0] gets step 0.5.
+    const std::string svgFile2 = "numkit_tiled_cb2_" + tag + ".svg";
+    eval("for k = 1:9,"
+         "  axk = tl.Children(k);"
+         "  set(axk, 'XLim', [0 360], 'YLim', [0 180], 'XTick', 0:60:360);"
+         "end;"
+         "clim(ax4, [-4.5 0]);"
+         "p1b = ax1.Position; p2b = ax2.Position; p4b = ax4.Position; cp1b = cb1.Position;"
+         "yt = ax1.YTick; nYt = numel(yt); ytStep = yt(2) - yt(1);"
+         "exportgraphics(f, '" + svgFile2 + "');"
+         "svgTxt2 = fileread('" + svgFile2 + "');"
+         "delete('" + svgFile2 + "');");
+    EXPECT_NEAR(evalScalar("(cp1b(1) - (p1b(1) + p1b(3))) * 1520"), 21.7, 1.5);
+    EXPECT_NEAR(evalScalar("(p2b(1) - (p1b(1) + p1b(3))) * 1520"), 125.4, 4.0);
+    EXPECT_NEAR(evalScalar("p1b(3) * 1520"), 365.0, 5.0);
+    EXPECT_NEAR(evalScalar("p1b(4) * 880"), 233.5, 4.0);
+    EXPECT_DOUBLE_EQ(evalScalar("nYt"), 10.0);
+    EXPECT_DOUBLE_EQ(evalScalar("ytStep"), 20.0);
+    ASSERT_NE(getVarPtr("svgTxt2"), nullptr);
+    const keel::String svg2 = getVarPtr("svgTxt2")->toString();
+    EXPECT_NE(svg2.find(">-4.5<"), keel::kInvalidIndex);
+    EXPECT_NE(svg2.find(">-0.5<"), keel::kInvalidIndex);
 
     // 2. Padding/TileSpacing mode ordering: tight > compact > loose tile area, and 'none' has 0 gap.
     eval("f2 = figure('Visible', 'off', 'Position', [0 0 560 420]);"

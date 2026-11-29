@@ -911,8 +911,8 @@ bool projectSceneFigureToRenderState(const GraphicsScene &scene, NodeId figId,
                 if (!out.superTitle.empty()) {
                     const GraphicsNode *tn = scene.findNode(ch->titleId);
                     const bool hasCustomFs = tn && tn->props.get("FontSize") != nullptr;
-                    const keel::f64 fs = hasCustomFs ? fontSizeInPoints(scene, ch->titleId, figHeightPt, res) : 12.5;
-                    out.superTitleFontSize = (fs > 0.0 && keel::is_finite(fs)) ? fs : 12.5;
+                    const keel::f64 fs = hasCustomFs ? fontSizeInPoints(scene, ch->titleId, figHeightPt, res) : 13.0;
+                    out.superTitleFontSize = (fs > 0.0 && keel::is_finite(fs)) ? fs : 13.0;
                     out.superTitleBold = asciiEqualNoCase(scene.getProperty(ch->titleId, "FontWeight", res).toString(), "bold");
                     out.superTitleItalic = scene.hasProperty(ch->titleId, "FontAngle")
                                            && asciiEqualNoCase(scene.getProperty(ch->titleId, "FontAngle", res).toString(), "italic");

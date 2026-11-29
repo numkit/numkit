@@ -1588,6 +1588,7 @@ void GraphicsScene::setProperty(NodeId id, keel::StringRef rawProp, const Value 
             if (const GraphicsNode *pn = findNode(n->parentId);
                 pn && pn->classId == ClassId::TiledChartLayout
                 && (prop == "FontSize" || prop == "FontName" || prop == "FontUnits"
+                    || prop == "XLim" || prop == "XTick" || prop == "XTickLabel" || prop == "XDir"
                     || prop == "YLim" || prop == "YTick" || prop == "YTickLabel"
                     || prop == "CLim" || prop == "XTickLabelRotation")) {
                 relayoutTiledLayout(n->parentId, res);
@@ -1666,6 +1667,18 @@ void GraphicsScene::setProperty(NodeId id, keel::StringRef rawProp, const Value 
                                     || loc == "northoutside" || loc == "southoutside");
                 ln->props.put(keel::String::from("Rotation", mr_),
                               Value::scalar(horiz ? 0.0 : 90.0, mr_));
+            }
+        }
+        if (prop == "FontSize" && n->xLabelId != kInvalidNodeId) {
+            if (GraphicsNode *ln = findNode(n->xLabelId); ln && !ln->fontSizeManual)
+                ln->props.put(keel::String::from("FontSize", mr_), validated);
+        } else if ((prop == "FontName" || prop == "FontWeight" || prop == "FontAngle")
+                   && n->xLabelId != kInvalidNodeId) {
+            if (GraphicsNode *ln = findNode(n->xLabelId)) {
+                const bool isMan = (prop == "FontName") ? ln->fontNameManual
+                                   : ((prop == "FontWeight") ? ln->fontWeightManual : ln->fontAngleManual);
+                if (!isMan)
+                    ln->props.put(keel::String::from(prop, mr_), validated);
             }
         }
         if (prop == "Location" || prop == "Visible"
