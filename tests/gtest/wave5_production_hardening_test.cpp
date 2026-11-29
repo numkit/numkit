@@ -210,6 +210,46 @@ TEST_P(ProductionHardeningDualTest, HandleDestructorAndTrialDeletionCycleGC)
     EXPECT_EQ(engine.collectHandleCycles(), 2u);
     EXPECT_DOUBLE_EQ(evalScalar("global DLOG; numel(DLOG)"), 9.0);
     EXPECT_TRUE(evalBool("global DLOG; any(DLOG == 901) && any(DLOG == 902)"));
+
+    // 4. Mass O(1) finalizer pool churn: 1,500 handle instances with user `delete`.
+    eval("global DLOG; DLOG = []; "
+         "for idx = 1:1500\n"
+         "    tmp = Tracked(1);\n"
+         "end\n"
+         "clear tmp idx;");
+    EXPECT_DOUBLE_EQ(evalScalar("global DLOG; numel(DLOG)"), 1500.0);
+}
+
+TEST_P(ProductionHardeningDualTest, DestructorCannotSwallowExecutionTimeoutAndStillMarksDeleted)
+{
+    eval(
+        "classdef HangOnDelete < handle\n"
+        "    properties\n"
+        "        Peer\n"
+        "    end\n"
+        "    methods\n"
+        "        function delete(obj)\n"
+        "            while true\n"
+        "            end\n"
+        "        end\n"
+        "    end\n"
+        "end\n");
+    eval("hd1 = HangOnDelete(); hd2 = HangOnDelete(); hd1.Peer = hd2; hd2.Peer = hd1;");
+
+    engine.setExecutionTimeoutMs(35);
+    bool timedOut = false;
+    try {
+        eval("delete(hd1);");
+    } catch (const numkit::Error &e) {
+        timedOut = true;
+        EXPECT_EQ(e.identifier(), "numkit:ExecutionTimeout") << e.what();
+    }
+    engine.setExecutionTimeoutMs(0);
+    EXPECT_TRUE(timedOut);
+    // Even though `delete(hd1)` timed out, FinalizeStateGuard still marked `hd1`
+    // deleted and cleared its cyclic properties cleanly.
+    EXPECT_FALSE(evalBool("isvalid(hd1)"));
+    eval("delete(hd1);"); // Idempotent no-op now that hd1 is already deleted.
 }
 
 TEST_P(ProductionHardeningDualTest, PeriodicCycleGCBoundsMemoryUnderChurn)

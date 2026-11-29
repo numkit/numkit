@@ -133,9 +133,40 @@ struct ClassRegistryState
     // Live `classdef < handle` instances for O(1) self-unlinking & cycle GC.
     ObjectState *liveHandleHead = nullptr;
     keel::Array<keel::Arc<ObjectState>> finalizerPool;
+    keel::HashMap<const ObjectState *, keel::usize> finalizerIndex;
     keel::SmallArray<const ObjectState *, 8> deletingStates;
     keel::usize handleAllocsSinceGc = 0;
     bool inHandleGc = false;
+    bool inTeardown = false;
+
+    void registerFinalizer(const keel::Arc<ObjectState> &st)
+    {
+        if (!st || st->hasFinalizerRef)
+            return;
+        const keel::usize idx = finalizerPool.size();
+        finalizerPool.push_back(st);
+        finalizerIndex.put(st.get(), idx);
+        st->hasFinalizerRef = true;
+    }
+
+    void unregisterFinalizer(ObjectState *raw) noexcept
+    {
+        if (!raw || !raw->hasFinalizerRef)
+            return;
+        raw->hasFinalizerRef = false;
+        const keel::usize *idxPtr = finalizerIndex.get(raw);
+        if (!idxPtr)
+            return;
+        const keel::usize idx = *idxPtr;
+        finalizerIndex.remove(raw);
+        const keel::usize lastIdx = finalizerPool.size() - 1;
+        if (idx < lastIdx) {
+            finalizerPool[idx] = keel::move(finalizerPool[lastIdx]);
+            if (finalizerPool[idx])
+                finalizerIndex.put(finalizerPool[idx].get(), idx);
+        }
+        finalizerPool.pop_back();
+    }
 };
 
 struct MFileCacheEntry

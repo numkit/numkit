@@ -21,6 +21,24 @@
 
 namespace numkit {
 
+namespace {
+
+struct FinalizerDrainGuard
+{
+    Engine &eng;
+    ~FinalizerDrainGuard() noexcept
+    {
+        if (eng.hasPendingFinalizers()) {
+            try {
+                eng.drainUnreferencedFinalizers();
+            } catch (...) {
+            }
+        }
+    }
+};
+
+} // namespace
+
 // ============================================================
 Value TreeWalker::execIf(const ASTNode *node, Environment *env)
 {
@@ -900,17 +918,7 @@ Value TreeWalker::callUserFunction(const UserFunction &funcIn,
     const bool useLexicalHeap =
         !directNested.empty() || (resolvedClosure && resolvedClosure->isLexicalScope());
 
-    struct FinalizerDrainGuard {
-        Engine &eng;
-        ~FinalizerDrainGuard() noexcept {
-            if (eng.hasPendingFinalizers()) {
-                try {
-                    eng.drainUnreferencedFinalizers();
-                } catch (...) {
-                }
-            }
-        }
-    } finalizerDrain{engine_};
+    FinalizerDrainGuard finalizerDrain{engine_};
 
     keel::Optional<Environment> stackEnv;
     keel::Arc<Environment> heapEnv;
@@ -1025,17 +1033,7 @@ keel::Array<Value> TreeWalker::callUserFunctionMulti(const UserFunction &funcIn,
     const bool useLexicalHeap =
         !directNested.empty() || (resolvedClosure && resolvedClosure->isLexicalScope());
 
-    struct FinalizerDrainGuard {
-        Engine &eng;
-        ~FinalizerDrainGuard() noexcept {
-            if (eng.hasPendingFinalizers()) {
-                try {
-                    eng.drainUnreferencedFinalizers();
-                } catch (...) {
-                }
-            }
-        }
-    } finalizerDrain{engine_};
+    FinalizerDrainGuard finalizerDrain{engine_};
 
     keel::Optional<Environment> stackEnv;
     keel::Arc<Environment> heapEnv;
@@ -1176,17 +1174,7 @@ Value TreeWalker::runClassCtor(const UserFunction &func, const Value &seed,
     const bool useLexicalHeap =
         !directNested.empty() || (resolvedClosure && resolvedClosure->isLexicalScope());
 
-    struct FinalizerDrainGuard {
-        Engine &eng;
-        ~FinalizerDrainGuard() noexcept {
-            if (eng.hasPendingFinalizers()) {
-                try {
-                    eng.drainUnreferencedFinalizers();
-                } catch (...) {
-                }
-            }
-        }
-    } finalizerDrain{engine_};
+    FinalizerDrainGuard finalizerDrain{engine_};
 
     keel::Optional<Environment> stackEnv;
     keel::Arc<Environment> heapEnv;

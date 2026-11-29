@@ -20,6 +20,8 @@
 #include <numkit/value/error.hpp>
 #include <numkit/graphics/graphics_scene.hpp>
 #include "core/engine/caching_allocator.hpp"
+#include "core/engine/quota_allocator.hpp"
+#include "core/engine/script_batcher.hpp"
 #include "core/compiler/compiler.hpp"
 #include <numkit/core/lexer.hpp>
 #include <numkit/core/parser.hpp>
@@ -979,179 +981,6 @@ void Engine::rewriteVarHeadedCommands(ASTNode *root)
         node->captureResult = capture;
     }
 }
-namespace {
-
-bool isWorkspaceMutatingBuiltin(keel::StringRef name) noexcept
-{
-    return name == "clear" || name == "clearvars" || name == "who" || name == "whos"
-           || name == "eval" || name == "evalin" || name == "assignin" || name == "feval"
-           || name == "load" || name == "save" || name == "exist" || name == "run"
-           || name == "builtin" || name == "input" || name == "keyboard" || name == "cd"
-           || name == "addpath" || name == "rmpath" || name == "rehash" || name == "which";
-}
-
-void collectLhsAssignedNames(const ASTNode *lhs, keel::Array<keel::StringRef> &out)
-{
-    if (!lhs)
-        return;
-    switch (lhs->type) {
-    case NodeType::IDENTIFIER:
-        if (!lhs->strValue.empty())
-            out.push_back(lhs->strValue.as_ref());
-        break;
-    case NodeType::CALL:
-    case NodeType::INDEX:
-    case NodeType::CELL_INDEX:
-    case NodeType::FIELD_ACCESS:
-    case NodeType::DYNAMIC_FIELD_ACCESS:
-        if (!lhs->children.empty())
-            collectLhsAssignedNames(lhs->children[0].get(), out);
-        break;
-    case NodeType::MATRIX_LITERAL:
-        for (const auto &el : lhs->children)
-            collectLhsAssignedNames(el.get(), out);
-        break;
-    default:
-        break;
-    }
-}
-
-bool scanBatchPurity(const ASTNode *node,
-                     const Engine &eng,
-                     const keel::HashSet<keel::StringRef> &knownVars,
-                     keel::Array<keel::StringRef> &writesOut,
-                     keel::Array<keel::StringRef> &callableReadsOut,
-                     keel::usize &nodeCount)
-{
-    if (!node)
-        return true;
-    if (++nodeCount > 4096)
-        return false;
-
-    switch (node->type) {
-    case NodeType::COMMAND_CALL:
-    case NodeType::GLOBAL_STMT:
-    case NodeType::PERSISTENT_STMT:
-    case NodeType::CLASSDEF_DEF:
-    case NodeType::FUNCTION_DEF:
-    case NodeType::TRY_STMT:
-    case NodeType::ANON_FUNC:
-        return false;
-
-    case NodeType::UNARY_OP:
-        if (node->strValue == "@")
-            return false;
-        break;
-
-    case NodeType::ASSIGN:
-    case NodeType::DELETE_ASSIGN: {
-        if (node->children.size() >= 2 && node->type == NodeType::ASSIGN) {
-            if (!scanBatchPurity(node->children[1].get(), eng, knownVars,
-                                 writesOut, callableReadsOut, nodeCount))
-                return false;
-        }
-        if (!node->children.empty()) {
-            const ASTNode *lhs = node->children[0].get();
-            collectLhsAssignedNames(lhs, writesOut);
-            if (lhs && lhs->type != NodeType::IDENTIFIER) {
-                for (keel::usize i = 1; i < lhs->children.size(); ++i) {
-                    if (!scanBatchPurity(lhs->children[i].get(), eng, knownVars,
-                                         writesOut, callableReadsOut, nodeCount))
-                        return false;
-                }
-            }
-            return true;
-        }
-        return false;
-    }
-
-    case NodeType::MULTI_ASSIGN: {
-        if (!node->children.empty()) {
-            if (!scanBatchPurity(node->children[0].get(), eng, knownVars,
-                                 writesOut, callableReadsOut, nodeCount))
-                return false;
-        }
-        for (const auto &rn : node->returnNames) {
-            if (!rn.empty() && rn != "~")
-                writesOut.push_back(rn.as_ref());
-        }
-        for (const auto &lt : node->lhsTargets) {
-            if (!lt) continue;
-            collectLhsAssignedNames(lt.get(), writesOut);
-            if (lt->type != NodeType::IDENTIFIER) {
-                for (keel::usize i = 1; i < lt->children.size(); ++i) {
-                    if (!scanBatchPurity(lt->children[i].get(), eng, knownVars,
-                                         writesOut, callableReadsOut, nodeCount))
-                        return false;
-                }
-            }
-        }
-        return true;
-    }
-
-    case NodeType::FOR_STMT:
-        if (!node->strValue.empty())
-            writesOut.push_back(node->strValue.as_ref());
-        break;
-
-    case NodeType::IDENTIFIER: {
-        const keel::StringRef nm = node->strValue.as_ref();
-        if (nm.empty())
-            return true;
-        if (isWorkspaceMutatingBuiltin(nm))
-            return false;
-        if (!knownVars.contains(nm) && !eng.isReservedName(nm)) {
-            if (!eng.isKnownLeafName(nm))
-                return false;
-            callableReadsOut.push_back(nm);
-        }
-        return true;
-    }
-
-    case NodeType::CALL: {
-        if (!node->children.empty() && node->children[0]
-            && node->children[0]->type == NodeType::IDENTIFIER) {
-            const keel::StringRef nm = node->children[0]->strValue.as_ref();
-            if (isWorkspaceMutatingBuiltin(nm))
-                return false;
-            if (!knownVars.contains(nm) && !eng.isReservedName(nm)) {
-                if (!eng.isKnownLeafName(nm))
-                    return false;
-                callableReadsOut.push_back(nm);
-            }
-            for (keel::usize i = 1; i < node->children.size(); ++i) {
-                if (!scanBatchPurity(node->children[i].get(), eng, knownVars,
-                                     writesOut, callableReadsOut, nodeCount))
-                    return false;
-            }
-            return true;
-        }
-        break;
-    }
-
-    default:
-        break;
-    }
-
-    for (const auto &ch : node->children) {
-        if (!scanBatchPurity(ch.get(), eng, knownVars, writesOut, callableReadsOut, nodeCount))
-            return false;
-    }
-    for (const auto &br : node->branches) {
-        if (!scanBatchPurity(br.cond.get(), eng, knownVars, writesOut, callableReadsOut, nodeCount))
-            return false;
-        if (!scanBatchPurity(br.body.get(), eng, knownVars, writesOut, callableReadsOut, nodeCount))
-            return false;
-    }
-    if (node->elseBranch) {
-        if (!scanBatchPurity(node->elseBranch.get(), eng, knownVars, writesOut, callableReadsOut, nodeCount))
-            return false;
-    }
-    return true;
-}
-
-} // namespace
-
 Value Engine::eval(keel::StringRef code, bool suppressTopLevelDisplay)
 {
     struct EvalTimeoutGuard {
@@ -1200,14 +1029,6 @@ Value Engine::eval(keel::StringRef code, bool suppressTopLevelDisplay)
     if (suppressTopLevelDisplay)
         markTopLevelSuppressed(ast.get());
 
-    // A "script" here = a BLOCK that mixes FUNCTION_DEFs with
-    // executable statements (the shape of a .m file with local
-    // helper functions after the script body). Those FUNCTION_DEFs
-    // are file-local and vanish on return — MATLAB script
-    // semantics. Any other shape — a pure-statement paste, a lone
-    // `function ...`, or a batch of function defs at the REPL —
-    // registers functions into the workspace bucket so subsequent
-    // evals can see them.
     bool hasFunc = false, hasStmt = false;
     if (ast && ast->type == NodeType::BLOCK) {
         for (auto &c : ast->children) {
@@ -1219,12 +1040,6 @@ Value Engine::eval(keel::StringRef code, bool suppressTopLevelDisplay)
     const bool isScript = hasFunc && hasStmt;
     if (isScript)
         beginScript(ast.get());
-    // At eval exit, promote script-locals into the workspace
-    // before tearing down the scope — matches the engine's
-    // established REPL contract where defining a function and
-    // calling it in the same paste keeps the function around for
-    // later evals. DebugSession's own beginScript path doesn't
-    // call this promotion, so .m file-local helpers stay file-local.
     struct ScriptEndGuard {
         Engine &e;
         bool armed;
@@ -1236,18 +1051,9 @@ Value Engine::eval(keel::StringRef code, bool suppressTopLevelDisplay)
         }
     } _scriptGuard{*this, isScript};
 
-    // TreeWalker already executes top-level BLOCK statements sequentially
-    // against `workspaceEnv_`, so its behaviour matches MATLAB's script
-    // semantics out of the box — no split needed here.
     if (backend_ != Backend::VM)
         return treeWalker_->execute(ast.get(), workspaceEnv_.get());
 
-    // VM: top-level scripts group consecutive workspace-pure statements into
-    // bounded batches (<= 256 statements, <= 2048 distinct variables) so large
-    // flat scripts avoid per-statement compiler/VM overhead without exceeding
-    // the 65k register ceiling, while immediately splitting at any workspace-
-    // introspecting/mutating barrier (`clear`, `whos`, `eval`, user `.m` calls,
-    // `global`, `import`, commands, or function-to-variable shadowing).
     const bool splittable = !debugObserver_ && ast
                             && ast->type == NodeType::BLOCK
                             && ast->children.size() > 1;
@@ -1258,120 +1064,9 @@ Value Engine::eval(keel::StringRef code, bool suppressTopLevelDisplay)
                     compiler_->registerFunction(c.get());
             }
         }
-        const bool canBatch = (callerDepth() == 0);
-        if (!canBatch) {
-            Value result = Value();
-            for (auto &c : ast->children) {
-                if (!c || c->type == NodeType::FUNCTION_DEF)
-                    continue;
-                rewriteVarHeadedCommands(c.get());
-                result = runOneChunk(c.get(), src);
-            }
-            return result;
-        }
-
-        static constexpr keel::usize kMaxBatchStmts = 256;
-        static constexpr keel::usize kMaxBatchVars  = 2048;
-
-        Value result = Value();
-        keel::Array<keel::usize> batchIndices;
-        batchIndices.reserve(kMaxBatchStmts);
-        keel::HashSet<keel::StringRef> batchVars;
-        keel::HashSet<keel::StringRef> batchCallableReads;
-        keel::Array<keel::StringRef> stmtWrites;
-        keel::Array<keel::StringRef> stmtCallableReads;
-
-        auto seedWorkspaceVars = [&]() {
-            batchVars.clear();
-            batchCallableReads.clear();
-            workspaceEnv_->forEachLocal([&](const keel::String &n, const Value &v) {
-                if (!v.isUnset() && !v.isDeleted())
-                    batchVars.insert(n.as_ref());
-            });
-        };
-
-        auto flushBatch = [&]() {
-            if (batchIndices.empty())
-                return;
-            if (batchIndices.size() == 1) {
-                ASTNode *single = ast->children[batchIndices[0]].get();
-                batchIndices.clear();
-                rewriteVarHeadedCommands(single);
-                result = runOneChunk(single, src);
-                seedWorkspaceVars();
-                return;
-            }
-            ASTNode batchBlock(NodeType::BLOCK);
-            ASTNode *first = ast->children[batchIndices[0]].get();
-            batchBlock.line = first->line;
-            batchBlock.col = first->col;
-            batchBlock.children.reserve(batchIndices.size());
-            for (keel::usize idx : batchIndices)
-                batchBlock.children.push_back(keel::move(ast->children[idx]));
-
-            struct RestoreBatchChildren {
-                ASTNode *root;
-                ASTNode &blk;
-                const keel::Array<keel::usize> &idxs;
-                ~RestoreBatchChildren() {
-                    for (keel::usize k = 0; k < idxs.size() && k < blk.children.size(); ++k)
-                        root->children[idxs[k]] = keel::move(blk.children[k]);
-                }
-            } _restore{ast.get(), batchBlock, batchIndices};
-
-            rewriteVarHeadedCommands(&batchBlock);
-            result = runOneChunk(&batchBlock, src);
-            batchIndices.clear();
-            seedWorkspaceVars();
-        };
-
-        seedWorkspaceVars();
-        for (keel::usize idx = 0; idx < ast->children.size(); ++idx) {
-            ASTNode *stmt = ast->children[idx].get();
-            if (!stmt || stmt->type == NodeType::FUNCTION_DEF)
-                continue;
-
-            stmtWrites.clear();
-            stmtCallableReads.clear();
-            keel::usize stmtNodes = 0;
-            const bool pure = scanBatchPurity(stmt, *this, batchVars,
-                                              stmtWrites, stmtCallableReads, stmtNodes);
-            if (!pure) {
-                flushBatch();
-                rewriteVarHeadedCommands(stmt);
-                result = runOneChunk(stmt, src);
-                seedWorkspaceVars();
-                continue;
-            }
-
-            // If this statement assigns a name that was earlier called as a
-            // function in the current batch, flush the batch first so prior
-            // calls resolve as the function before shadowing takes effect.
-            bool shadowsPriorCall = false;
-            for (keel::StringRef w : stmtWrites) {
-                if (batchCallableReads.contains(w)) {
-                    shadowsPriorCall = true;
-                    break;
-                }
-            }
-            if (shadowsPriorCall
-                || batchIndices.size() >= kMaxBatchStmts
-                || (batchVars.size() + stmtWrites.size()) > kMaxBatchVars) {
-                flushBatch();
-            }
-
-            batchIndices.push_back(idx);
-            for (keel::StringRef r : stmtCallableReads)
-                batchCallableReads.insert(r);
-            for (keel::StringRef w : stmtWrites)
-                batchVars.insert(w);
-        }
-        flushBatch();
-        return result;
+        return executeBatchedTopLevelBlock(*this, *ast, src, callerDepth() == 0);
     }
 
-    // Single-statement path: works for REPL lines, lone expressions, and
-    // scripts consisting of just one top-level construct.
     rewriteVarHeadedCommands(ast.get());
     return runOneChunk(ast.get(), src);
 }
