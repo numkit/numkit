@@ -600,6 +600,68 @@ TEST_P(Wave4PerfTest, DirectGatherBroadcastAndComplexFusionFastPaths)
     EXPECT_DOUBLE_EQ(getVar("cx_narrow_ok"), 1.0);
 }
 
+TEST_P(Wave4PerfTest, ImageAlphaDataManualCLimAndBatchedRealFft) {
+    eval(R"(
+        fig = figure('Visible', 'off');
+        ax = axes(fig);
+        C1 = [1 2 3; 4 5 6];
+        h = imagesc(ax, C1);
+        cb = colorbar(ax);
+
+        % 1. Auto CLim initially tracks CData range [1, 6]
+        cl_auto1 = get(ax, 'CLim');
+        cb_auto1 = get(cb, 'Limits');
+        auto1_ok = isequal(cl_auto1, [1 6]) && isequal(cb_auto1, [1 6]);
+
+        % 2. Logical AlphaData preserves logical class (MATLAB parity) and exact values
+        am = logical([1 0 1; 0 1 0]);
+        set(h, 'AlphaData', am);
+        got_am = get(h, 'AlphaData');
+        alpha_ok = islogical(got_am) && strcmp(class(got_am), 'logical') && isequal(got_am, am);
+
+        % 3. Manual CLim stays fixed when CData updates, while XLim/YLim still track resized CData
+        set(ax, 'CLim', [-15 0]);
+        C2 = [10 NaN 30 40; Inf 20 -5 25; 12 18 22 28];
+        set(h, 'CData', C2);
+        cl_man = get(ax, 'CLim');
+        xl_man = get(ax, 'XLim');
+        yl_man = get(ax, 'YLim');
+        manual_ok = strcmp(get(ax, 'CLimMode'), 'manual') && isequal(cl_man, [-15 0]) && ...
+                    max(abs(xl_man - [2/3 10/3])) < 1e-12 && max(abs(yl_man - [0.75 2.25])) < 1e-12;
+
+        % 4. Switching CLimMode back to 'auto' forces full CData rescan (ignoring NaN/Inf) and syncs colorbar
+        set(ax, 'CLimMode', 'auto');
+        cl_auto2 = get(ax, 'CLim');
+        cb_auto2 = get(cb, 'Limits');
+        reauto_ok = strcmp(get(ax, 'CLimMode'), 'auto') && isequal(cl_auto2, [-5 40]) && isequal(cb_auto2, [-5 40]);
+
+        % 5. clim('auto') path after manual override
+        clim(ax, [0 1]);
+        set(h, 'CData', [-100 50; NaN 200]);
+        clim(ax, 'auto');
+        clim_fn_ok = isequal(get(ax, 'CLim'), [-100 200]);
+
+        close(fig);
+
+        % 6. Batched real-input FFT (8192 x 7) matches C2C FFT and inverts cleanly
+        rng(42);
+        Xr = randn(8192, 7);
+        Yr = fft(Xr, 8192, 1);
+        Yc = fft(complex(Xr, 0), 8192, 1);
+        fft_parity_err = max(abs(Yr(:) - Yc(:)));
+        Xi = ifft(Yr, 8192, 1);
+        ifft_rt_err = max(abs(Xi(:) - Xr(:)));
+    )");
+
+    EXPECT_DOUBLE_EQ(getVar("auto1_ok"), 1.0);
+    EXPECT_DOUBLE_EQ(getVar("alpha_ok"), 1.0);
+    EXPECT_DOUBLE_EQ(getVar("manual_ok"), 1.0);
+    EXPECT_DOUBLE_EQ(getVar("reauto_ok"), 1.0);
+    EXPECT_DOUBLE_EQ(getVar("clim_fn_ok"), 1.0);
+    EXPECT_LT(getVar("fft_parity_err"), 1e-10);
+    EXPECT_LT(getVar("ifft_rt_err"), 1e-11);
+}
+
 INSTANTIATE_DUAL(Wave4PerfTest);
 
 } // namespace

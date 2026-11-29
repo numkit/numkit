@@ -99,6 +99,7 @@ struct GraphicsNode {
 
     // Incremental auto-limits cache for Cartesian Axes (avoids O(N^2) rescan in tight hold-on loops).
     bool boundsValid = false;
+    bool boundsCValid = false;
     keel::usize boundsScannedCount = 0;
     bool boundsAnyX = false;
     bool boundsAnyY = false;

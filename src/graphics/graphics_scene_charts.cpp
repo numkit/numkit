@@ -26,6 +26,28 @@ void scanNumericBounds(const Value &v, keel::f64 &lo, keel::f64 &hi, bool &any) 
     if ((!v.isNumeric() && !v.isLogical()) || v.isEmpty())
         return;
     const keel::usize n = v.numel();
+    if (v.type() == ValueType::DOUBLE) {
+        const keel::f64 *p = v.doubleData();
+        keel::f64 curLo = lo;
+        keel::f64 curHi = hi;
+        bool curAny = any;
+        for (keel::usize i = 0; i < n; ++i) {
+            const keel::f64 x = p[i];
+            if (keel::is_finite(x)) {
+                if (!curAny) {
+                    curLo = curHi = x;
+                    curAny = true;
+                } else {
+                    if (x < curLo) curLo = x;
+                    if (x > curHi) curHi = x;
+                }
+            }
+        }
+        lo = curLo;
+        hi = curHi;
+        any = curAny;
+        return;
+    }
     for (keel::usize i = 0; i < n; ++i) {
         const keel::f64 x = v.elemAsDouble(i);
         if (keel::is_finite(x)) {
@@ -350,8 +372,10 @@ void GraphicsScene::recomputeAxesAutoLimits(NodeId axId, keel::Allocator *mr)
     }
 
     // Cartesian Axes (incremental scan when new children are appended under hold-on)
+    const bool needC = asciiEqualNoCase(getProperty(axId, "CLimMode", res).toString(), "auto");
     const bool incremental = !hasAnyBarOrArea && !hasDualY && !xIsLog && !yIsLog
-                             && ax->boundsValid && ax->children.size() >= ax->boundsScannedCount;
+                             && ax->boundsValid && ax->children.size() >= ax->boundsScannedCount
+                             && (!needC || ax->boundsCValid);
     keel::f64 xmin = incremental ? ax->boundsXMin : 0.0;
     keel::f64 xmax = incremental ? ax->boundsXMax : 0.0;
     bool anyX = incremental ? ax->boundsAnyX : false;
@@ -437,7 +461,8 @@ void GraphicsScene::recomputeAxesAutoLimits(NodeId axId, keel::Allocator *mr)
             if (const Value *ybe = ch->props.get("YBinEdges"))
                 scanNumericBounds(*ybe, ymin, ymax, anyY);
             if (const Value *vals = ch->props.get("Values")) {
-                scanNumericBounds(*vals, cmin, cmax, anyC);
+                if (needC)
+                    scanNumericBounds(*vals, cmin, cmax, anyC);
                 if (isView3D) {
                     scanNumericBounds(*vals, zmin, zmax, anyZ);
                     if (anyZ && zmin > 0.0) zmin = 0.0;
@@ -480,7 +505,7 @@ void GraphicsScene::recomputeAxesAutoLimits(NodeId axId, keel::Allocator *mr)
                 if (!anyY) { ymin = lo; ymax = hi; anyY = true; }
                 else { ymin = keel::min(ymin, lo); ymax = keel::max(ymax, hi); }
             }
-            if (cd) scanNumericBounds(*cd, cmin, cmax, anyC);
+            if (needC && cd) scanNumericBounds(*cd, cmin, cmax, anyC);
             continue;
         }
         hasNonImage = true;
@@ -541,17 +566,20 @@ void GraphicsScene::recomputeAxesAutoLimits(NodeId axId, keel::Allocator *mr)
         }
         if (const Value *zd = ch->props.get("ZData")) {
             if (ch->classId == ClassId::Contour) {
-                scanNumericBounds(*zd, cmin, cmax, anyC);
+                if (needC)
+                    scanNumericBounds(*zd, cmin, cmax, anyC);
                 if (isView3D)
                     scanNumericBounds(*zd, zmin, zmax, anyZ);
             } else {
                 scanNumericBounds(*zd, zmin, zmax, anyZ);
             }
         }
-        if (const Value *cd = ch->props.get("CData")) {
-            if (ch->classId == ClassId::Surface || ch->classId == ClassId::Contour
-                || (ch->classId == ClassId::Scatter && cd->numel() != 3)) {
-                scanNumericBounds(*cd, cmin, cmax, anyC);
+        if (needC) {
+            if (const Value *cd = ch->props.get("CData")) {
+                if (ch->classId == ClassId::Surface || ch->classId == ClassId::Contour
+                    || (ch->classId == ClassId::Scatter && cd->numel() != 3)) {
+                    scanNumericBounds(*cd, cmin, cmax, anyC);
+                }
             }
         }
         if (ch->classId == ClassId::Quiver) {
@@ -834,6 +862,7 @@ void GraphicsScene::recomputeAxesAutoLimits(NodeId axId, keel::Allocator *mr)
     }
 
     ax->boundsValid = true;
+    ax->boundsCValid = needC;
     ax->boundsScannedCount = ax->children.size();
     ax->boundsAnyX = anyX; ax->boundsXMin = xmin; ax->boundsXMax = xmax;
     ax->boundsAnyY = anyY; ax->boundsYMin = ymin; ax->boundsYMax = ymax;
@@ -1267,6 +1296,7 @@ void GraphicsScene::animatedLineAddPoints(NodeId alId, const Value &x, const Val
     emitEvent(SceneEventKind::PropertyChanged, alId, kInvalidNodeId, "Points");
     if (GraphicsNode *par = findNode(al->parentId)) {
         par->boundsValid = false;
+        par->boundsCValid = false;
         par->boundsScannedCount = 0;
     }
     recomputeAxesAutoLimits(al->parentId, res);
@@ -1286,6 +1316,7 @@ void GraphicsScene::animatedLineClearPoints(NodeId alId)
     emitEvent(SceneEventKind::PropertyChanged, alId, kInvalidNodeId, "Points");
     if (GraphicsNode *par = findNode(al->parentId)) {
         par->boundsValid = false;
+        par->boundsCValid = false;
         par->boundsScannedCount = 0;
     }
     recomputeAxesAutoLimits(al->parentId, mr_);

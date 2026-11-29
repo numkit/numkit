@@ -252,6 +252,7 @@ void GraphicsScene::detachChild(NodeId parentId, NodeId childId)
         if (p->children[i] == childId) {
             p->children.erase(i);
             p->boundsValid = false;
+            p->boundsCValid = false;
             p->boundsScannedCount = 0;
             p->version = generation_ + 1;
             return;
@@ -1551,10 +1552,13 @@ void GraphicsScene::setProperty(NodeId id, keel::StringRef rawProp, const Value 
         } else if (prop == "CLim" && n->colorBarId != kInvalidNodeId) {
             if (GraphicsNode *cb = findNode(n->colorBarId))
                 cb->props.put(keel::String::from("Limits", mr_), validated);
+        } else if (prop == "CLimMode" && asciiEqualNoCase(validated.toString(), "auto")) {
+            recomputeAxesAutoLimits(id, res);
         }
 
         if (prop == "View") {
             n->boundsValid = false;
+            n->boundsCValid = false;
             n->boundsScannedCount = 0;
             if (!n->children.empty())
                 recomputeAxesAutoLimits(id, res);
@@ -1569,6 +1573,7 @@ void GraphicsScene::setProperty(NodeId id, keel::StringRef rawProp, const Value 
             syncAxesToRuler(id, axCh, prop, validated, res);
             if (prop == "XScale" || prop == "YScale" || prop == "ZScale") {
                 n->boundsValid = false;
+                n->boundsCValid = false;
                 n->boundsScannedCount = 0;
                 recomputeAxesAutoLimits(id, res);
             }
@@ -1740,6 +1745,7 @@ void GraphicsScene::setProperty(NodeId id, keel::StringRef rawProp, const Value 
         if ((spec->flags & PropFlag::AffectsLimits) != 0u || prop == "Visible" || prop == "BaseValue") {
             if (GraphicsNode *par = findNode(n->parentId)) {
                 par->boundsValid = false;
+                par->boundsCValid = false;
                 par->boundsScannedCount = 0;
             }
             recomputeAxesAutoLimits(n->parentId, res);

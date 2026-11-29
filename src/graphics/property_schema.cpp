@@ -655,11 +655,15 @@ Value validatePropValue(const PropertySpec &spec, const Value &v, keel::Allocato
     }
     case PropKind::DoubleArray: {
         if (v.isLogical()) {
-            if (keel::StringRef(spec.name) == "CData")
+            if (keel::StringRef(spec.name) == "CData"
+                || keel::StringRef(spec.name) == "AlphaData")
                 return v;
-            Value out = Value::matrix(v.dims().rows(), v.dims().cols(), ValueType::DOUBLE, mr);
-            for (keel::usize i = 0; i < v.numel(); ++i)
-                out.doubleDataMut()[i] = v.elemAsDouble(i);
+            const keel::usize n = v.numel();
+            Value out = Value::matrixUninit(v.dims().rows(), v.dims().cols(), ValueType::DOUBLE, mr);
+            const keel::u8 *src = v.logicalData();
+            keel::f64 *dst = out.doubleDataMut();
+            for (keel::usize i = 0; i < n; ++i)
+                dst[i] = keel::as<keel::f64>(src[i]);
             return out;
         }
         if (!v.isNumeric() || v.isComplex()) {
@@ -670,9 +674,11 @@ Value validatePropValue(const PropertySpec &spec, const Value &v, keel::Allocato
             return v;
         if (keel::StringRef(spec.name) == "CData" && v.dims().ndim() >= 3)
             return v;
-        Value out = Value::matrix(v.dims().rows(), v.dims().cols(), ValueType::DOUBLE, mr);
-        for (keel::usize i = 0; i < v.numel(); ++i)
-            out.doubleDataMut()[i] = v.elemAsDouble(i);
+        const keel::usize n = v.numel();
+        Value out = Value::matrixUninit(v.dims().rows(), v.dims().cols(), ValueType::DOUBLE, mr);
+        keel::f64 *dst = out.doubleDataMut();
+        for (keel::usize i = 0; i < n; ++i)
+            dst[i] = v.elemAsDouble(i);
         return out;
     }
     case PropKind::OnOff: {

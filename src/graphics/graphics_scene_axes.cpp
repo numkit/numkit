@@ -823,6 +823,7 @@ void GraphicsScene::clearAxes(NodeId axId, bool resetProps)
         deleteNode(cid, /*force=*/true);
     if (GraphicsNode *a2 = findNode(axId)) {
         a2->boundsValid = false;
+        a2->boundsCValid = false;
         a2->boundsScannedCount = 0;
         a2->props.put(keel::String::from("ColorOrderIndex", mr_), Value::scalar(1.0, mr_));
         a2->props.put(keel::String::from("LineStyleOrderIndex", mr_), Value::scalar(1.0, mr_));
