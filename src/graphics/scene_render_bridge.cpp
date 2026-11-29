@@ -483,14 +483,32 @@ void projectOneAxes(const GraphicsScene &scene, NodeId axId, keel::f64 figHeight
     }
 
     // Project ColorBar (if attached to this axes)
-    if (ax->colorBarId != kInvalidNodeId && scene.findNode(ax->colorBarId)) {
-        const bool cbVis = !asciiEqualNoCase(scene.getProperty(ax->colorBarId, "Visible", mr).toString(), "off");
-        if (cbVis) {
-            dst.colorbarLocation = scene.getProperty(ax->colorBarId, "Location", mr).toString();
-            dst.colorbarLocation.to_ascii_lower_in_place();
-            if (dst.colorbarLocation.empty())
-                dst.colorbarLocation = keel::String::from("eastoutside");
-            projectFontStyle(scene, ax->colorBarId, axHeightPt, dst.colorbarFont, mr);
+    if (ax->colorBarId != kInvalidNodeId) {
+        if (const GraphicsNode *cbNode = scene.findNode(ax->colorBarId)) {
+            const bool cbVis = !asciiEqualNoCase(scene.getProperty(ax->colorBarId, "Visible", mr).toString(), "off");
+            if (cbVis) {
+                dst.colorbarLocation = scene.getProperty(ax->colorBarId, "Location", mr).toString();
+                dst.colorbarLocation.to_ascii_lower_in_place();
+                if (dst.colorbarLocation.empty())
+                    dst.colorbarLocation = keel::String::from("eastoutside");
+                projectFontStyle(scene, ax->colorBarId, axHeightPt, dst.colorbarFont, mr);
+                if (cbNode->xLabelId != kInvalidNodeId) {
+                    if (const GraphicsNode *lblNode = scene.findNode(cbNode->xLabelId)) {
+                        dst.colorbarLabel = scene.getProperty(cbNode->xLabelId, "String", mr).toString();
+                        if (!dst.colorbarLabel.empty()) {
+                            projectFontStyle(scene, cbNode->xLabelId, axHeightPt, dst.colorbarLabelFont, mr);
+                            if (const Value *rv = lblNode->props.get("Rotation");
+                                rv && rv->isNumeric() && rv->numel() >= 1) {
+                                const keel::f64 rot = rv->elemAsDouble(0);
+                                if (keel::is_finite(rot)) {
+                                    dst.colorbarLabelRotation = rot;
+                                    dst.hasColorbarLabelRotation = true;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 

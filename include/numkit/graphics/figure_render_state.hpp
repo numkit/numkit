@@ -222,6 +222,9 @@ struct RenderAxes {
     keel::String colormapName;
     keel::Array<RenderRgb> customColormap;
     keel::String colorbarLocation;
+    keel::String colorbarLabel;
+    keel::f64 colorbarLabelRotation = 90.0;
+    bool hasColorbarLabelRotation = false;
 
     // Typography & axis line width
     keel::f64 fontSize = 10.0;
@@ -240,6 +243,7 @@ struct RenderAxes {
     RenderFontStyle zlabelFont;
     RenderFontStyle legendFont;
     RenderFontStyle colorbarFont;
+    RenderFontStyle colorbarLabelFont;
     keel::f64 lineWidth = 0.5;
 
     // Legend

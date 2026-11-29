@@ -1411,12 +1411,7 @@ void GraphicsScene::setProperty(NodeId id, keel::StringRef rawProp, const Value 
                     recomputeAutoTicksForAxis(cid, 'x', res);
                     recomputeAutoTicksForAxis(cid, 'y', res);
                 } else if (cn->classId == ClassId::TiledChartLayout) {
-                    for (NodeId tcid : cn->children) {
-                        if (const GraphicsNode *tcn = findNode(tcid); tcn && tcn->classId == ClassId::Axes) {
-                            recomputeAutoTicksForAxis(tcid, 'x', res);
-                            recomputeAutoTicksForAxis(tcid, 'y', res);
-                        }
-                    }
+                    relayoutTiledLayout(cid, res);
                 }
             }
         } else if (prop == "IntegerHandle") {
@@ -1589,6 +1584,15 @@ void GraphicsScene::setProperty(NodeId id, keel::StringRef rawProp, const Value 
             if (prop == "XLim" || prop == "YLim")
                 propagateLinkedLimits(id, prop == "XLim", validated, res);
         }
+        if (!inTiledRelayout_ && n->parentId != kInvalidNodeId) {
+            if (const GraphicsNode *pn = findNode(n->parentId);
+                pn && pn->classId == ClassId::TiledChartLayout
+                && (prop == "FontSize" || prop == "FontName" || prop == "FontUnits"
+                    || prop == "YLim" || prop == "YTick" || prop == "YTickLabel"
+                    || prop == "CLim" || prop == "XTickLabelRotation")) {
+                relayoutTiledLayout(n->parentId, res);
+            }
+        }
     } else if (n->classId == ClassId::NumericRuler) {
         syncRulerToAxes(id, prop, validated, res);
     } else if (n->classId == ClassId::PolarAxes || n->classId == ClassId::TiledChartLayout) {
@@ -1654,16 +1658,38 @@ void GraphicsScene::setProperty(NodeId id, keel::StringRef rawProp, const Value 
             || prop == "FontSize" || prop == "FontName" || prop == "FontUnits")
             adjustAxesPositionForDecorations(n->ownerAxesId, res);
     } else if (n->classId == ClassId::ColorBar) {
+        if (prop == "Location" && n->xLabelId != kInvalidNodeId) {
+            if (GraphicsNode *ln = findNode(n->xLabelId)) {
+                keel::String loc = validated.toString();
+                loc.to_ascii_lower_in_place();
+                const bool horiz = (loc == "north" || loc == "south"
+                                    || loc == "northoutside" || loc == "southoutside");
+                ln->props.put(keel::String::from("Rotation", mr_),
+                              Value::scalar(horiz ? 0.0 : 90.0, mr_));
+            }
+        }
         if (prop == "Location" || prop == "Visible"
-            || prop == "FontSize" || prop == "FontName" || prop == "FontUnits")
+            || prop == "FontSize" || prop == "FontName" || prop == "FontUnits"
+            || prop == "Limits" || prop == "Ticks")
             adjustAxesPositionForDecorations(n->ownerAxesId, res);
     } else if (n->classId == ClassId::Text) {
-        if (prop == "String" && n->ownerAxesId != kInvalidNodeId) {
+        if ((prop == "String" || prop == "FontSize" || prop == "FontUnits")
+            && n->ownerAxesId != kInvalidNodeId) {
             if (const GraphicsNode *ow = findNode(n->ownerAxesId)) {
-                if (ow->classId == ClassId::TiledChartLayout && ow->titleId == id)
+                if (ow->classId == ClassId::TiledChartLayout) {
                     relayoutTiledLayout(n->ownerAxesId, res);
-                else if (ow->classId == ClassId::Axes && ow->titleId == id && ow->legendId != kInvalidNodeId)
-                    adjustAxesPositionForDecorations(n->ownerAxesId, res);
+                } else if (ow->classId == ClassId::Axes) {
+                    if (ow->parentId != kInvalidNodeId) {
+                        if (const GraphicsNode *tlp = findNode(ow->parentId);
+                            tlp && tlp->classId == ClassId::TiledChartLayout) {
+                            relayoutTiledLayout(ow->parentId, res);
+                        }
+                    }
+                    if (prop == "String" && ow->titleId == id && ow->legendId != kInvalidNodeId)
+                        adjustAxesPositionForDecorations(n->ownerAxesId, res);
+                } else if (ow->classId == ClassId::ColorBar && ow->ownerAxesId != kInvalidNodeId) {
+                    adjustAxesPositionForDecorations(ow->ownerAxesId, res);
+                }
             }
         }
     } else if (isChartClass(n->classId)) {

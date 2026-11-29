@@ -475,10 +475,18 @@ NodeId GraphicsScene::nextTile(NodeId tlId, keel::i32 tileNum, keel::i32 rowSpan
 
 void GraphicsScene::relayoutTiledLayout(NodeId tlId, keel::Allocator *mr)
 {
+    if (inTiledRelayout_)
+        return;
     auto *res = mr ? mr : mr_;
     const GraphicsNode *tl = findNode(tlId);
     if (!tl || tl->classId != ClassId::TiledChartLayout)
         return;
+
+    struct RelayoutGuard {
+        bool &flag;
+        explicit RelayoutGuard(bool &f) noexcept : flag(f) { flag = true; }
+        ~RelayoutGuard() noexcept { flag = false; }
+    } guard(inTiledRelayout_);
 
     const Value gs = getProperty(tlId, "GridSize", res);
     const keel::i32 rows = (gs.isNumeric() && gs.numel() >= 1)
@@ -488,42 +496,332 @@ void GraphicsScene::relayoutTiledLayout(NodeId tlId, keel::Allocator *mr)
                                ? keel::max<keel::i32>(1, keel::as<keel::i32>(gs.elemAsDouble(1)))
                                : 1;
 
+    keel::f64 figW = 560.0, figH = 420.0;
+    const NodeId figId = containingFigure(tlId);
+    if (figId != kInvalidNodeId) {
+        const Value fp = getProperty(figId, "Position", res);
+        if (fp.isNumeric() && fp.numel() >= 4
+            && fp.elemAsDouble(2) > 0.0 && fp.elemAsDouble(3) > 0.0) {
+            figW = fp.elemAsDouble(2);
+            figH = fp.elemAsDouble(3);
+        }
+    }
+
     const keel::String padStr = getProperty(tlId, "Padding", res).toString();
     const keel::String spcStr = getProperty(tlId, "TileSpacing", res).toString();
-    bool hasTitle = false;
-    if (tl->titleId != kInvalidNodeId && findNode(tl->titleId))
-        hasTitle = !getProperty(tl->titleId, "String", res).toString().empty();
 
-    keel::f64 left = 0.13, bottom = 0.11, right = 0.905, top = hasTitle ? 0.8992 : 0.925;
-    if (asciiEqualNoCase(padStr, "compact")) {
-        left = 0.09; bottom = 0.08; right = 0.94; top = hasTitle ? 0.915 : 0.95;
-    } else if (asciiEqualNoCase(padStr, "tight") || asciiEqualNoCase(padStr, "none")) {
-        left = 0.06; bottom = 0.06; right = 0.97; top = hasTitle ? 0.93 : 0.97;
+    constexpr keel::f64 kPtToPx = 4.0 / 3.0;
+    constexpr keel::f64 kCbGapPx = 10.7;
+    constexpr keel::f64 kCbThickPx = 16.0;
+
+    auto hasNonEmptyText = [&](NodeId textId) -> bool {
+        return textId != kInvalidNodeId && findNode(textId) != nullptr
+               && !getProperty(textId, "String", res).toString().empty();
+    };
+
+    auto estimateNumTickChars = [](const Value &ticks, const Value &lim) -> keel::f64 {
+        auto charsOf = [](keel::f64 v) -> keel::f64 {
+            if (!keel::is_finite(v))
+                return 3.0;
+            const keel::f64 av = keel::abs(v);
+            if (av < 1e-12)
+                return 1.0;
+            const keel::f64 signW = (v < 0.0) ? 1.0 : 0.0;
+            if (av >= 1e5 || av < 1e-3)
+                return signW + 4.0;
+            const keel::f64 rv = keel::round(av);
+            if (keel::abs(av - rv) < 1e-6 * keel::max(1.0, av)) {
+                const keel::f64 digs = (rv >= 1.0) ? (keel::floor(keel::log10(rv)) + 1.0) : 1.0;
+                return signW + digs;
+            }
+            const keel::f64 intDigs = (av >= 1.0) ? (keel::floor(keel::log10(av)) + 1.0) : 1.0;
+            return signW + intDigs + 2.0; // decimal point + 1..2 fractional digits
+        };
+        keel::f64 best = 2.0;
+        if (ticks.isNumeric() && ticks.numel() > 0) {
+            const keel::usize n = keel::min<keel::usize>(ticks.numel(), 24u);
+            for (keel::usize k = 0; k < n; ++k)
+                best = keel::max(best, charsOf(ticks.elemAsDouble(k)));
+            return keel::clamp(best, 2.0, 8.0);
+        }
+        if (lim.isNumeric() && lim.numel() >= 2) {
+            const keel::f64 lo = lim.elemAsDouble(0);
+            const keel::f64 hi = lim.elemAsDouble(1);
+            best = keel::max(best, charsOf(lo));
+            best = keel::max(best, charsOf(hi));
+            best = keel::max(best, charsOf(0.5 * (lo + hi)));
+            return keel::clamp(best, 2.0, 8.0);
+        }
+        return 3.0;
+    };
+
+    auto estimateTickLabelChars = [&](NodeId axId, const char *lblProp, const char *tickProp, const char *limProp) -> keel::f64 {
+        if (hasProperty(axId, lblProp)) {
+            const Value lv = getProperty(axId, lblProp, res);
+            if (lv.isCell() && lv.numel() > 0) {
+                keel::f64 best = 1.0;
+                const keel::usize n = keel::min<keel::usize>(lv.numel(), 32u);
+                for (keel::usize k = 0; k < n; ++k)
+                    best = keel::max(best, keel::as<keel::f64>(lv.cellAt(k).toString().size()));
+                return keel::clamp(best, 1.0, 12.0);
+            }
+        }
+        const Value tv = hasProperty(axId, tickProp) ? getProperty(axId, tickProp, res) : Value();
+        const Value lm = hasProperty(axId, limProp) ? getProperty(axId, limProp, res) : Value();
+        return estimateNumTickChars(tv, lm);
+    };
+
+    keel::f64 tlTitlePx = 0.0;
+    if (hasNonEmptyText(tl->titleId)) {
+        const GraphicsNode *tn = findNode(tl->titleId);
+        const bool hasCustomFs = tn && tn->props.get("FontSize") != nullptr;
+        const keel::f64 tPt = hasCustomFs ? fontSizeInPoints(tl->titleId, res) : 12.5;
+        tlTitlePx += 8.0 + tPt * kPtToPx;
     }
-
-    keel::f64 gapX = (cols > 1) ? 0.14 : 0.0;
-    keel::f64 gapY = (rows > 1) ? 0.14 : 0.0;
-    if (asciiEqualNoCase(spcStr, "compact")) {
-        gapX *= 0.6; gapY *= 0.6;
-    } else if (asciiEqualNoCase(spcStr, "tight")) {
-        gapX *= 0.35; gapY *= 0.35;
-    } else if (asciiEqualNoCase(spcStr, "none")) {
-        gapX = 0.0; gapY = 0.0;
+    if (hasNonEmptyText(tl->subtitleId)) {
+        const keel::f64 sPt = fontSizeInPoints(tl->subtitleId, res);
+        tlTitlePx += 6.0 + sPt * kPtToPx;
     }
-
-    const keel::f64 totalW = keel::max(0.1, right - left);
-    const keel::f64 totalH = keel::max(0.1, top - bottom);
-    if (cols > 1)
-        gapX = keel::min(gapX, totalW * 0.5 / keel::as<keel::f64>(cols - 1));
-    if (rows > 1)
-        gapY = keel::min(gapY, totalH * 0.5 / keel::as<keel::f64>(rows - 1));
-
-    const keel::f64 tileW = (totalW - keel::as<keel::f64>(cols - 1) * gapX) / keel::as<keel::f64>(cols);
-    const keel::f64 tileH = (totalH - keel::as<keel::f64>(rows - 1) * gapY) / keel::as<keel::f64>(rows);
+    const keel::f64 tlXLabelPx = hasNonEmptyText(tl->xLabelId)
+                                     ? (6.0 + fontSizeInPoints(tl->xLabelId, res) * kPtToPx)
+                                     : 0.0;
+    const keel::f64 tlYLabelPx = hasNonEmptyText(tl->yLabelId)
+                                     ? (6.0 + fontSizeInPoints(tl->yLabelId, res) * kPtToPx)
+                                     : 0.0;
 
     keel::Array<NodeId> tiles(res);
     for (NodeId cid : tl->children)
         tiles.push_back(cid);
+
+    // Per-column and per-row maximum decorative insets (in figure pixels).
+    keel::Array<keel::f64> colMaxL(keel::as<keel::usize>(cols), 0.0, res);
+    keel::Array<keel::f64> colMaxR(keel::as<keel::usize>(cols), 0.0, res);
+    keel::Array<keel::f64> rowMaxT(keel::as<keel::usize>(rows), 0.0, res);
+    keel::Array<keel::f64> rowMaxB(keel::as<keel::usize>(rows), 0.0, res);
+    keel::Array<bool> colHasTile(keel::as<keel::usize>(cols), false, res);
+    keel::Array<bool> rowHasTile(keel::as<keel::usize>(rows), false, res);
+
+    for (NodeId axId : tiles) {
+        const GraphicsNode *ax = findNode(axId);
+        if (!ax || (ax->classId != ClassId::Axes && ax->classId != ClassId::PolarAxes))
+            continue;
+        const keel::i32 r0 = keel::clamp<keel::i32>(ax->tileRow, 0, rows - 1);
+        const keel::i32 c0 = keel::clamp<keel::i32>(ax->tileCol, 0, cols - 1);
+        const keel::i32 rSpan = keel::clamp<keel::i32>(ax->tileRowSpan, 1, rows - r0);
+        const keel::i32 cSpan = keel::clamp<keel::i32>(ax->tileColSpan, 1, cols - c0);
+
+        const keel::f64 axPt = fontSizeInPoints(axId, res);
+        const keel::f64 tickPx = axPt * kPtToPx;
+        const bool isCart = (ax->classId == ClassId::Axes);
+
+        keel::f64 inL = 0.0, inR = 0.0, inB = 0.0, inT = 0.0;
+        if (isCart) {
+            const keel::f64 yChars = estimateTickLabelChars(axId, "YTickLabel", "YTick", "YLim");
+            inL = keel::max(18.0, 6.0 + yChars * tickPx * 0.56);
+            if (hasNonEmptyText(ax->yLabelId))
+                inL += 5.0 + fontSizeInPoints(ax->yLabelId, res) * kPtToPx * 0.90;
+
+            inB = 6.0 + tickPx * 0.84;
+            if (hasProperty(axId, "XTickLabelRotation")) {
+                const keel::f64 rot = keel::abs(getProperty(axId, "XTickLabelRotation", res).toScalar());
+                if (keel::is_finite(rot) && rot > 1.0) {
+                    const keel::f64 xChars = estimateTickLabelChars(axId, "XTickLabel", "XTick", "XLim");
+                    const keel::f64 rad = keel::min(rot, 90.0) * (keel::kPi / 180.0);
+                    inB = keel::max(inB, 6.0 + xChars * tickPx * 0.55 * keel::sin(rad) + tickPx * 0.65);
+                }
+            }
+            if (hasNonEmptyText(ax->xLabelId))
+                inB += 4.0 + fontSizeInPoints(ax->xLabelId, res) * kPtToPx * 0.85;
+
+            inT = tickPx * 0.5;
+            if (hasNonEmptyText(ax->titleId))
+                inT = keel::max(inT, 6.4 + fontSizeInPoints(ax->titleId, res) * kPtToPx * 0.88);
+            if (hasNonEmptyText(ax->subtitleId))
+                inT += 6.0 + fontSizeInPoints(ax->subtitleId, res) * kPtToPx * 0.85;
+
+            if (ax->yAxisRightId != kInvalidNodeId) {
+                inR += keel::max(18.0, 6.0 + 3.0 * tickPx * 0.56);
+                if (hasNonEmptyText(ax->yLabelRightId))
+                    inR += 5.0 + fontSizeInPoints(ax->yLabelRightId, res) * kPtToPx * 0.90;
+            }
+        } else {
+            inL = 24.0; inR = 24.0; inB = 20.0; inT = 20.0;
+            if (hasNonEmptyText(ax->titleId))
+                inT = keel::max(inT, 24.0 + fontSizeInPoints(ax->titleId, res) * kPtToPx * 0.85);
+        }
+
+        // Attached ColorBar (outside locations)
+        if (ax->colorBarId != kInvalidNodeId) {
+            if (const GraphicsNode *cb = findNode(ax->colorBarId)) {
+                const bool cbVis = !asciiEqualNoCase(getProperty(ax->colorBarId, "Visible", res).toString(), "off");
+                if (cbVis) {
+                    keel::String cbLoc = getProperty(ax->colorBarId, "Location", res).toString();
+                    cbLoc.to_ascii_lower_in_place();
+                    if (cbLoc.empty())
+                        cbLoc = keel::String::from("eastoutside", res);
+                    const keel::f64 cbPt = fontSizeInPoints(ax->colorBarId, res);
+                    const keel::f64 cbTickPx = cbPt * kPtToPx;
+                    const Value cbLim = hasProperty(ax->colorBarId, "Limits")
+                                            ? getProperty(ax->colorBarId, "Limits", res)
+                                            : getProperty(axId, "CLim", res);
+                    const Value cbTicks = hasProperty(ax->colorBarId, "Ticks")
+                                              ? getProperty(ax->colorBarId, "Ticks", res)
+                                              : Value();
+                    const keel::f64 cbChars = estimateNumTickChars(cbTicks, cbLim);
+                    const bool hasCbLabel = hasNonEmptyText(cb->xLabelId);
+                    keel::f64 cbLblExtra = 0.0;
+                    if (hasCbLabel) {
+                        const GraphicsNode *ln = findNode(cb->xLabelId);
+                        const bool customLblFs = ln && ln->fontSizeManual;
+                        const keel::f64 lblPt = customLblFs ? fontSizeInPoints(cb->xLabelId, res) : (cbPt * 1.1);
+                        cbLblExtra = 6.0 + lblPt * kPtToPx * 0.88;
+                    }
+                    const keel::f64 cbOuterW = kCbGapPx + kCbThickPx + 7.0 + cbChars * cbTickPx * 0.58 + 3.0 + cbLblExtra;
+                    const keel::f64 cbOuterH = kCbGapPx + kCbThickPx + 7.0 + cbTickPx * 0.85 + cbLblExtra;
+                    if (cbLoc == "eastoutside")       inR += cbOuterW;
+                    else if (cbLoc == "westoutside")  inL += cbOuterW;
+                    else if (cbLoc == "southoutside") inB += cbOuterH;
+                    else if (cbLoc == "northoutside") inT += cbOuterH;
+                }
+            }
+        }
+
+        // Attached outside Legend
+        if (ax->legendId != kInvalidNodeId && findNode(ax->legendId) != nullptr) {
+            const bool lgVis = !asciiEqualNoCase(getProperty(ax->legendId, "Visible", res).toString(), "off");
+            if (lgVis) {
+                keel::String lgLoc = getProperty(ax->legendId, "Location", res).toString();
+                lgLoc.to_ascii_lower_in_place();
+                if (lgLoc.size() > 7 && lgLoc.substr(lgLoc.size() - 7) == "outside") {
+                    keel::usize nLab = 1, maxChars = 4;
+                    const Value strV = getProperty(ax->legendId, "String", res);
+                    if (strV.isCell() && strV.numel() > 0) {
+                        nLab = strV.numel();
+                        for (keel::usize k = 0; k < strV.numel(); ++k)
+                            maxChars = keel::max(maxChars, strV.cellAt(k).toString().size());
+                    } else if (strV.isChar() || strV.isString()) {
+                        maxChars = keel::max(maxChars, strV.toString().size());
+                    }
+                    const keel::f64 lgScale = keel::max(0.7, fontSizeInPoints(ax->legendId, res) / 9.0);
+                    const keel::f64 estW = 51.0 + keel::as<keel::f64>(maxChars) * 5.0 * lgScale + 8.0;
+                    const keel::f64 estH = 12.0 + keel::as<keel::f64>(nLab) * 14.5 * lgScale + 12.0;
+                    if (lgLoc == "northoutside")                             inT += estH;
+                    else if (lgLoc == "southoutside")                        inB += estH;
+                    else if (lgLoc.find("west") != keel::kInvalidIndex)      inL += estW;
+                    else                                                     inR += estW;
+                }
+            }
+        }
+
+        const keel::usize cStart = keel::as<keel::usize>(c0);
+        const keel::usize cEnd = keel::as<keel::usize>(c0 + cSpan - 1);
+        const keel::usize rStart = keel::as<keel::usize>(r0);
+        const keel::usize rEnd = keel::as<keel::usize>(r0 + rSpan - 1);
+        colMaxL[cStart] = keel::max(colMaxL[cStart], inL);
+        colMaxR[cEnd] = keel::max(colMaxR[cEnd], inR);
+        rowMaxT[rStart] = keel::max(rowMaxT[rStart], inT);
+        rowMaxB[rEnd] = keel::max(rowMaxB[rEnd], inB);
+        for (keel::usize c = cStart; c <= cEnd; ++c) colHasTile[c] = true;
+        for (keel::usize r = rStart; r <= rEnd; ++r) rowHasTile[r] = true;
+    }
+
+    // Default baseline tick insets for unfilled grid slots so partial nexttile() stays stable.
+    constexpr keel::f64 kBaseTickL = 24.4;
+    constexpr keel::f64 kBaseTickB = 17.1;
+    constexpr keel::f64 kBaseTickT = 6.7;
+    for (keel::usize c = 0; c < keel::as<keel::usize>(cols); ++c) {
+        if (!colHasTile[c])
+            colMaxL[c] = kBaseTickL;
+    }
+    for (keel::usize r = 0; r < keel::as<keel::usize>(rows); ++r) {
+        if (!rowHasTile[r]) {
+            rowMaxB[r] = kBaseTickB;
+            rowMaxT[r] = kBaseTickT;
+        }
+    }
+
+    const keel::f64 outerL = colMaxL[0] + tlYLabelPx;
+    const keel::f64 outerR = colMaxR[keel::as<keel::usize>(cols - 1)];
+    const keel::f64 outerB = rowMaxB[keel::as<keel::usize>(rows - 1)] + tlXLabelPx;
+    const keel::f64 outerT = rowMaxT[0] + tlTitlePx;
+
+    keel::f64 maxColGapInset = 0.0;
+    for (keel::usize c = 0; c + 1 < keel::as<keel::usize>(cols); ++c)
+        maxColGapInset = keel::max(maxColGapInset, colMaxR[c] + colMaxL[c + 1]);
+
+    keel::f64 maxRowGapInset = 0.0;
+    for (keel::usize r = 0; r + 1 < keel::as<keel::usize>(rows); ++r)
+        maxRowGapInset = keel::max(maxRowGapInset, rowMaxB[r] + rowMaxT[r + 1]);
+
+    // Padding mode outer margins (pixel-capped floors + decorative inset + breathing room).
+    keel::f64 padExtra = 10.67;
+    keel::f64 minL = keel::min(0.13 * figW, 133.3);
+    keel::f64 minR = keel::min(0.095 * figW, 133.3);
+    keel::f64 minB = keel::min(0.11 * figH, 96.8);
+    keel::f64 minT = keel::min(0.075 * figH, 66.0);
+    if (asciiEqualNoCase(padStr, "compact")) {
+        padExtra = 5.33;
+        minL = keel::min(0.065 * figW, 80.0);
+        minR = keel::min(0.055 * figW, 80.0);
+        minB = keel::min(0.0533 * figH, 43.3);
+        minT = keel::min(0.0375 * figH, 33.0);
+    } else if (asciiEqualNoCase(padStr, "tight") || asciiEqualNoCase(padStr, "none")) {
+        padExtra = 0.0;
+        minL = 0.0; minR = 0.0; minB = 0.0; minT = 0.0;
+    }
+
+    const keel::f64 marginL = keel::max(minL, outerL + padExtra);
+    const keel::f64 marginR = keel::max(minR, outerR + padExtra);
+    const keel::f64 marginB = keel::max(minB, outerB + padExtra);
+    const keel::f64 marginT = keel::max(minT, outerT + padExtra);
+
+    // TileSpacing mode inter-tile gaps.
+    keel::f64 gapXPx = 0.0;
+    keel::f64 gapYPx = 0.0;
+    if (cols > 1) {
+        if (asciiEqualNoCase(spcStr, "none")) {
+            gapXPx = 0.0;
+        } else if (asciiEqualNoCase(spcStr, "tight")) {
+            gapXPx = maxColGapInset;
+        } else if (asciiEqualNoCase(spcStr, "compact")) {
+            gapXPx = keel::max(keel::min(0.07 * figW, 53.2), maxColGapInset + 5.33);
+        } else {
+            gapXPx = keel::max(keel::min(0.14 * figW, 106.4), maxColGapInset + 10.67);
+        }
+    }
+    if (rows > 1) {
+        if (asciiEqualNoCase(spcStr, "none")) {
+            gapYPx = 0.0;
+        } else if (asciiEqualNoCase(spcStr, "tight")) {
+            gapYPx = maxRowGapInset;
+        } else if (asciiEqualNoCase(spcStr, "compact")) {
+            gapYPx = keel::max(keel::min(0.07 * figH, 32.7), maxRowGapInset + 5.33);
+        } else {
+            gapYPx = keel::max(keel::min(0.14 * figH, 61.6), maxRowGapInset + 10.67);
+        }
+    }
+
+    keel::f64 left = keel::clamp(marginL / figW, 0.0, 0.45);
+    keel::f64 right = keel::clamp(1.0 - marginR / figW, left + 0.1, 1.0);
+    keel::f64 bottom = keel::clamp(marginB / figH, 0.0, 0.45);
+    keel::f64 top = keel::clamp(1.0 - marginT / figH, bottom + 0.1, 1.0);
+
+    const keel::f64 totalW = keel::max(0.1, right - left);
+    const keel::f64 totalH = keel::max(0.1, top - bottom);
+    keel::f64 gapX = gapXPx / figW;
+    keel::f64 gapY = gapYPx / figH;
+    if (cols > 1)
+        gapX = keel::min(gapX, totalW * 0.65 / keel::as<keel::f64>(cols - 1));
+    if (rows > 1)
+        gapY = keel::min(gapY, totalH * 0.65 / keel::as<keel::f64>(rows - 1));
+
+    const keel::f64 tileW = (totalW - keel::as<keel::f64>(cols - 1) * gapX) / keel::as<keel::f64>(cols);
+    const keel::f64 tileH = (totalH - keel::as<keel::f64>(rows - 1) * gapY) / keel::as<keel::f64>(rows);
+
+    if (GraphicsNode *tlMut = findNode(tlId)) {
+        const Value innerPos = makeVec4Local(left, bottom, totalW, totalH, mr_);
+        tlMut->props.put(keel::String::from("InnerPosition", mr_), innerPos);
+    }
 
     for (NodeId axId : tiles) {
         GraphicsNode *ax = findNode(axId);
@@ -538,13 +836,40 @@ void GraphicsScene::relayoutTiledLayout(NodeId tlId, keel::Allocator *mr)
         const keel::f64 w = keel::as<keel::f64>(cSpan) * tileW + keel::as<keel::f64>(cSpan - 1) * gapX;
         const keel::f64 h = keel::as<keel::f64>(rSpan) * tileH + keel::as<keel::f64>(rSpan - 1) * gapY;
         const keel::f64 y = top - keel::as<keel::f64>(r0 + rSpan) * tileH - keel::as<keel::f64>(r0 + rSpan - 1) * gapY;
+        const keel::f64 clampedY = keel::max(0.01, y);
+        const keel::f64 clampedW = keel::max(0.02, w);
+        const keel::f64 clampedH = keel::max(0.02, h);
 
-        const Value pos = makeVec4Local(x, keel::max(0.02, y), keel::max(0.02, w), keel::max(0.02, h), mr_);
+        const Value pos = makeVec4Local(x, clampedY, clampedW, clampedH, mr_);
         ax->hasBasePos = false;
         ax->props.put(keel::String::from("Position", mr_), pos);
         ax->props.put(keel::String::from("InnerPosition", mr_), pos);
         ax->props.put(keel::String::from("OuterPosition", mr_), pos);
-        adjustAxesPositionForDecorations(axId, res);
+
+        // Sync attached ColorBar.Position alongside this tile.
+        if (ax->colorBarId != kInvalidNodeId) {
+            if (GraphicsNode *cb = findNode(ax->colorBarId)) {
+                keel::String cbLoc = getProperty(ax->colorBarId, "Location", res).toString();
+                cbLoc.to_ascii_lower_in_place();
+                if (cbLoc.empty())
+                    cbLoc = keel::String::from("eastoutside", res);
+                const keel::f64 cbGapN = kCbGapPx / figW;
+                const keel::f64 cbWN = kCbThickPx / figW;
+                const keel::f64 cbGapYN = kCbGapPx / figH;
+                const keel::f64 cbHN = kCbThickPx / figH;
+                Value cbPos;
+                if (cbLoc == "westoutside")
+                    cbPos = makeVec4Local(keel::max(0.0, x - cbGapN - cbWN), clampedY, cbWN, clampedH, mr_);
+                else if (cbLoc == "southoutside")
+                    cbPos = makeVec4Local(x, keel::max(0.0, clampedY - cbGapYN - cbHN), clampedW, cbHN, mr_);
+                else if (cbLoc == "northoutside")
+                    cbPos = makeVec4Local(x, keel::min(1.0 - cbHN, clampedY + clampedH + cbGapYN), clampedW, cbHN, mr_);
+                else
+                    cbPos = makeVec4Local(keel::min(1.0 - cbWN, x + clampedW + cbGapN), clampedY, cbWN, clampedH, mr_);
+                cb->props.put(keel::String::from("Position", mr_), keel::move(cbPos));
+            }
+        }
+
         if (ax->classId == ClassId::Axes) {
             if (!ax->children.empty())
                 recomputeAxesAutoLimits(axId, res);
@@ -841,6 +1166,17 @@ void GraphicsScene::adjustAxesPositionForDecorations(NodeId axId, keel::Allocato
     if (!ax || ax->classId != ClassId::Axes)
         return;
 
+    // Tiles inside a TiledChartLayout have their decorations accounted for
+    // jointly across columns/rows by relayoutTiledLayout (no double-shrink).
+    if (ax->parentId != kInvalidNodeId) {
+        if (const GraphicsNode *pn = findNode(ax->parentId);
+            pn && pn->classId == ClassId::TiledChartLayout) {
+            if (!inTiledRelayout_)
+                relayoutTiledLayout(ax->parentId, res);
+            return;
+        }
+    }
+
     const GraphicsNode *cb = (ax->colorBarId != kInvalidNodeId) ? findNode(ax->colorBarId) : nullptr;
     const bool cbVis = cb && !asciiEqualNoCase(getProperty(ax->colorBarId, "Visible", res).toString(), "off");
     keel::String cbLoc(res);
@@ -1083,6 +1419,7 @@ NodeId GraphicsScene::createOrUpdateColorBar(NodeId axId)
         if (GraphicsNode *ln = findNode(lblId)) {
             ln->ownerAxesId = cbId;
             ln->parentId = cbId;
+            ln->props.put(keel::String::from("Rotation", mr_), Value::scalar(90.0, mr_));
         }
         if (GraphicsNode *cb = findNode(cbId)) {
             cb->ownerAxesId = axId;

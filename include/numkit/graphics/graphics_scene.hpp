@@ -283,6 +283,7 @@ private:
     keel::u64 generation_ = 0;
     bool changeLogEnabled_ = true;
     bool inSyncGuard_ = false;
+    bool inTiledRelayout_ = false;
     keel::Array<SceneEvent> events_;
     keel::Array<AxisLinkGroup> linkGroups_;
     static constexpr keel::usize kMaxBufferedEvents = 4096;

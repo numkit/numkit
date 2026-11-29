@@ -1514,4 +1514,72 @@ TEST_P(GraphicsSceneTest, TextNonOverlap3DAndCustomFonts)
     EXPECT_LT(evalScalar("posLarge(3)"), evalScalar("posDefault(3)"));
 }
 
+TEST_P(GraphicsSceneTest, TiledLayoutPixelInsetAndColorBarLabelParity)
+{
+    const std::string tag = (engine.backend() == numkit::Engine::Backend::VM) ? "vm" : "tw";
+    const std::string svgFile = "numkit_tiled_cb_" + tag + ".svg";
+
+    // 1. 1520x880 3x3 compact layout with title(tl), labels, colorbar, and cb.Label.String
+    eval("close all force;"
+         "f = figure('Visible', 'off', 'Color', 'w', 'Position', [40 40 1520 880]);"
+         "tl = tiledlayout(f, 3, 3, 'TileSpacing', 'compact', 'Padding', 'compact');"
+         "title(tl, 'Tiled Super Title', 'FontWeight', 'bold');"
+         "for s = 1:9,"
+         "  ax = nexttile(tl);"
+         "  imagesc(ax, [0 360], [0 180], [0 1; 2 3]);"
+         "  set(ax, 'YDir', 'normal', 'CLim', [-25 0]);"
+         "  cb = colorbar(ax);"
+         "  cb.Label.String = 'dB';"
+         "  title(ax, sprintf('Alg %d', s), 'FontSize', 10);"
+         "  if s > 6, xlabel(ax, 'Azimuth'); end;"
+         "  if mod(s - 1, 3) == 0, ylabel(ax, 'Time'); end;"
+         "  if s == 1, ax1 = ax; cb1 = cb; end;"
+         "  if s == 2, ax2 = ax; end;"
+         "  if s == 4, ax4 = ax; end;"
+         "  if s == 7, ax7 = ax; end;"
+         "  if s == 9, ax9 = ax; end;"
+         "end;"
+         "p1 = ax1.Position; p2 = ax2.Position; p4 = ax4.Position; p7 = ax7.Position; p9 = ax9.Position;"
+         "cp1 = cb1.Position; tip = tl.InnerPosition; rotV = cb1.Label.Rotation;"
+         "exportgraphics(f, '" + svgFile + "');"
+         "svgTxt = fileread('" + svgFile + "');"
+         "delete('" + svgFile + "');");
+
+    // Verify outer margins & inter-tile gaps match reference pixel insets closely (1520x880 compact):
+    // Reference: L=80px (0.0526), R=82.8px, B=43.3px (0.0492), Top=47.7px (0.0542),
+    //            gx=110.8px, gy=43.3px, axW~378px, axH~234px, cbGap=10.7px, cbW=16.0px.
+    EXPECT_NEAR(evalScalar("p1(1) * 1520"), 80.0, 4.0);
+    EXPECT_NEAR(evalScalar("p7(2) * 880"), 43.3, 4.0);
+    EXPECT_NEAR(evalScalar("(1 - (p1(2) + p1(4))) * 880"), 47.7, 5.0);
+    EXPECT_NEAR(evalScalar("(1 - (p9(1) + p9(3))) * 1520"), 82.8, 6.0);
+    EXPECT_NEAR(evalScalar("(p2(1) - (p1(1) + p1(3))) * 1520"), 110.8, 8.0);
+    EXPECT_NEAR(evalScalar("(p1(2) - (p4(2) + p4(4))) * 880"), 43.3, 5.0);
+    EXPECT_NEAR(evalScalar("p1(3) * 1520"), 378.5, 10.0);
+    EXPECT_NEAR(evalScalar("p1(4) * 880"), 234.1, 8.0);
+    EXPECT_NEAR(evalScalar("(cp1(1) - (p1(1) + p1(3))) * 1520"), 10.7, 0.5);
+    EXPECT_NEAR(evalScalar("cp1(3) * 1520"), 16.0, 0.5);
+    EXPECT_NEAR(evalScalar("tip(1)"), evalScalar("p1(1)"), 1e-6);
+    EXPECT_NEAR(evalScalar("tip(2)"), evalScalar("p7(2)"), 1e-6);
+    EXPECT_DOUBLE_EQ(evalScalar("rotV"), 90.0);
+
+    // ColorBar.Label.String must appear rotated in SVG export.
+    ASSERT_NE(getVarPtr("svgTxt"), nullptr);
+    const keel::String svg = getVarPtr("svgTxt")->toString();
+    EXPECT_NE(svg.find(">dB<"), keel::kInvalidIndex);
+
+    // 2. Padding/TileSpacing mode ordering: tight > compact > loose tile area, and 'none' has 0 gap.
+    eval("f2 = figure('Visible', 'off', 'Position', [0 0 560 420]);"
+         "tl2 = tiledlayout(f2, 2, 2, 'Padding', 'loose', 'TileSpacing', 'loose');"
+         "a1 = nexttile(tl2); a2 = nexttile(tl2); nexttile(tl2); nexttile(tl2);"
+         "wLoose = a1.Position(3);"
+         "tl2.Padding = 'compact'; tl2.TileSpacing = 'compact'; wCompact = a1.Position(3);"
+         "tl2.Padding = 'tight'; tl2.TileSpacing = 'tight'; wTight = a1.Position(3);"
+         "tl2.Padding = 'none'; tl2.TileSpacing = 'none'; gapNone = a2.Position(1) - (a1.Position(1) + a1.Position(3));"
+         "cbS = colorbar(a1, 'southoutside'); rotH = cbS.Label.Rotation;");
+    EXPECT_GT(evalScalar("wCompact"), evalScalar("wLoose"));
+    EXPECT_GT(evalScalar("wTight"), evalScalar("wCompact"));
+    EXPECT_NEAR(evalScalar("gapNone"), 0.0, 1e-9);
+    EXPECT_DOUBLE_EQ(evalScalar("rotH"), 0.0);
+}
+
 INSTANTIATE_DUAL(GraphicsSceneTest);

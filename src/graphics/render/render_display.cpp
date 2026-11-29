@@ -409,9 +409,13 @@ void renderColorbar(const RenderAxes &ax, const Rect &plot, keel::StringRef cbSi
                                       ? ax.colorbarFont.family.as_ref() : ax.fontName.as_ref();
     const bool cbBold = ax.colorbarFont.hasCustom ? ax.colorbarFont.bold : ax.fontBold;
     const bool cbItalic = ax.colorbarFont.hasCustom ? ax.colorbarFont.italic : ax.fontItalic;
-    const keel::f64 thick = 18.0 * uiScale;
-    const keel::f64 gap = 14.0 * uiScale;
+    const keel::f64 thick = 16.0 * uiScale;
     const bool vert = (cbSide == "east" || cbSide == "west");
+    const keel::f64 gap = vert
+                              ? (10.7 * uiScale)
+                              : (cbSide == "north"
+                                     ? ((ax.title.empty() ? 10.7 : 26.0) * uiScale)
+                                     : ((ax.xlabel.empty() ? 22.0 : 38.0) * uiScale));
     const keel::f64 sx = vert ? (cbSide == "west" ? plot.x0 - gap - thick : plot.x1 + gap) : plot.x0;
     const keel::f64 sy = vert ? plot.y0 : (cbSide == "north" ? plot.y0 - gap - thick : plot.y1 + gap);
     const keel::f64 sw = vert ? thick : (plot.x1 - plot.x0);
@@ -449,6 +453,7 @@ void renderColorbar(const RenderAxes &ax, const Rect &plot, keel::StringRef cbSi
     const keel::f64 cbAxisPt = (vert ? sh : sw) / keel::max(uiScale, 1e-6);
     const auto ticks = niceTicksForAxis(lo, hi, cbAxisPt, !vert);
     const keel::f64 tlen = 4.0 * uiScale;
+    keel::f64 maxCbTickW = 0.0;
     for (keel::f64 v : ticks) {
         const keel::f64 t = (v - lo) / span;
         if (t < -1e-9 || t > 1.0 + 1e-9) continue;
@@ -457,9 +462,11 @@ void renderColorbar(const RenderAxes &ax, const Rect &plot, keel::StringRef cbSi
             const keel::f64 pyv = sy + sh - t * sh;
             const bool west = (cbSide == "west");
             addLine(out, {west ? sx - tlen : sx + sw, west ? sx : sx + sw + tlen}, {pyv, pyv}, kAxisCol, frameW);
-            addAlignedText(out, lab, west ? sx - 7.0 * uiScale : sx + sw + 7.0 * uiScale, pyv,
-                           cbFS, kTextCol, west ? RenderHAlign::Right : RenderHAlign::Left,
-                           TextVAlign::Middle, false, cbBold, cbFam, cbItalic);
+            const keel::f64 tw = addAlignedText(out, lab, west ? sx - 7.0 * uiScale : sx + sw + 7.0 * uiScale, pyv,
+                                                cbFS, kTextCol, west ? RenderHAlign::Right : RenderHAlign::Left,
+                                                TextVAlign::Middle, false, cbBold, cbFam, cbItalic);
+            if (tw > maxCbTickW)
+                maxCbTickW = tw;
         } else {
             const keel::f64 pxv = sx + t * sw;
             const bool north = (cbSide == "north");
@@ -467,6 +474,35 @@ void renderColorbar(const RenderAxes &ax, const Rect &plot, keel::StringRef cbSi
             addAlignedText(out, lab, pxv, north ? sy - 7.0 * uiScale : sy + sh + 7.0 * uiScale,
                            cbFS, kTextCol, RenderHAlign::Center,
                            north ? TextVAlign::Baseline : TextVAlign::Top, false, cbBold, cbFam, cbItalic);
+        }
+    }
+
+    if (!ax.colorbarLabel.empty()) {
+        const keel::f64 cbLblPt = (ax.colorbarLabelFont.hasCustom && ax.colorbarLabelFont.sizePt > 0.0)
+                                      ? ax.colorbarLabelFont.sizePt : (cbPt * 1.1);
+        const keel::f64 cbLblFS = cbLblPt * ptToPx;
+        const keel::StringRef cbLblFam = (ax.colorbarLabelFont.hasCustom && !ax.colorbarLabelFont.family.empty())
+                                             ? ax.colorbarLabelFont.family.as_ref() : cbFam;
+        const bool cbLblBold = ax.colorbarLabelFont.hasCustom ? ax.colorbarLabelFont.bold : cbBold;
+        const bool cbLblItalic = ax.colorbarLabelFont.hasCustom ? ax.colorbarLabelFont.italic : cbItalic;
+        const keel::f64 cbLblCapH = fontCapHeightPx(cbLblFS, cbLblBold, cbLblItalic, cbLblFam);
+        const keel::f64 cbTickCapH = fontCapHeightPx(cbFS, cbBold, cbItalic, cbFam);
+        if (vert) {
+            const bool west = (cbSide == "west");
+            const keel::f64 lx = west
+                                     ? (sx - 7.0 * uiScale - maxCbTickW - 6.0 * uiScale)
+                                     : (sx + sw + 7.0 * uiScale + maxCbTickW + 6.0 * uiScale + cbLblCapH);
+            addAlignedText(out, ax.colorbarLabel, lx, sy + sh * 0.5, cbLblFS, kTextCol,
+                           RenderHAlign::Center, TextVAlign::Baseline, true,
+                           cbLblBold, cbLblFam, cbLblItalic);
+        } else {
+            const bool north = (cbSide == "north");
+            const keel::f64 ly = north
+                                     ? (sy - 7.0 * uiScale - cbTickCapH - 5.0 * uiScale)
+                                     : (sy + sh + 7.0 * uiScale + cbTickCapH + 5.0 * uiScale);
+            addAlignedText(out, ax.colorbarLabel, sx + sw * 0.5, ly, cbLblFS, kTextCol,
+                           RenderHAlign::Center, north ? TextVAlign::Baseline : TextVAlign::Top, false,
+                           cbLblBold, cbLblFam, cbLblItalic);
         }
     }
 }
@@ -682,7 +718,7 @@ void renderAxesChrome(const RenderAxes &ax, const PlotTransform &tf,
             keel::StringRef xlFam;
             resolveLabelFont(ax.xlabelFont, xlFS, xlBold, xlItalic, xlFam);
             addAlignedText(out, ax.xlabel, (tf.plot.x0 + tf.plot.x1) * 0.5,
-                           tf.plot.y1 + tickGap + tickCapH + 10.0 * uiScale, xlFS, kTextCol,
+                           tf.plot.y1 + tickGap + tickCapH + 6.0 * uiScale, xlFS, kTextCol,
                            RenderHAlign::Center, TextVAlign::Top, false, xlBold, xlFam, xlItalic);
         }
         if (!ax.ylabel.empty()) {
@@ -690,7 +726,7 @@ void renderAxesChrome(const RenderAxes &ax, const PlotTransform &tf,
             bool ylBold = false, ylItalic = false;
             keel::StringRef ylFam;
             resolveLabelFont(ax.ylabelFont, ylFS, ylBold, ylItalic, ylFam);
-            addAlignedText(out, ax.ylabel, tf.plot.x0 - tickGap - maxYTickW - 10.0 * uiScale,
+            addAlignedText(out, ax.ylabel, tf.plot.x0 - tickGap - maxYTickW - 7.0 * uiScale,
                            (tf.plot.y0 + tf.plot.y1) * 0.5, ylFS, leftYTextCol,
                            RenderHAlign::Center, TextVAlign::Baseline, true, ylBold, ylFam, ylItalic);
         }
@@ -1515,18 +1551,55 @@ keel::Array<Cmd> buildFigureDisplayList(const FigureState &fig, keel::i32 W, kee
     keel::f64 topShift = 0.0;
     if (!fig.superTitle.empty()) {
         const keel::f64 stFS = (fig.superTitleFontSize > 0.0 ? fig.superTitleFontSize : 14.0) * ptToPx;
-        const keel::f64 stTop = (fig.superTitleFromTiled ? 14.0 : 19.0) * uiScale;
+        const keel::f64 stCapH = fontCapHeightPx(stFS, fig.superTitleBold, fig.superTitleItalic, fig.superTitleFontName);
+        keel::f64 stTop = (fig.superTitleFromTiled ? 14.0 : 19.0) * uiScale;
         keel::f64 stX = keel::as<keel::f64>(W) * 0.5;
         if (fig.superTitleFromTiled && !fig.axes.empty()) {
             keel::f64 minL = +keel::kInf, maxR = -keel::kInf;
+            keel::f64 minPlotY0 = +keel::kInf;
+            keel::f64 maxTopAxTitlePx = 0.0;
             for (const auto &ax : fig.axes) {
                 if (ax.hasPosition) {
-                    minL = keel::min(minL, ax.posLeft);
-                    maxR = keel::max(maxR, ax.posLeft + ax.posWidth);
+                    const keel::f64 y0 = (1.0 - ax.posBottom - ax.posHeight) * keel::as<keel::f64>(H);
+                    if (y0 < minPlotY0)
+                        minPlotY0 = y0;
+                    minL = keel::min(minL, ax.posLeft * keel::as<keel::f64>(W));
+                    keel::f64 axR = (ax.posLeft + ax.posWidth) * keel::as<keel::f64>(W);
+                    if (!ax.colorbarLocation.empty()
+                        && (ax.colorbarLocation == "eastoutside" || ax.colorbarLocation == "east")) {
+                        axR += (ax.colorbarLabel.empty() ? 58.0 : 74.0) * uiScale;
+                    }
+                    maxR = keel::max(maxR, axR);
+                }
+            }
+            for (const auto &ax : fig.axes) {
+                if (!ax.hasPosition)
+                    continue;
+                const keel::f64 y0 = (1.0 - ax.posBottom - ax.posHeight) * keel::as<keel::f64>(H);
+                if (y0 <= minPlotY0 + 4.0 * uiScale) {
+                    keel::f64 blk = 0.0;
+                    const keel::f64 baseFS = ax.fontSize > 0.0 ? ax.fontSize : 10.0;
+                    const keel::f64 tMult = ax.titleFontSizeMultiplier > 0.0 ? ax.titleFontSizeMultiplier : 1.1;
+                    if (!ax.title.empty()) {
+                        const keel::f64 tPt = (ax.titleFont.hasCustom && ax.titleFont.sizePt > 0.0)
+                                                  ? ax.titleFont.sizePt : (baseFS * tMult);
+                        blk += 6.4 * uiScale + tPt * ptToPx * 0.85;
+                    }
+                    if (!ax.subtitle.empty()) {
+                        const keel::f64 sPt = (ax.subtitleFont.hasCustom && ax.subtitleFont.sizePt > 0.0)
+                                                  ? ax.subtitleFont.sizePt : (baseFS * tMult);
+                        blk += 9.0 * uiScale + sPt * ptToPx * 0.80;
+                    }
+                    if (blk > maxTopAxTitlePx)
+                        maxTopAxTitlePx = blk;
                 }
             }
             if (maxR > minL)
-                stX = 0.5 * (minL + maxR) * keel::as<keel::f64>(W);
+                stX = keel::clamp(0.5 * (minL + maxR), keel::as<keel::f64>(W) * 0.45, keel::as<keel::f64>(W) * 0.55);
+            if (minPlotY0 < keel::as<keel::f64>(H)) {
+                const keel::f64 availTop = minPlotY0 - maxTopAxTitlePx;
+                stTop = keel::clamp((availTop - stCapH) * 0.5, 4.0 * uiScale, 14.0 * uiScale);
+            }
         }
         addAlignedText(out, fig.superTitle, stX, stTop,
                        stFS, kTextCol, RenderHAlign::Center, TextVAlign::Top, false,
