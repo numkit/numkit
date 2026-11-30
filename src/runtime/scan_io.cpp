@@ -521,7 +521,7 @@ void textscan(Engine &engine, keel::ArrayRef<Value> args, keel::usize nargout, k
                              ? Value::matrix(0, 0, ValueType::DOUBLE, mr)
                              : Value::matrix(k, 1, ValueType::DOUBLE, mr);
             if (k > 0)
-                keel::copy_n(col.doubleDataMut(), numCols[i].data(), k);
+                keel::copy_n(numCols[i].data(), k, col.doubleDataMut());
             result.cellAt(slot++) = keel::move(col);
         }
     }

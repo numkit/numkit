@@ -57,7 +57,7 @@ keel::String escapePsPdf(keel::StringRef t)
 void appendFixed(keel::String &dst, keel::f64 v)
 {
     char b[64];
-    dst.append(keel::format_f64_fixed_to(b, keel::is_finite(v) ? v : 0.0, 6));
+    dst.append(keel::format_f64_fixed_to(keel::is_finite(v) ? v : 0.0, 6, b));
 }
 
 const char *svgDashArray(RenderLineStyle ls) noexcept

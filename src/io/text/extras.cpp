@@ -209,7 +209,7 @@ keel::String writematrixToString(const Value &m)
                 keel::format_into(out, "{}", keel::as<keel::i64>(v));
             } else {
                 char buf[64];
-                out.append(keel::format_f64_general_to(buf, v, 15));
+                out.append(keel::format_f64_general_to(v, 15, buf));
             }
         }
         out.push_back('\n');

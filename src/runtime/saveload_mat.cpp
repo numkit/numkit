@@ -258,7 +258,7 @@ Value matArrayToValue(const keel::matfile::MatArray &arr, keel::Allocator *mr)
     if (arr.kind == keel::matfile::MatClass::Cell) {
         Value result = createCell(shape, mr);
         for (keel::usize i = 0; i < numElems; ++i) {
-            if (const keel::matfile::MatArray *c = arr.cell(i)) {
+            if (auto c = arr.cell(i)) {
                 result.cellAt(i) = matArrayToValue(*c, mr);
             }
         }
@@ -281,7 +281,7 @@ Value matArrayToValue(const keel::matfile::MatArray &arr, keel::Allocator *mr)
                 result.setFieldAll(fnames[fi], Value{});
             } else {
                 for (keel::usize ei = 0; ei < numElems; ++ei) {
-                    if (const keel::matfile::MatArray *fv = arr.field(ei, fi)) {
+                    if (auto fv = arr.field(ei, fi)) {
                         result.setField(ei, fnames[fi], matArrayToValue(*fv, mr));
                     }
                 }
@@ -300,7 +300,7 @@ Value matArrayToValue(const keel::matfile::MatArray &arr, keel::Allocator *mr)
         if (numElems == 1 && shape.ndims() <= 2) {
             auto st = keel::make_arc_in<ObjectState>(res, res);
             for (keel::usize fi = 0; fi < fnames.size(); ++fi) {
-                if (const keel::matfile::MatArray *fv = arr.field(0, fi)) {
+                if (auto fv = arr.field(0, fi)) {
                     st->props.put(fnames[fi].clone(res), matArrayToValue(*fv, mr));
                 }
             }
@@ -311,7 +311,7 @@ Value matArrayToValue(const keel::matfile::MatArray &arr, keel::Allocator *mr)
         for (keel::usize ei = 0; ei < numElems; ++ei) {
             auto st = keel::make_arc_in<ObjectState>(res, res);
             for (keel::usize fi = 0; fi < fnames.size(); ++fi) {
-                if (const keel::matfile::MatArray *fv = arr.field(ei, fi)) {
+                if (auto fv = arr.field(ei, fi)) {
                     st->props.put(fnames[fi].clone(res), matArrayToValue(*fv, mr));
                 }
             }
@@ -382,7 +382,6 @@ void saveMat(Engine &engine, Environment &env,
     }
 
     keel::matfile::MatWriteOptions opts;
-    opts.allocator = scratch.allocator();
     if (matVersion == 4) {
         opts.version = keel::matfile::MatVersion::V4;
     } else if (matVersion == 7) {
@@ -391,7 +390,10 @@ void saveMat(Engine &engine, Environment &env,
         opts.version = keel::matfile::MatVersion::V6;
     }
 
-    auto encoded = keel::matfile::mat_encode(keel::ArrayRef<keel::matfile::MatVar>(vars.data(), vars.size()), opts);
+    auto encoded = keel::matfile::encode(
+        keel::ArrayRef<keel::matfile::MatVar>(vars.data(), vars.size()),
+        opts,
+        scratch.allocator());
     if (!encoded.is_ok()) {
         throw Error("save: failed to encode .mat file");
     }
@@ -426,11 +428,11 @@ void loadMat(Engine &engine, Environment &env,
     keel::ArenaTemp scratch = keel::get_scratch(mr);
     keel::matfile::MatReadOptions opts;
     opts.max_rank = keel::as<keel::usize>(Dims::kMaxRank);
-    opts.allocator = scratch.allocator();
 
-    auto decoded = keel::matfile::mat_decode(
-        keel::ArrayRef<keel::u8>(reinterpret_cast<const keel::u8 *>(bytes.data()), bytes.size()),
-        opts);
+    auto decoded = keel::matfile::decode(
+        keel::ByteRef(reinterpret_cast<const keel::u8 *>(bytes.data()), bytes.size()),
+        opts,
+        scratch.allocator());
     if (!decoded.is_ok()) {
         throw Error("load: invalid or corrupted .mat file");
     }

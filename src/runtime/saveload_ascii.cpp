@@ -41,7 +41,7 @@ void saveAscii(Engine &engine, Environment &env,
             for (keel::usize c = 0; c < cols; ++c) {
                 if (c > 0) out.push_back(' ');
                 char buf[64];
-                out.append(keel::format_f64_general_to(buf, (*v)(r, c), 17));
+                out.append(keel::format_f64_general_to((*v)(r, c), 17, buf));
             }
             out.push_back('\n');
         }

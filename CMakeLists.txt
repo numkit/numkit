@@ -86,7 +86,7 @@ if(NOT TARGET keel::matfile)
     FetchContent_Declare(
         keel_matfile
         GIT_REPOSITORY https://github.com/keelcpp/matfile.git
-        GIT_TAG        b4c9d4c8fd68e506dd1a374c6da431b7ec5fda08
+        GIT_TAG        fb160d6a548b4b70c621961b100ad95ee891e3cc
     )
     FetchContent_MakeAvailable(keel_matfile)
 endif()
@@ -114,7 +114,7 @@ if(NOT TARGET keel::crypto)
     FetchContent_Declare(
         keel_crypto
         GIT_REPOSITORY https://github.com/keelcpp/crypto.git
-        GIT_TAG        3f825bff7da1bf774f55b3598111c9b1a58d54c3
+        GIT_TAG        cf670ec46e0c73095ef2d9b21bcfd8fd98df089c
     )
     FetchContent_MakeAvailable(keel_crypto)
 endif()
@@ -142,7 +142,7 @@ if(NOT TARGET keel::compress)
     FetchContent_Declare(
         keel_compress
         GIT_REPOSITORY https://github.com/keelcpp/compress.git
-        GIT_TAG        404bc3321bc0f973479b7752c9614c666d59843a
+        GIT_TAG        b80efc94df345f1cd076358e970b770e6074c06d
     )
     FetchContent_MakeAvailable(keel_compress)
 endif()
@@ -170,7 +170,7 @@ if(NOT TARGET keel::http)
     FetchContent_Declare(
         keel_http
         GIT_REPOSITORY https://github.com/keelcpp/http.git
-        GIT_TAG        821d3ea93ed2c728da38c09651e9f1d88f975a73
+        GIT_TAG        58785fee234bd2fc7d1fa96fe7037f768799b3c9
     )
     FetchContent_MakeAvailable(keel_http)
 endif()
@@ -198,7 +198,7 @@ if(NOT TARGET keel::font)
     FetchContent_Declare(
         keel_font
         GIT_REPOSITORY https://github.com/keelcpp/font.git
-        GIT_TAG        23c43fb8a0d5eb3d15227d46dac735340c9af273
+        GIT_TAG        b7ca1be9460b1ae0b4d04bf28ed1726f59303438
     )
     FetchContent_MakeAvailable(keel_font)
 endif()

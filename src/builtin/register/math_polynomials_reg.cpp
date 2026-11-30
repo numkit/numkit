@@ -252,7 +252,7 @@ void polyfit_reg(keel::ArrayRef<Value> args, keel::usize nargout, keel::MutArray
 
     Value S = Value::structure(mr);
     auto Rmat = Value::matrix(np, np, ValueType::DOUBLE, mr);
-    keel::copy_n(Rmat.doubleDataMut(), Rbuf.data(), keel::as<keel::usize>(np) * np);
+    keel::copy_n(Rbuf.data(), keel::as<keel::usize>(np) * np, Rmat.doubleDataMut());
     S.setFieldAll("R", Rmat);
     S.setFieldAll("df", Value::scalar(df, mr));
     S.setFieldAll("normr", Value::scalar(normr, mr));

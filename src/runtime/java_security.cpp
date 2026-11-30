@@ -107,7 +107,7 @@ Value finalizeToInt8Column(keel::crypto::Digest &d, keel::Allocator *mr)
     const keel::usize sz = d.output_size();
     Value out = Value::matrix(sz, 1, ValueType::INT8, mr);
     auto *dst = reinterpret_cast<keel::u8 *>(out.int8DataMut());
-    (void)d.finalize(keel::MutArrayRef<keel::u8>(dst, sz));
+    (void)d.finalize_into(keel::MutByteRef(dst, sz));
     return out;
 }
 
@@ -125,7 +125,7 @@ void messageDigestGetInstance_reg(keel::ArrayRef<Value> args,
     }
     const keel::String algStr = args[0].toString();
     auto d = keel::crypto::Digest::create(algStr.as_ref());
-    if (!d.has_value()) {
+    if (!d.is_ok()) {
         auto msg = keel::format(
             "java.security.MessageDigest.getInstance: unsupported digest algorithm '{}' "
             "(supported: MD2, MD5, SHA-1, SHA-224, SHA-256, SHA-384, SHA-512)",
@@ -200,7 +200,7 @@ void registerJavaSecurityRuntime(Engine &engine)
                 throw Error("MessageDigest.update: [offset, offset+len) exceeds input buffer size",
                             0, 0, "MessageDigest.update", "", "nk:MessageDigest:indexOutOfBounds");
             }
-            payload.digest.update(bytes.data() + off, len);
+            payload.digest.update(keel::ByteRef(bytes.data() + off, len));
         });
 
     // digest() or digest(bytes) — returns N×1 int8 column vector and resets state

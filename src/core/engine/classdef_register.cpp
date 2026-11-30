@@ -303,7 +303,7 @@ keel::String classDispText(const ClassDefDesc &desc, const Value &self)
             if (const Value *vp = st->props.get(p.name);
                 vp && vp->isScalar() && vp->type() == ValueType::DOUBLE) {
                 char numBuf[64];
-                keel::usize n = keel::format_f64_fixed(numBuf, sizeof(numBuf), vp->toScalar(), 6);
+                keel::usize n = keel::format_f64_fixed(vp->toScalar(), 6, numBuf, sizeof(numBuf));
                 if (n > 0) {
                     body.append(": ");
                     body.append(keel::StringRef(numBuf, n));

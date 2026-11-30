@@ -134,7 +134,7 @@ keel::String joinTextArg(const Value &v, keel::Allocator *mr)
     }
     if (v.isNumeric() && v.numel() == 1) {
         char buf[40];
-        return keel::String::from(keel::format_f64_general_to(buf, v.elemAsDouble(0), 6), mr);
+        return keel::String::from(keel::format_f64_general_to(v.elemAsDouble(0), 6, buf), mr);
     }
     return keel::String(mr);
 }

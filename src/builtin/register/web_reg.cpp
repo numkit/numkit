@@ -58,7 +58,7 @@ static keel::String encodeQueryPairs(const Value &cell)
     return q;
 }
 
-static void applyWebOptions(const Value &opts, keel::HttpRequest &req, keel::String &contentTypeOut)
+static void applyWebOptions(const Value &opts, keel::http::HttpRequest &req, keel::String &contentTypeOut)
 {
     if (!opts.isStruct()) return;
     if (opts.hasField("Timeout") && opts.field("Timeout").isNumeric() && !opts.field("Timeout").isEmpty()) {
@@ -81,11 +81,11 @@ static void applyWebOptions(const Value &opts, keel::HttpRequest &req, keel::Str
     if (opts.hasField("RequestMethod") && (opts.field("RequestMethod").isChar() || opts.field("RequestMethod").isString())) {
         keel::String m = opts.field("RequestMethod").toString();
         m.to_ascii_lower_in_place();
-        if (m == "post") req.method = keel::HttpMethod::Post;
-        else if (m == "put") req.method = keel::HttpMethod::Put;
-        else if (m == "delete") req.method = keel::HttpMethod::Delete;
-        else if (m == "patch") req.method = keel::HttpMethod::Patch;
-        else req.method = keel::HttpMethod::Get;
+        if (m == "post") req.method = keel::http::HttpMethod::Post;
+        else if (m == "put") req.method = keel::http::HttpMethod::Put;
+        else if (m == "delete") req.method = keel::http::HttpMethod::Delete;
+        else if (m == "patch") req.method = keel::http::HttpMethod::Patch;
+        else req.method = keel::http::HttpMethod::Get;
     }
     if (opts.hasField("HeaderFields") && opts.field("HeaderFields").isCell()) {
         const Value &hf = opts.field("HeaderFields");
@@ -93,7 +93,7 @@ static void applyWebOptions(const Value &opts, keel::HttpRequest &req, keel::Str
         const keel::usize cols = hf.dims().cols();
         if (cols == 2) {
             for (keel::usize r = 0; r < rows; ++r) {
-                keel::HttpHeader hdr;
+                keel::http::HttpHeader hdr;
                 hdr.name = hf.cellAt(r).toString();
                 hdr.value = hf.cellAt(rows + r).toString();
                 req.headers.push_back(keel::move(hdr));
@@ -138,7 +138,7 @@ static void urlread_reg(keel::ArrayRef<Value> args, keel::usize nargout,
         throw Error("urlread: URL must be a character vector or string",
                     0, 0, "urlread", "", "numkit:urlread:invalidUrl");
     auto *mr = ctx.engine->allocator();
-    keel::HttpRequest req;
+    keel::http::HttpRequest req;
     req.url = args[0].toString();
     req.connect_timeout_ms = 10000;
     req.read_timeout_ms = 30000;
@@ -155,12 +155,12 @@ static void urlread_reg(keel::ArrayRef<Value> args, keel::usize nargout,
             }
             i += 2;
         } else if (m == "post" && args[i + 1].isCell()) {
-            req.method = keel::HttpMethod::Post;
+            req.method = keel::http::HttpMethod::Post;
             keel::String q = encodeQueryPairs(args[i + 1]);
             req.body.resize(q.size());
             if (!q.empty())
                 keel::mem_copy(req.body.data(), q.data(), q.size());
-            keel::HttpHeader ct;
+            keel::http::HttpHeader ct;
             ct.name = keel::String::from("Content-Type");
             ct.value = keel::String::from("application/x-www-form-urlencoded");
             req.headers.push_back(keel::move(ct));
@@ -185,19 +185,24 @@ static void urlread_reg(keel::ArrayRef<Value> args, keel::usize nargout,
         }
     }
 
-    keel::HttpClient client("NumKit/1.0");
-    keel::HttpResponse resp = client.execute(req);
-    if (!resp.succeeded()) {
+    keel::http::HttpClient client("NumKit/1.0");
+    auto res = client.execute(req);
+    if (res.is_err() || !res->is_success()) {
         if (nargout >= 2 && outs.size() >= 2) {
             outs[0] = Value::fromString("", mr);
             outs[1] = Value::scalar(0.0, mr);
             return;
         }
-        keel::String msg = resp.error_message.empty()
-            ? keel::format("urlread: HTTP status {} for '{}'", resp.status_code, req.url)
-            : keel::format("urlread: {} for '{}'", resp.error_message, req.url);
+        keel::String msg = res.is_err()
+            ? keel::format("urlread: {} for '{}'",
+                           res.error().message.empty()
+                               ? keel::error_message(res.error().code)
+                               : keel::StringRef(res.error().message),
+                           req.url)
+            : keel::format("urlread: HTTP status {} for '{}'", res->status_code, req.url);
         throw Error(msg, 0, 0, "urlread", "", "numkit:urlread:requestFailed");
     }
+    const keel::http::HttpResponse &resp = res.value();
     outs[0] = Value::fromString(resp.body_as_text(), mr);
     if (nargout >= 2 && outs.size() >= 2)
         outs[1] = Value::scalar(1.0, mr);
@@ -211,7 +216,7 @@ static void webread_reg(keel::ArrayRef<Value> args, keel::usize,
         throw Error("webread: URL must be a character vector or string",
                     0, 0, "webread", "", "numkit:webread:invalidUrl");
     auto *mr = ctx.engine->allocator();
-    keel::HttpRequest req;
+    keel::http::HttpRequest req;
     req.url = args[0].toString();
     req.connect_timeout_ms = 10000;
     req.read_timeout_ms = 30000;
@@ -234,14 +239,19 @@ static void webread_reg(keel::ArrayRef<Value> args, keel::usize,
         req.url.append(q.as_ref());
     }
 
-    keel::HttpClient client("NumKit/1.0");
-    keel::HttpResponse resp = client.execute(req);
-    if (!resp.succeeded()) {
-        keel::String msg = resp.error_message.empty()
-            ? keel::format("webread: HTTP status {} for '{}'", resp.status_code, req.url)
-            : keel::format("webread: {} for '{}'", resp.error_message, req.url);
+    keel::http::HttpClient client("NumKit/1.0");
+    auto res = client.execute(req);
+    if (res.is_err() || !res->is_success()) {
+        keel::String msg = res.is_err()
+            ? keel::format("webread: {} for '{}'",
+                           res.error().message.empty()
+                               ? keel::error_message(res.error().code)
+                               : keel::StringRef(res.error().message),
+                           req.url)
+            : keel::format("webread: HTTP status {} for '{}'", res->status_code, req.url);
         throw Error(msg, 0, 0, "webread", "", "numkit:webread:requestFailed");
     }
+    const keel::http::HttpResponse &resp = res.value();
 
     keel::String ctLower = resp.content_type.clone();
     ctLower.to_ascii_lower_in_place();
@@ -273,7 +283,7 @@ static void websave_reg(keel::ArrayRef<Value> args, keel::usize,
                     0, 0, "websave", "", "numkit:websave:invalidUrl");
     auto *mr = ctx.engine->allocator();
     keel::String filename = args[0].toString();
-    keel::HttpRequest req;
+    keel::http::HttpRequest req;
     req.url = args[1].toString();
     req.connect_timeout_ms = 10000;
     req.read_timeout_ms = 30000;
@@ -297,14 +307,19 @@ static void websave_reg(keel::ArrayRef<Value> args, keel::usize,
         req.url.append(q.as_ref());
     }
 
-    keel::HttpClient client("NumKit/1.0");
-    keel::HttpResponse resp = client.execute(req);
-    if (!resp.succeeded()) {
-        keel::String msg = resp.error_message.empty()
-            ? keel::format("websave: HTTP status {} for '{}'", resp.status_code, req.url)
-            : keel::format("websave: {} for '{}'", resp.error_message, req.url);
+    keel::http::HttpClient client("NumKit/1.0");
+    auto res = client.execute(req);
+    if (res.is_err() || !res->is_success()) {
+        keel::String msg = res.is_err()
+            ? keel::format("websave: {} for '{}'",
+                           res.error().message.empty()
+                               ? keel::error_message(res.error().code)
+                               : keel::StringRef(res.error().message),
+                           req.url)
+            : keel::format("websave: HTTP status {} for '{}'", res->status_code, req.url);
         throw Error(msg, 0, 0, "websave", "", "numkit:websave:requestFailed");
     }
+    const keel::http::HttpResponse &resp = res.value();
 
     FsContext::ResolvedPath resolved = static_cast<Engine *>(ctx.engine)->fsContext().resolvePath(filename);
     if (!resolved.fs)

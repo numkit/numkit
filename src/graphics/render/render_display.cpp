@@ -30,7 +30,7 @@ keel::Array<keel::f64> niceTicks(keel::f64 mn, keel::f64 mx, keel::i32 target)
     for (keel::f64 v = keel::ceil(mn / step - 1e-9) * step; v <= mx + step * 1e-9; v += step) {
         const keel::f64 snapped = (keel::abs(v) < step * 1e-10) ? 0.0 : v;
         char buf[64];
-        keel::StringRef s = keel::format_f64_fixed_to(buf, snapped, 6);
+        keel::StringRef s = keel::format_f64_fixed_to(snapped, 6, buf);
         if (s.size() > 12)
             s = s.substr(0, 12);
         auto parsed = keel::parse_f64(s);
@@ -76,7 +76,7 @@ keel::Array<keel::f64> generateTicksForStep(keel::f64 mn, keel::f64 mx, keel::f6
     for (keel::f64 v = start; v <= mx + step * 1e-9 && major.size() < 64; v += step) {
         const keel::f64 snapped = (keel::abs(v) < step * 1e-10) ? 0.0 : v;
         char buf[64];
-        keel::StringRef s = keel::format_f64_fixed_to(buf, snapped, 6);
+        keel::StringRef s = keel::format_f64_fixed_to(snapped, 6, buf);
         if (s.size() > 12)
             s = s.substr(0, 12);
         auto parsed = keel::parse_f64(s);
@@ -176,7 +176,7 @@ keel::String tickLabel(keel::f64 v)
     if (v == 0.0)
         return keel::String::from("0");
     char buf[32];
-    keel::String s = keel::String::from(keel::format_f64_general_to(buf, v, 6));
+    keel::String s = keel::String::from(keel::format_f64_general_to(v, 6, buf));
     const keel::usize e = s.find('e');
     if (e != keel::kInvalidIndex) {
         const keel::StringRef mantRef = s.substr(0, e);
@@ -247,15 +247,15 @@ keel::String formatTickSpec(keel::StringRef fmt, keel::f64 v)
         const char sp = fmt[i];
         char b[64];
         if (sp == 'f' || sp == 'F')
-            out.append(keel::format_f64_fixed_to(b, v, prec >= 0 ? prec : 6));
+            out.append(keel::format_f64_fixed_to(v, prec >= 0 ? prec : 6, b));
         else if (sp == 'e' || sp == 'E')
-            out.append(keel::format_f64_scientific_to(b, v, prec >= 0 ? prec : 6, sp == 'E'));
+            out.append(keel::format_f64_scientific_to(v, prec >= 0 ? prec : 6, sp == 'E', b));
         else if (sp == 'g' || sp == 'G')
-            out.append(keel::format_f64_general_to(b, v, prec >= 0 ? prec : 6, sp == 'G'));
+            out.append(keel::format_f64_general_to(v, prec >= 0 ? prec : 6, sp == 'G', b));
         else if (sp == 'd' || sp == 'i' || sp == 'u')
-            out.append(keel::format_i64_to(b, keel::as<keel::i64>(keel::round(v))));
+            out.append(keel::format_i64_to(keel::as<keel::i64>(keel::round(v)), b));
         else
-            out.append(keel::format_f64_general_to(b, v, 6));
+            out.append(keel::format_f64_general_to(v, 6, b));
     }
     return out;
 }
@@ -619,7 +619,7 @@ void renderAxesChrome(const RenderAxes &ax, const PlotTransform &tf,
             const keel::i32 p = keel::as<keel::i32>(keel::round_i64(lp));
             if (keel::abs(lp - keel::as<keel::f64>(p)) < 1e-4) {
                 char ebuf[32];
-                const keel::StringRef expStr = keel::format_i64_to(ebuf, p);
+                const keel::StringRef expStr = keel::format_i64_to(p, ebuf);
                 const keel::f64 expFS = tickFS * 0.72;
                 const keel::f64 wBase = measureTextWidthPx("10", tickFS, ax.fontBold, ax.fontItalic, ax.fontName);
                 const keel::f64 wExp = measureTextWidthPx(expStr, expFS, ax.fontBold, ax.fontItalic, ax.fontName);

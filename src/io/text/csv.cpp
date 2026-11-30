@@ -175,7 +175,7 @@ keel::String csvwriteToString(const Value &M, keel::usize offR, keel::usize offC
 
     auto writeCell = [&](keel::f64 v) {
         char buf[64];
-        out.append(keel::format_f64_general_to(buf, v, 15));
+        out.append(keel::format_f64_general_to(v, 15, buf));
     };
 
     for (keel::usize r = 0; r < R; ++r) {

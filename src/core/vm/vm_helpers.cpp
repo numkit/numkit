@@ -293,11 +293,11 @@ bool VM::execIndexSet1DSlow(const Instruction &I, Value *R,
         if (sameCount
             && dst.type() == ValueType::DOUBLE && dst.isHeapDouble()
             && rhs.type() == ValueType::DOUBLE && !rhs.isComplex()) {
-            keel::copy_n(dst.doubleDataMut(), rhs.doubleData(), n);
+            keel::copy_n(rhs.doubleData(), n, dst.doubleDataMut());
             return false;
         }
         if (sameCount && dst.isComplex() && rhs.isComplex()) {
-            keel::copy_n(dst.complexDataMut(), rhs.complexData(), n);
+            keel::copy_n(rhs.complexData(), n, dst.complexDataMut());
             return false;
         }
         auto indices = Value::resolveIndices(ix, n);

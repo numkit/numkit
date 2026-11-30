@@ -274,8 +274,8 @@ public:
             const keel::f32 sz = keel::as<keel::f32>(keel::max(4.0, fontSize));
             keel::font::RasterOptions opts;
             opts.hinting = keel::font::Hinting::Light;
-            opts.syntheticBold = synthBold;
-            opts.syntheticItalic = synthItalic;
+            opts.synthetic_bold = synthBold;
+            opts.synthetic_italic = synthItalic;
 
             keel::f64 pen = 0.0;
             keel::u32 prevGid = 0;
@@ -294,10 +294,10 @@ public:
                     if (!glyphBm_.empty && glyphBm_.width > 0 && glyphBm_.height > 0) {
                         const keel::i32 penI = keel::as<keel::i32>(keel::round_i64(pen));
                         if (isHoriz) {
-                            const keel::i32 dstX0 = originX + penI + glyphBm_.bearingX;
-                            const keel::i32 dstY0 = originY - glyphBm_.bearingY;
+                            const keel::i32 dstX0 = originX + penI + glyphBm_.bearing_x;
+                            const keel::i32 dstY0 = originY - glyphBm_.bearing_y;
                             for (keel::u16 row = 0; row < glyphBm_.height; ++row) {
-                                const keel::usize rowOff = keel::as<keel::usize>(row) * glyphBm_.strideBytes;
+                                const keel::usize rowOff = keel::as<keel::usize>(row) * glyphBm_.stride_bytes;
                                 for (keel::u16 col = 0; col < glyphBm_.width; ++col) {
                                     const keel::u8 cov = glyphBm_.pixels[rowOff + col];
                                     if (cov != 0u)
@@ -306,21 +306,21 @@ public:
                             }
                         } else if (isExact90) {
                             for (keel::u16 row = 0; row < glyphBm_.height; ++row) {
-                                const keel::i32 v = -glyphBm_.bearingY + keel::as<keel::i32>(row);
+                                const keel::i32 v = -glyphBm_.bearing_y + keel::as<keel::i32>(row);
                                 const keel::i32 sx = originX + v;
-                                const keel::usize rowOff = keel::as<keel::usize>(row) * glyphBm_.strideBytes;
+                                const keel::usize rowOff = keel::as<keel::usize>(row) * glyphBm_.stride_bytes;
                                 for (keel::u16 col = 0; col < glyphBm_.width; ++col) {
                                     const keel::u8 cov = glyphBm_.pixels[rowOff + col];
                                     if (cov != 0u) {
-                                        const keel::i32 u = penI + glyphBm_.bearingX + keel::as<keel::i32>(col);
+                                        const keel::i32 u = penI + glyphBm_.bearing_x + keel::as<keel::i32>(col);
                                         blendPx(sx, originY - u, c, cov);
                                     }
                                 }
                             }
                         } else {
                             // Arbitrary rotation via inverse-mapped bilinear sampling of glyph bitmap.
-                            const keel::f64 u0 = pen + keel::as<keel::f64>(glyphBm_.bearingX);
-                            const keel::f64 v0 = -keel::as<keel::f64>(glyphBm_.bearingY);
+                            const keel::f64 u0 = pen + keel::as<keel::f64>(glyphBm_.bearing_x);
+                            const keel::f64 v0 = -keel::as<keel::f64>(glyphBm_.bearing_y);
                             const keel::f64 gw = keel::as<keel::f64>(glyphBm_.width);
                             const keel::f64 gh = keel::as<keel::f64>(glyphBm_.height);
                             const keel::f64 cu[4] = {u0, u0 + gw, u0 + gw, u0};
@@ -339,7 +339,7 @@ public:
                             auto sampleBm = [&](keel::i32 gx, keel::i32 gy) noexcept -> keel::f64 {
                                 if (gx < 0 || gy < 0 || gx >= glyphBm_.width || gy >= glyphBm_.height)
                                     return 0.0;
-                                return keel::as<keel::f64>(glyphBm_.pixels[keel::as<keel::usize>(gy) * glyphBm_.strideBytes
+                                return keel::as<keel::f64>(glyphBm_.pixels[keel::as<keel::usize>(gy) * glyphBm_.stride_bytes
                                                                            + keel::as<keel::usize>(gx)]);
                             };
                             for (keel::i32 py = iy0; py <= iy1; ++py) {
@@ -366,7 +366,7 @@ public:
                             }
                         }
                     }
-                    pen += keel::as<keel::f64>(glyphBm_.advancePx);
+                    pen += keel::as<keel::f64>(glyphBm_.advance_px);
                 } else {
                     pen += keel::as<keel::f64>(face->advance_width_px(gid, sz, opts.hinting, synthBold));
                 }

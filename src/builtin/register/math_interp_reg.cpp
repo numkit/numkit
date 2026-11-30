@@ -82,8 +82,12 @@ Value splinePp(const Value &x, const Value &y, keel::Allocator *mr)
     keel::ArenaTemp scratch = keel::get_scratch(mr);
     const keel::usize nm1 = n - 1;
     auto coefs = Value::matrix(nm1, 4, ValueType::DOUBLE, mr);
-    (void)keel::interp::spline_pp_coefs({x.doubleData(), n}, {y.doubleData(), n},
-                                {coefs.doubleDataMut(), nm1 * 4}, scratch.allocator());
+    const keel::MutMatRef<keel::f64> coefsView(
+        keel::MutArrayRef<keel::f64>(coefs.doubleDataMut(), nm1 * 4), nm1, 4);
+    (void)keel::interp::spline_pp_coefs(
+        keel::ArrayRef<keel::f64>(x.doubleData(), n),
+        keel::ArrayRef<keel::f64>(y.doubleData(), n),
+        coefsView, scratch.allocator());
     return mkpp(x, coefs, mr);
 }
 
@@ -102,8 +106,12 @@ Value pchipPp(const Value &x, const Value &y, keel::Allocator *mr)
     keel::ArenaTemp scratch = keel::get_scratch(mr);
     const keel::usize nm1 = n - 1;
     auto coefs = Value::matrix(nm1, 4, ValueType::DOUBLE, mr);
-    (void)keel::interp::pchip_pp_coefs({x.doubleData(), n}, {y.doubleData(), n},
-                               {coefs.doubleDataMut(), nm1 * 4}, scratch.allocator());
+    const keel::MutMatRef<keel::f64> coefsView(
+        keel::MutArrayRef<keel::f64>(coefs.doubleDataMut(), nm1 * 4), nm1, 4);
+    (void)keel::interp::pchip_pp_coefs(
+        keel::ArrayRef<keel::f64>(x.doubleData(), n),
+        keel::ArrayRef<keel::f64>(y.doubleData(), n),
+        coefsView, scratch.allocator());
     return mkpp(x, coefs, mr);
 }
 
@@ -121,8 +129,12 @@ Value makimaPp(const Value &x, const Value &y, keel::Allocator *mr)
     keel::ArenaTemp scratch = keel::get_scratch(mr);
     const keel::usize nm1 = n - 1;
     auto coefs = Value::matrix(nm1, 4, ValueType::DOUBLE, mr);
-    (void)keel::interp::makima_pp_coefs({x.doubleData(), n}, {y.doubleData(), n},
-                                {coefs.doubleDataMut(), nm1 * 4}, scratch.allocator());
+    const keel::MutMatRef<keel::f64> coefsView(
+        keel::MutArrayRef<keel::f64>(coefs.doubleDataMut(), nm1 * 4), nm1, 4);
+    (void)keel::interp::makima_pp_coefs(
+        keel::ArrayRef<keel::f64>(x.doubleData(), n),
+        keel::ArrayRef<keel::f64>(y.doubleData(), n),
+        coefsView, scratch.allocator());
     return mkpp(x, coefs, mr);
 }
 

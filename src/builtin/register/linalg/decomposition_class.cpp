@@ -458,18 +458,18 @@ void solveLUCore(const T *lu, const keel::usize *perm, keel::usize n,
             for (keel::usize i = 0; i < n; ++i)
                 xcol[i] = bcol[perm[i]];
         }
-        trsm(MatrixSide::Left, MatrixUplo::Lower, MatrixTranspose::NoTrans,
-             MatrixDiag::Unit, n, nrhs, T(1), lu, n, X, n);
-        trsm(MatrixSide::Left, MatrixUplo::Upper, MatrixTranspose::NoTrans,
-             MatrixDiag::NonUnit, n, nrhs, T(1), lu, n, X, n);
+        blas::trsm(MatrixSide::Left, MatrixUplo::Lower, MatrixTranspose::NoTrans,
+                   MatrixDiag::Unit, n, nrhs, T(1), lu, n, X, n);
+        blas::trsm(MatrixSide::Left, MatrixUplo::Upper, MatrixTranspose::NoTrans,
+                   MatrixDiag::NonUnit, n, nrhs, T(1), lu, n, X, n);
     } else {
         // A' = U' * L' * P  =>  U' * L' * (P * X) = B
         keel::Array<T> Y(n * nrhs, scratchAlloc);
         keel::copy(B, B + n * nrhs, Y.begin());
-        trsm(MatrixSide::Left, MatrixUplo::Upper, MatrixTranspose::ConjTrans,
-             MatrixDiag::NonUnit, n, nrhs, T(1), lu, n, Y.data(), n);
-        trsm(MatrixSide::Left, MatrixUplo::Lower, MatrixTranspose::ConjTrans,
-             MatrixDiag::Unit, n, nrhs, T(1), lu, n, Y.data(), n);
+        blas::trsm(MatrixSide::Left, MatrixUplo::Upper, MatrixTranspose::ConjTrans,
+                   MatrixDiag::NonUnit, n, nrhs, T(1), lu, n, Y.data(), n);
+        blas::trsm(MatrixSide::Left, MatrixUplo::Lower, MatrixTranspose::ConjTrans,
+                   MatrixDiag::Unit, n, nrhs, T(1), lu, n, Y.data(), n);
         for (keel::usize col = 0; col < nrhs; ++col) {
             const T *ycol = Y.data() + col * n;
             T *xcol = X + col * n;
@@ -500,10 +500,10 @@ void solveFactorsTyped(const DecompositionFactors &f, bool conjTrans,
         // A = R' * R is Hermitian => op(A) = A for both NoTrans and ConjTrans.
         const auto &R = factorData1<T>(f);
         keel::copy(B, B + n * nrhs, X);
-        trsm(MatrixSide::Left, MatrixUplo::Upper, MatrixTranspose::ConjTrans,
-             MatrixDiag::NonUnit, n, nrhs, T(1), R.data(), n, X, n);
-        trsm(MatrixSide::Left, MatrixUplo::Upper, MatrixTranspose::NoTrans,
-             MatrixDiag::NonUnit, n, nrhs, T(1), R.data(), n, X, n);
+        blas::trsm(MatrixSide::Left, MatrixUplo::Upper, MatrixTranspose::ConjTrans,
+                   MatrixDiag::NonUnit, n, nrhs, T(1), R.data(), n, X, n);
+        blas::trsm(MatrixSide::Left, MatrixUplo::Upper, MatrixTranspose::NoTrans,
+                   MatrixDiag::NonUnit, n, nrhs, T(1), R.data(), n, X, n);
         return;
     }
     case DecompKind::LDL: {
@@ -515,15 +515,15 @@ void solveFactorsTyped(const DecompositionFactors &f, bool conjTrans,
         // A = L * diag(D) * L' is Hermitian => op(A) = A.
         const auto &L = factorData1<T>(f);
         keel::copy(B, B + n * nrhs, X);
-        trsm(MatrixSide::Left, MatrixUplo::Lower, MatrixTranspose::NoTrans,
-             MatrixDiag::Unit, n, nrhs, T(1), L.data(), n, X, n);
+        blas::trsm(MatrixSide::Left, MatrixUplo::Lower, MatrixTranspose::NoTrans,
+                   MatrixDiag::Unit, n, nrhs, T(1), L.data(), n, X, n);
         for (keel::usize col = 0; col < nrhs; ++col) {
             T *xcol = X + col * n;
             for (keel::usize i = 0; i < n; ++i)
                 xcol[i] = xcol[i] / T(f.vecR[i]);
         }
-        trsm(MatrixSide::Left, MatrixUplo::Lower, MatrixTranspose::ConjTrans,
-             MatrixDiag::Unit, n, nrhs, T(1), L.data(), n, X, n);
+        blas::trsm(MatrixSide::Left, MatrixUplo::Lower, MatrixTranspose::ConjTrans,
+                   MatrixDiag::Unit, n, nrhs, T(1), L.data(), n, X, n);
         return;
     }
     case DecompKind::Triangular: {
@@ -531,7 +531,7 @@ void solveFactorsTyped(const DecompositionFactors &f, bool conjTrans,
         keel::copy(B, B + n * nrhs, X);
         const MatrixUplo uplo = f.isUpper ? MatrixUplo::Upper : MatrixUplo::Lower;
         const MatrixTranspose tr = conjTrans ? MatrixTranspose::ConjTrans : MatrixTranspose::NoTrans;
-        trsm(MatrixSide::Left, uplo, tr, MatrixDiag::NonUnit, n, nrhs, T(1), tri.data(), n, X, n);
+        blas::trsm(MatrixSide::Left, uplo, tr, MatrixDiag::NonUnit, n, nrhs, T(1), tri.data(), n, X, n);
         return;
     }
     case DecompKind::PermutedTriangular: {
@@ -545,8 +545,8 @@ void solveFactorsTyped(const DecompositionFactors &f, bool conjTrans,
                 for (keel::usize i = 0; i < n; ++i)
                     ycol[i] = bcol[f.perm1[i]];
             }
-            trsm(MatrixSide::Left, MatrixUplo::Upper, MatrixTranspose::NoTrans,
-                 MatrixDiag::NonUnit, n, nrhs, T(1), tri.data(), n, Y.data(), n);
+            blas::trsm(MatrixSide::Left, MatrixUplo::Upper, MatrixTranspose::NoTrans,
+                       MatrixDiag::NonUnit, n, nrhs, T(1), tri.data(), n, Y.data(), n);
             for (keel::usize col = 0; col < nrhs; ++col) {
                 const T *ycol = Y.data() + col * n;
                 T *xcol = X + col * n;
@@ -561,8 +561,8 @@ void solveFactorsTyped(const DecompositionFactors &f, bool conjTrans,
                 for (keel::usize i = 0; i < n; ++i)
                     ycol[i] = bcol[f.perm2[i]];
             }
-            trsm(MatrixSide::Left, MatrixUplo::Upper, MatrixTranspose::ConjTrans,
-                 MatrixDiag::NonUnit, n, nrhs, T(1), tri.data(), n, Y.data(), n);
+            blas::trsm(MatrixSide::Left, MatrixUplo::Upper, MatrixTranspose::ConjTrans,
+                       MatrixDiag::NonUnit, n, nrhs, T(1), tri.data(), n, Y.data(), n);
             for (keel::usize col = 0; col < nrhs; ++col) {
                 const T *ycol = Y.data() + col * n;
                 T *xcol = X + col * n;
@@ -594,10 +594,10 @@ void solveFactorsTyped(const DecompositionFactors &f, bool conjTrans,
         if (r == 0 || m == 0)
             return;
         keel::Array<T> C(m * nrhs, scratchAlloc);
-        gemm(MatrixTranspose::ConjTrans, MatrixTranspose::NoTrans,
-             m, nrhs, m, T(1), Q.data(), m, B, m, T(0), C.data(), m);
-        trsm(MatrixSide::Left, MatrixUplo::Upper, MatrixTranspose::NoTrans,
-             MatrixDiag::NonUnit, r, nrhs, T(1), R.data(), m, C.data(), m);
+        blas::gemm(MatrixTranspose::ConjTrans, MatrixTranspose::NoTrans,
+                   m, nrhs, m, T(1), Q.data(), m, B, m, T(0), C.data(), m);
+        blas::trsm(MatrixSide::Left, MatrixUplo::Upper, MatrixTranspose::NoTrans,
+                   MatrixDiag::NonUnit, r, nrhs, T(1), R.data(), m, C.data(), m);
         for (keel::usize col = 0; col < nrhs; ++col) {
             const T *ccol = C.data() + col * m;
             T *xcol = X + col * n;
@@ -618,26 +618,26 @@ void solveFactorsTyped(const DecompositionFactors &f, bool conjTrans,
         keel::Array<T> C(r * nrhs, scratchAlloc);
         if (!conjTrans) {
             // X = V(:,0:r-1) * diag(1/S) * U(:,0:r-1)' * B
-            gemm(MatrixTranspose::ConjTrans, MatrixTranspose::NoTrans,
-                 r, nrhs, m, T(1), U.data(), m, B, m, T(0), C.data(), r);
+            blas::gemm(MatrixTranspose::ConjTrans, MatrixTranspose::NoTrans,
+                       r, nrhs, m, T(1), U.data(), m, B, m, T(0), C.data(), r);
             for (keel::usize col = 0; col < nrhs; ++col) {
                 T *ccol = C.data() + col * r;
                 for (keel::usize i = 0; i < r; ++i)
                     ccol[i] = ccol[i] / T(f.vecR[i]);
             }
-            gemm(MatrixTranspose::NoTrans, MatrixTranspose::NoTrans,
-                 n, nrhs, r, T(1), V.data(), n, C.data(), r, T(0), X, n);
+            blas::gemm(MatrixTranspose::NoTrans, MatrixTranspose::NoTrans,
+                       n, nrhs, r, T(1), V.data(), n, C.data(), r, T(0), X, n);
         } else {
             // A' = V * diag(S) * U'  =>  X = U(:,0:r-1) * diag(1/S) * V(:,0:r-1)' * B
-            gemm(MatrixTranspose::ConjTrans, MatrixTranspose::NoTrans,
-                 r, nrhs, n, T(1), V.data(), n, B, n, T(0), C.data(), r);
+            blas::gemm(MatrixTranspose::ConjTrans, MatrixTranspose::NoTrans,
+                       r, nrhs, n, T(1), V.data(), n, B, n, T(0), C.data(), r);
             for (keel::usize col = 0; col < nrhs; ++col) {
                 T *ccol = C.data() + col * r;
                 for (keel::usize i = 0; i < r; ++i)
                     ccol[i] = ccol[i] / T(f.vecR[i]);
             }
-            gemm(MatrixTranspose::NoTrans, MatrixTranspose::NoTrans,
-                 m, nrhs, r, T(1), U.data(), m, C.data(), r, T(0), X, m);
+            blas::gemm(MatrixTranspose::NoTrans, MatrixTranspose::NoTrans,
+                       m, nrhs, r, T(1), U.data(), m, C.data(), r, T(0), X, m);
         }
         return;
     }
@@ -834,10 +834,11 @@ keel::Arc<DecompositionFactors> buildFactorsTyped(const T *A, keel::usize m, kee
             return;
         keel::copy(src, src + n * n, d1.begin());
         keel::Array<keel::i32> piv(n, scratch.allocator());
-        bool nonsing = keel::linalg::lu_factor(d1.data(), n, piv.data(), n, n);
+        keel::MutMatRef<T> d1Mat(d1.as_mut_ref(), n, n);
+        bool nonsing = keel::linalg::lu_factor(d1Mat, piv.as_mut_ref()).is_ok();
         if (!nonsing) {
             keel::copy(src, src + n * n, d1.begin());
-            nonsing = keel::linalg::lu_factor_general(d1.data(), n, n, piv.data());
+            nonsing = keel::linalg::lu_factor_general(d1Mat, piv.as_mut_ref()).is_ok();
         }
         for (keel::usize i = 0; i < n; ++i)
             f->perm1[i] = i;
@@ -904,7 +905,8 @@ keel::Arc<DecompositionFactors> buildFactorsTyped(const T *A, keel::usize m, kee
                 H[j + i * n] = elemConj(val);
             }
         }
-        if (keel::linalg::cholesky_upper(H.data(), d1.data(), n) != 0) {
+        if (!keel::linalg::cholesky_upper(keel::MatRef<T>(H.as_ref(), n, n),
+                                          keel::MutMatRef<T>(d1.as_mut_ref(), n, n)).is_ok()) {
             throw Error("decomposition: Cholesky decomposition requires a symmetric positive-definite matrix",
                         0, 0, "decomposition", "", "numkit:decomposition:InvalidAForCholSPD");
         }
@@ -949,8 +951,12 @@ keel::Arc<DecompositionFactors> buildFactorsTyped(const T *A, keel::usize m, kee
 
         d1.resize(n * n);
         f->vecR.resize(n);
-        const keel::usize failIdx = keel::linalg::ldl_factor(H.data(), n, d1.data(), f->vecR.data(), scratch.allocator());
-        if (failIdx != 0) {
+        const keel::Error ldlErr = keel::linalg::ldl_factor(
+            keel::MatRef<T>(H.as_ref(), n, n),
+            keel::MutMatRef<T>(d1.as_mut_ref(), n, n),
+            f->vecR.as_mut_ref(),
+            scratch.allocator());
+        if (!ldlErr.is_ok()) {
             // Indefinite matrix requiring 2x2 Bunch-Kaufman pivot — fall back cleanly to LU on H.
             f->ldlUsesLUFallback = true;
             f->vecR.clear();
@@ -1066,7 +1072,12 @@ keel::Arc<DecompositionFactors> buildFactorsTyped(const T *A, keel::usize m, kee
             f->rankTol = hasUserRankTol ? userRankTol : 0.0;
             return f;
         }
-        keel::linalg::qr_pivoted(A, m, n, d1.data(), d2.data(), f->perm1.data(), scratch.allocator());
+        (void)keel::linalg::qr_pivoted(
+            keel::MatRef<T>(keel::ArrayRef<T>(A, m * n), m, n),
+            keel::MutMatRef<T>(d1.as_mut_ref(), m, m),
+            keel::MutMatRef<T>(d2.as_mut_ref(), m, n),
+            f->perm1.as_mut_ref(),
+            scratch.allocator());
         const keel::f64 r00 = elemAbs(d2[0]);
         const keel::f64 tol = hasUserRankTol
             ? userRankTol
@@ -1092,7 +1103,12 @@ keel::Arc<DecompositionFactors> buildFactorsTyped(const T *A, keel::usize m, kee
             f->rankTol = hasUserRankTol ? userRankTol : 0.0;
             return f;
         }
-        keel::linalg::svd_full(A, m, n, d1.data(), f->vecR.data(), d2.data(), scratch.allocator());
+        (void)keel::linalg::svd_full(
+            keel::MatRef<T>(keel::ArrayRef<T>(A, m * n), m, n),
+            keel::MutMatRef<T>(d1.as_mut_ref(), m, m),
+            f->vecR.as_mut_ref(),
+            keel::MutMatRef<T>(d2.as_mut_ref(), n, n),
+            scratch.allocator());
         const keel::f64 s0 = f->vecR[0];
         const keel::f64 tol = hasUserRankTol
             ? userRankTol

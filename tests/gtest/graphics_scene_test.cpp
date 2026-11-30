@@ -4,6 +4,7 @@
 // findobj/findall/allchild/ancestor/copyobj/reset, and SceneChangeLog.
 
 #include <keel/core.h>
+#include <keel/number.h>
 #include <numkit/core/reactive_session.hpp>
 #include <numkit/graphics/graphics_scene.hpp>
 #include "dual_engine_fixture.hpp"
@@ -1454,10 +1455,7 @@ TEST_P(GraphicsSceneTest, TextNonOverlap3DAndCustomFonts)
                 const keel::usize vStart = k + key.size();
                 const keel::usize vEnd = hdr.find('"', vStart);
                 if (vEnd == keel::kInvalidIndex) return 0.0;
-                keel::f64 val = 0.0;
-                const keel::String s = keel::String::from(hdr.substr(vStart, vEnd - vStart));
-                std::sscanf(s.c_str(), "%lf", &val);
-                return val;
+                return keel::parse_f64(hdr.substr(vStart, vEnd - vStart).trim()).value_or(0.0);
             };
             const keel::f64 x = attrNum(" x=\"");
             const keel::f64 y = attrNum(" y=\"");

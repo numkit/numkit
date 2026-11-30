@@ -160,13 +160,13 @@ Value tempname(FsContext &fs, keel::Allocator *mr)
     keel::String out = tempdir(fs, mr).toString();
     char hexBuf[32];
     out.append("tp");
-    out.append(keel::StringRef(hexBuf, keel::format_u64(hexBuf, sizeof(hexBuf), pid, 16, false)));
+    out.append(keel::format_u64_to(pid, 16, false, hexBuf));
     out.push_back('_');
-    out.append(keel::StringRef(hexBuf, keel::format_u64(hexBuf, sizeof(hexBuf), ns, 16, false)));
+    out.append(keel::format_u64_to(ns, 16, false, hexBuf));
     out.push_back('_');
-    out.append(keel::StringRef(hexBuf, keel::format_u64(hexBuf, sizeof(hexBuf), r, 16, false)));
+    out.append(keel::format_u64_to(r, 16, false, hexBuf));
     out.push_back('_');
-    out.append(keel::StringRef(hexBuf, keel::format_u64(hexBuf, sizeof(hexBuf), n, 16, false)));
+    out.append(keel::format_u64_to(n, 16, false, hexBuf));
     return charValue(mr, out.as_ref());
 }
 

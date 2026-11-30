@@ -164,7 +164,7 @@ void cumtrapz_reg(keel::ArrayRef<Value> args, keel::usize /*nargout*/, keel::Mut
     keel::f64 *dx = xMat.doubleDataMut();
     const bool xIsVec = x.dims().isVector() || x.isScalar();
     if (x.dims().rows() == rows && x.dims().cols() == cols) {
-        keel::copy_n(dx, xsrc, rows * cols);   // per-element
+        keel::copy_n(xsrc, rows * cols, dx);   // per-element
     } else if (xIsVec && dim == 2 && x.numel() == cols) {
         for (keel::usize c = 0; c < cols; ++c)
             for (keel::usize r = 0; r < rows; ++r) dx[c * rows + r] = xsrc[c];

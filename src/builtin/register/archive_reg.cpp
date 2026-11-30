@@ -212,8 +212,8 @@ static void addPathToZip(numkit::sys::VirtualFS &fs,
 
     keel::String bytes = fs.readFileBytes(fsPath);
     keel::ArrayRef<keel::u8> raw(reinterpret_cast<const keel::u8 *>(bytes.data()), bytes.size());
-    const keel::ErrorCode ec = zw.add_file(archiveRelPath, raw, 6);
-    if (ec != keel::ErrorCode::Ok) {
+    const keel::Error err = zw.add_file(archiveRelPath, raw, 6);
+    if (!err.is_ok()) {
         throw Error(keel::format("zip: failed to add '{}'", archiveRelPath),
                     0, 0, "zip", "", "numkit:zip:writeFailed");
     }

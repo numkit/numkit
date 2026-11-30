@@ -200,14 +200,14 @@ static bool sharedLibExistsInDir(keel::StringRef dir, keel::StringRef libName) {
     for (keel::StringRef ext : candidates) {
         keel::String leaf = keel::format("{}{}", libName, ext);
         keel::PathBuf cand;
-        keel::path_join_into(cand, dir, leaf);
+        keel::path_join_into(dir, leaf, cand);
         if (keel::fs_is_file(cand)) {
             return true;
         }
         if (!prefix.empty()) {
             keel::String libLeaf = keel::format("{}{}{}", prefix, libName, ext);
             keel::PathBuf libCand;
-            keel::path_join_into(libCand, dir, libLeaf);
+            keel::path_join_into(dir, libLeaf, libCand);
             if (keel::fs_is_file(libCand)) {
                 return true;
             }
@@ -293,14 +293,8 @@ bool PluginLoader::loadModule(keel::StringRef pathInput, keel::StringRef targetN
         if (const auto *fnPtr = reg.loadedInitFns.get(normPath)) {
             initFn = *fnPtr;
         } else {
-            keel::String lastErr;
             auto tryOpen = [&](keel::StringRef cand) -> keel::Result<keel::DynLib> {
-                keel::String err;
-                auto res = keel::DynLib::open(cand, keel::DynLibFlags::Global, &err);
-                if (res.is_err() && !err.empty()) {
-                    lastErr = keel::move(err);
-                }
-                return res;
+                return keel::DynLib::open(cand, keel::DynLibFlags::Global);
             };
 
             auto libRes = tryOpen(path);
@@ -327,7 +321,7 @@ bool PluginLoader::loadModule(keel::StringRef pathInput, keel::StringRef targetN
                 keel::String msg = keel::format(
                     "loadmodule: failed to load '{}': {}",
                     pathInput,
-                    lastErr.empty() ? keel::StringRef(keel::error_message(libRes.error())) : lastErr.as_ref());
+                    keel::error_message(libRes.error()));
                 throw numkit::Error(msg.c_str());
             }
 
