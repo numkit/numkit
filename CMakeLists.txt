@@ -170,7 +170,7 @@ if(NOT TARGET keel::http)
     FetchContent_Declare(
         keel_http
         GIT_REPOSITORY https://github.com/keelcpp/http.git
-        GIT_TAG        58785fee234bd2fc7d1fa96fe7037f768799b3c9
+        GIT_TAG        3d49b2c4a46518936743058ded4d63052dffe780
     )
     FetchContent_MakeAvailable(keel_http)
 endif()
@@ -198,7 +198,7 @@ if(NOT TARGET keel::font)
     FetchContent_Declare(
         keel_font
         GIT_REPOSITORY https://github.com/keelcpp/font.git
-        GIT_TAG        b7ca1be9460b1ae0b4d04bf28ed1726f59303438
+        GIT_TAG        5a1df8af8b64aac500f9ca17339e060fa8640c7d
     )
     FetchContent_MakeAvailable(keel_font)
 endif()

@@ -199,15 +199,13 @@ static bool sharedLibExistsInDir(keel::StringRef dir, keel::StringRef libName) {
     const keel::StringRef prefix = keel::dynlib_prefix();
     for (keel::StringRef ext : candidates) {
         keel::String leaf = keel::format("{}{}", libName, ext);
-        keel::PathBuf cand;
-        keel::path_join_into(dir, leaf, cand);
+        const keel::PathBuf cand = keel::path_join_buf(dir, leaf);
         if (keel::fs_is_file(cand)) {
             return true;
         }
         if (!prefix.empty()) {
             keel::String libLeaf = keel::format("{}{}{}", prefix, libName, ext);
-            keel::PathBuf libCand;
-            keel::path_join_into(dir, libLeaf, libCand);
+            const keel::PathBuf libCand = keel::path_join_buf(dir, libLeaf);
             if (keel::fs_is_file(libCand)) {
                 return true;
             }
