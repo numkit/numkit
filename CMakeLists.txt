@@ -198,7 +198,7 @@ if(NOT TARGET keel::font)
     FetchContent_Declare(
         keel_font
         GIT_REPOSITORY https://github.com/keelcpp/font.git
-        GIT_TAG        5a1df8af8b64aac500f9ca17339e060fa8640c7d
+        GIT_TAG        6045f3035f3efc82f9867178169508aa3d38fa4e
     )
     FetchContent_MakeAvailable(keel_font)
 endif()
