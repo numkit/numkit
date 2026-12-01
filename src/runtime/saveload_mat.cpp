@@ -24,6 +24,14 @@
 
 namespace numkit::runtime {
 
+struct SaveMatFlags {
+    keel::i32 matVersion = 5;
+    bool explicitVersion = false;
+    bool noCompression = false;
+    bool appendMode = false;
+    keel::String structVarName;
+};
+
 namespace {
 
 Value createMatrix(const Dims &dims, ValueType vt, keel::Allocator *mr)
@@ -195,7 +203,18 @@ keel::matfile::MatArray valueToMatArray(const Value &v, keel::Allocator *alloc)
     }
 
     if (v.type() == ValueType::CHAR) {
-        return keel::matfile::MatArray::from_ascii(dimsRef, keel::StringRef(v.charData(), numElems), alloc);
+        const keel::StringRef rawStr(v.charData(), numElems);
+        if (nd == 2 && dimsBuf[0] == 1) {
+            bool nonAscii = false;
+            for (keel::usize i = 0; i < numElems; ++i) {
+                if (keel::as<keel::u8>(rawStr[i]) >= 0x80u) {
+                    nonAscii = true;
+                    break;
+                }
+            }
+            if (nonAscii) return keel::matfile::MatArray::from_utf8(rawStr, alloc);
+        }
+        return keel::matfile::MatArray::from_ascii(dimsRef, rawStr, alloc);
     }
 
     if (v.type() == ValueType::COMPLEX) {
@@ -320,10 +339,77 @@ Value matArrayToValue(const keel::matfile::MatArray &arr, keel::Allocator *mr)
         return Value::objectArray(className, shape, keel::move(states), false, mr);
     }
 
+    if (arr.kind == keel::matfile::MatClass::Sparse) {
+        const keel::usize nrows = shape.rows();
+        const keel::usize ncols = shape.cols();
+        if (!arr.composite || arr.composite->sparse_jc.size() < ncols + 1u) {
+            return createMatrix(shape, ValueType::DOUBLE, mr);
+        }
+        const auto &ir = arr.composite->sparse_ir;
+        const auto &jc = arr.composite->sparse_jc;
+        const keel::usize nnz = keel::as<keel::usize>(jc[ncols]);
+        const bool isLogicalSparse = (nnz > 0u && arr.data.size() == nnz && !arr.is_complex);
+
+        if (isLogicalSparse) {
+            Value result = createMatrix(shape, ValueType::LOGICAL, mr);
+            keel::u8 *dst = result.logicalDataMut();
+            for (keel::usize col = 0u; col < ncols; ++col) {
+                for (keel::u32 k = jc[col]; k < jc[col + 1u] && keel::as<keel::usize>(k) < ir.size(); ++k) {
+                    const keel::usize row = keel::as<keel::usize>(ir[keel::as<keel::usize>(k)]);
+                    if (row < nrows) dst[col * nrows + row] = (arr.data[keel::as<keel::usize>(k)] != 0u) ? 1u : 0u;
+                }
+            }
+            return result;
+        }
+
+        if (arr.is_complex) {
+            Value result = createComplexMatrix(shape, mr);
+            keel::c64 *dst = result.complexDataMut();
+            const auto *rePtr = reinterpret_cast<const keel::f64 *>(arr.data.data());
+            const auto *imPtr = reinterpret_cast<const keel::f64 *>(arr.imag_data.data());
+            const keel::usize reCnt = arr.data.size() / sizeof(keel::f64);
+            const keel::usize imCnt = arr.imag_data.size() / sizeof(keel::f64);
+            for (keel::usize col = 0u; col < ncols; ++col) {
+                for (keel::u32 k = jc[col]; k < jc[col + 1u] && keel::as<keel::usize>(k) < ir.size(); ++k) {
+                    const keel::usize ki = keel::as<keel::usize>(k);
+                    const keel::usize row = keel::as<keel::usize>(ir[ki]);
+                    if (row < nrows) {
+                        dst[col * nrows + row] = keel::c64((ki < reCnt) ? rePtr[ki] : 0.0,
+                                                           (ki < imCnt) ? imPtr[ki] : 0.0);
+                    }
+                }
+            }
+            return result;
+        }
+
+        Value result = createMatrix(shape, ValueType::DOUBLE, mr);
+        keel::f64 *dst = result.doubleDataMut();
+        const auto *rePtr = reinterpret_cast<const keel::f64 *>(arr.data.data());
+        const keel::usize reCnt = arr.data.size() / sizeof(keel::f64);
+        for (keel::usize col = 0u; col < ncols; ++col) {
+            for (keel::u32 k = jc[col]; k < jc[col + 1u] && keel::as<keel::usize>(k) < ir.size(); ++k) {
+                const keel::usize ki = keel::as<keel::usize>(k);
+                const keel::usize row = keel::as<keel::usize>(ir[ki]);
+                if (row < nrows && ki < reCnt) dst[col * nrows + row] = rePtr[ki];
+            }
+        }
+        return result;
+    }
+
     if (arr.kind == keel::matfile::MatClass::Char) {
+        const auto u16s = arr.as_utf16();
+        if (shape.ndims() == 2 && shape.rows() == 1) {
+            bool nonAscii = false;
+            for (keel::usize i = 0; i < u16s.size(); ++i) {
+                if (u16s[i] >= 0x80u) {
+                    nonAscii = true;
+                    break;
+                }
+            }
+            if (nonAscii) return Value::fromString(arr.to_utf8(mr), mr);
+        }
         Value result = createMatrix(shape, ValueType::CHAR, mr);
         char *out = result.charDataMut();
-        const auto u16s = arr.as_utf16();
         const keel::usize n = keel::min(numElems, u16s.size());
         for (keel::usize i = 0; i < n; ++i) out[i] = keel::as<char>(u16s[i] & 0xFFu);
         return result;
@@ -357,43 +443,90 @@ Value matArrayToValue(const keel::matfile::MatArray &arr, keel::Allocator *mr)
 void saveMat(Engine &engine, Environment &env,
              keel::StringRef filename,
              keel::ArrayRef<keel::String> varnames,
-             keel::i32 matVersion)
+             const SaveMatFlags &flags)
 {
     auto resolved = engine.resolvePath(filename);
     if (!resolved.fs)
         throw Error(keel::format("save: cannot resolve '{}'", filename));
 
-    keel::Array<keel::String> names;
-    if (varnames.empty()) {
-        names = env.localNames();
-    } else {
-        names.reserve(varnames.size());
-        for (const auto &vn : varnames) names.push_back(vn.clone());
+    keel::Allocator *mr = engine.allocator();
+    keel::Array<keel::matfile::MatVar> vars(mr);
+
+    keel::matfile::MatVersion targetVer = keel::matfile::MatVersion::V6;
+    if (flags.matVersion == 4) {
+        targetVer = keel::matfile::MatVersion::V4;
+    } else if (flags.matVersion == 7) {
+        targetVer = keel::matfile::MatVersion::V7;
+    } else if (flags.matVersion == 73) {
+        targetVer = keel::matfile::MatVersion::V73;
     }
 
-    keel::ArenaTemp scratch = keel::get_scratch(engine.allocator());
-    keel::Array<keel::matfile::MatVar> vars(scratch.allocator());
-    vars.reserve(names.size());
-    for (const auto &nm : names) {
-        Value *v = env.get(nm);
-        if (!v) throw Error(keel::format("save: variable '{}' not found", nm));
-        vars.push_back(keel::matfile::MatVar(nm.clone(scratch.allocator()),
-                                    valueToMatArray(*v, scratch.allocator())));
+    // If `-append` is requested and the destination `.mat` file already exists, load & merge!
+    if (flags.appendMode && resolved.fs->exists(resolved.path.as_ref())) {
+        try {
+            keel::String existingBytes = resolved.fs->readFileBytes(resolved.path);
+            keel::matfile::MatReadOptions ropts;
+            ropts.max_rank = keel::as<keel::usize>(Dims::kMaxRank);
+            auto prev = keel::matfile::decode(
+                keel::ByteRef(reinterpret_cast<const keel::u8 *>(existingBytes.data()), existingBytes.size()),
+                ropts, mr);
+            if (prev.is_ok()) {
+                if (!flags.explicitVersion) targetVer = prev->version;
+                vars = keel::move(prev->vars);
+            }
+        } catch (...) {
+            // Fall through to fresh file write if unreadable
+        }
+    }
+
+    auto upsertVar = [&](keel::StringRef nm, const Value &val) {
+        keel::matfile::MatArray encodedVal = valueToMatArray(val, mr);
+        for (keel::usize k = 0; k < vars.size(); ++k) {
+            if (vars[k].name.as_ref() == nm) {
+                vars[k].value = keel::move(encodedVal);
+                return;
+            }
+        }
+        vars.push_back(keel::matfile::MatVar(keel::String::from(nm, mr), keel::move(encodedVal)));
+    };
+
+    if (!flags.structVarName.empty()) {
+        Value *sv = env.get(flags.structVarName);
+        if (!sv || !sv->isStruct() || sv->numel() != 1) {
+            throw Error(keel::format("save: '{}' is not a scalar struct", flags.structVarName));
+        }
+        if (varnames.empty()) {
+            const auto &fnames = sv->fieldNamesInOrder();
+            for (const auto &fn : fnames) upsertVar(fn.as_ref(), sv->field(fn));
+        } else {
+            for (const auto &fn : varnames) {
+                if (!sv->hasField(fn)) throw Error(keel::format("save: field '{}' not found", fn));
+                upsertVar(fn.as_ref(), sv->field(fn));
+            }
+        }
+    } else {
+        keel::Array<keel::String> names;
+        if (varnames.empty()) {
+            names = env.localNames();
+        } else {
+            names.reserve(varnames.size());
+            for (const auto &vn : varnames) names.push_back(vn.clone());
+        }
+        for (const auto &nm : names) {
+            Value *v = env.get(nm);
+            if (!v) throw Error(keel::format("save: variable '{}' not found", nm));
+            upsertVar(nm.as_ref(), *v);
+        }
     }
 
     keel::matfile::MatWriteOptions opts;
-    if (matVersion == 4) {
-        opts.version = keel::matfile::MatVersion::V4;
-    } else if (matVersion == 7) {
-        opts.version = keel::matfile::MatVersion::V7;
-    } else {
-        opts.version = keel::matfile::MatVersion::V6;
-    }
+    opts.version = targetVer;
+    if (flags.noCompression) opts.compression_level = 0;
 
     auto encoded = keel::matfile::encode(
         keel::ArrayRef<keel::matfile::MatVar>(vars.data(), vars.size()),
         opts,
-        scratch.allocator());
+        mr);
     if (!encoded.is_ok()) {
         throw Error("save: failed to encode .mat file");
     }
@@ -408,6 +541,7 @@ void saveMat(Engine &engine, Environment &env,
 
 void loadMat(Engine &engine, Environment &env,
              keel::StringRef filename,
+             keel::ArrayRef<keel::String> varnames,
              keel::usize nargout, keel::MutArrayRef<Value> outs)
 {
     keel::Allocator *mr = engine.allocator();
@@ -422,17 +556,16 @@ void loadMat(Engine &engine, Environment &env,
         throw Error(keel::format("load: {}", e.what()));
     }
 
-    if (bytes.size() < 16)
+    if (bytes.size() < 8)
         throw Error("load: file too short or empty");
 
-    keel::ArenaTemp scratch = keel::get_scratch(mr);
     keel::matfile::MatReadOptions opts;
     opts.max_rank = keel::as<keel::usize>(Dims::kMaxRank);
 
     auto decoded = keel::matfile::decode(
         keel::ByteRef(reinterpret_cast<const keel::u8 *>(bytes.data()), bytes.size()),
         opts,
-        scratch.allocator());
+        mr);
     if (!decoded.is_ok()) {
         throw Error("load: invalid or corrupted .mat file");
     }
@@ -444,6 +577,16 @@ void loadMat(Engine &engine, Environment &env,
     for (keel::usize i = 0; i < file.vars.size(); ++i) {
         const auto &var = file.vars[i];
         if (var.name.empty()) continue;
+        if (!varnames.empty()) {
+            bool requested = false;
+            for (const auto &req : varnames) {
+                if (req.as_ref() == var.name.as_ref()) {
+                    requested = true;
+                    break;
+                }
+            }
+            if (!requested) continue;
+        }
         Value val = matArrayToValue(var.value, mr);
         if (nargout > 0) {
             if (!outs.empty()) asStruct.setField(0, var.name, keel::move(val));

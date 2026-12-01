@@ -63,6 +63,34 @@ if(NOT TARGET numkit_ops)
     endif()
 endif()
 
+# ── Dependency: keel::hdf5 ───────────────────────────────────────────────
+if(NOT TARGET keel::hdf5)
+    find_package(keel_hdf5 QUIET CONFIG)
+    if(TARGET keel::keel_hdf5 AND NOT TARGET keel::hdf5)
+        add_library(keel::hdf5 ALIAS keel::keel_hdf5)
+    endif()
+endif()
+if(NOT TARGET keel::hdf5)
+    if(NOT DEFINED FETCHCONTENT_SOURCE_DIR_KEEL_HDF5)
+        if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../../../keelcpp/hdf5/CMakeLists.txt")
+            set(FETCHCONTENT_SOURCE_DIR_KEEL_HDF5
+                "${CMAKE_CURRENT_SOURCE_DIR}/../../../keelcpp/hdf5"
+                CACHE PATH "")
+        elseif(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../../keelcpp/hdf5/CMakeLists.txt")
+            set(FETCHCONTENT_SOURCE_DIR_KEEL_HDF5
+                "${CMAKE_CURRENT_SOURCE_DIR}/../../keelcpp/hdf5"
+                CACHE PATH "")
+        endif()
+    endif()
+    set(KEEL_HDF5_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+    FetchContent_Declare(
+        keel_hdf5
+        GIT_REPOSITORY https://github.com/keelcpp/hdf5.git
+        GIT_TAG        baab4cdd5830e32ba52b6498766a75c48f6ba84f
+    )
+    FetchContent_MakeAvailable(keel_hdf5)
+endif()
+
 # ── Dependency: keel::matfile ────────────────────────────────────────────
 if(NOT TARGET keel::matfile)
     find_package(keel_matfile QUIET CONFIG)
@@ -86,7 +114,7 @@ if(NOT TARGET keel::matfile)
     FetchContent_Declare(
         keel_matfile
         GIT_REPOSITORY https://github.com/keelcpp/matfile.git
-        GIT_TAG        fb160d6a548b4b70c621961b100ad95ee891e3cc
+        GIT_TAG        91da0279b6a65b6f8f9ecb6f6ca60df9c04e3821
     )
     FetchContent_MakeAvailable(keel_matfile)
 endif()
@@ -272,6 +300,7 @@ target_link_libraries(numkit
         numkit_sys
         numkit_ops
     PRIVATE
+        keel::hdf5
         keel::matfile
         keel::compress
         keel::crypto
@@ -360,6 +389,7 @@ if(NUMKIT_BUILD_TESTS)
         tests/gtest/wave4_perf_and_debloat_test.cpp
         tests/gtest/wave5_production_hardening_test.cpp
         tests/gtest/ide_session_test.cpp
+        tests/gtest/hdf5_test.cpp
     )
 
     add_executable(numkit_gtest ${NUMKIT_TEST_SOURCES})

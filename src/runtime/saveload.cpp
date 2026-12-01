@@ -30,16 +30,38 @@ void loadAscii(Engine &engine, Environment &env,
                keel::StringRef filename,
                keel::usize nargout, keel::MutArrayRef<Value> outs);
 
+struct SaveMatFlags {
+    keel::i32 matVersion = 5;
+    bool explicitVersion = false;
+    bool noCompression = false;
+    bool appendMode = false;
+    keel::String structVarName;
+};
+
 void saveMat(Engine &engine, Environment &env,
              keel::StringRef filename,
              keel::ArrayRef<keel::String> varnames,
-             keel::i32 matVersion);
+             const SaveMatFlags &flags);
 
 void loadMat(Engine &engine, Environment &env,
              keel::StringRef filename,
+             keel::ArrayRef<keel::String> varnames,
              keel::usize nargout, keel::MutArrayRef<Value> outs);
 
 namespace {
+
+bool extractScalarTextArg(const Value &v, keel::String &out)
+{
+    if (v.isChar()) {
+        out = v.toString();
+        return true;
+    }
+    if (v.isString() && v.numel() == 1) {
+        out = v.stringElem(0);
+        return true;
+    }
+    return false;
+}
 
 bool endsWithIgnoreCase(keel::StringRef s, keel::StringRef suffix)
 {
@@ -62,36 +84,41 @@ bool endsWithIgnoreCase(keel::StringRef s, keel::StringRef suffix)
 
 void save(Engine &engine, Environment &env, keel::ArrayRef<Value> args)
 {
-    if (args.empty() || !args[0].isChar())
+    keel::String filename;
+    if (args.empty() || !extractScalarTextArg(args[0], filename))
         throw Error("save: filename required");
     engine.syncFrameToEnv(&env);
-    keel::String filename = args[0].toString();
 
     // Three-way mode pick: explicit flag wins; otherwise extension hint;
     // otherwise MATLAB default (binary mat).
     enum class Mode { Auto, Ascii, Mat };
     Mode mode = Mode::Auto;
     // matVersion follows MATLAB-flag convention: 4 = MAT4, 5/6 = MAT5,
-    // 7 = MAT5 + zlib. `-mat` alone (no version suffix) defaults to 5.
+    // 7 = MAT5 + zlib, 73 = MAT 7.3 (HDF5). `-mat` alone defaults to 5.
     // Whichever `-vN` appears last wins (mirrors MATLAB).
-    keel::i32 matVersion = 5;
+    SaveMatFlags matFlags{};
+    matFlags.matVersion = 5;
 
     keel::ArenaTemp scratch = keel::get_scratch(engine.allocator());
     keel::Array<keel::String> varnames(scratch.allocator());
     for (keel::usize i = 1; i < args.size(); ++i) {
-        if (!args[i].isChar())
+        keel::String s;
+        if (!extractScalarTextArg(args[i], s))
             continue;
-        keel::String s = args[i].toString();
         if (s == "-ascii") { mode = Mode::Ascii; continue; }
         if (s == "-mat") { mode = Mode::Mat; continue; }
-        if (s == "-v4") { mode = Mode::Mat; matVersion = 4; continue; }
-        if (s == "-v6") { mode = Mode::Mat; matVersion = 6; continue; }
-        if (s == "-v7") { mode = Mode::Mat; matVersion = 7; continue; }
-        if (s == "-v7.3")
-            throw Error("save: -v7.3 (HDF5) is not supported in this build");
-        if (s == "-append" || s == "-nocompression" || s == "-struct") {
-            // accepted no-ops for now; -append is binary-only in MATLAB.
-            if (s == "-append") mode = Mode::Mat;
+        if (s == "-v4") { mode = Mode::Mat; matFlags.matVersion = 4; matFlags.explicitVersion = true; continue; }
+        if (s == "-v6") { mode = Mode::Mat; matFlags.matVersion = 6; matFlags.explicitVersion = true; continue; }
+        if (s == "-v7") { mode = Mode::Mat; matFlags.matVersion = 7; matFlags.explicitVersion = true; continue; }
+        if (s == "-v7.3") { mode = Mode::Mat; matFlags.matVersion = 73; matFlags.explicitVersion = true; continue; }
+        if (s == "-nocompression") { mode = Mode::Mat; matFlags.noCompression = true; continue; }
+        if (s == "-append") { mode = Mode::Mat; matFlags.appendMode = true; continue; }
+        if (s == "-struct") {
+            mode = Mode::Mat;
+            if (i + 1 >= args.size() || !extractScalarTextArg(args[i + 1], matFlags.structVarName)) {
+                throw Error("save: -struct requires a struct variable name");
+            }
+            ++i;
             continue;
         }
         if (!s.empty() && s.front() == '-')
@@ -108,10 +135,12 @@ void save(Engine &engine, Environment &env, keel::ArrayRef<Value> args)
         } else {
             mode = Mode::Ascii;
         }
+    } else if (mode == Mode::Mat && filename.find('.') == keel::kInvalidIndex) {
+        filename.append(".mat");
     }
 
     if (mode == Mode::Mat) {
-        saveMat(engine, env, filename.as_ref(), varnames.as_ref(), matVersion);
+        saveMat(engine, env, filename.as_ref(), varnames.as_ref(), matFlags);
     } else {
         saveAscii(engine, env, filename.as_ref(), varnames.as_ref());
     }
@@ -120,23 +149,25 @@ void save(Engine &engine, Environment &env, keel::ArrayRef<Value> args)
 void load(Engine &engine, Environment &env, keel::ArrayRef<Value> args,
           keel::usize nargout, keel::MutArrayRef<Value> outs)
 {
-    if (args.empty() || !args[0].isChar())
+    keel::String filename;
+    if (args.empty() || !extractScalarTextArg(args[0], filename))
         throw Error("load: filename required");
-    keel::String filename = args[0].toString();
 
     enum class Mode { Auto, Ascii, Mat };
     Mode mode = Mode::Auto;
+    keel::ArenaTemp scratch = keel::get_scratch(engine.allocator());
+    keel::Array<keel::String> varnames(scratch.allocator());
     for (keel::usize i = 1; i < args.size(); ++i) {
-        if (!args[i].isChar()) continue;
-        keel::String s = args[i].toString();
+        keel::String s;
+        if (!extractScalarTextArg(args[i], s)) continue;
         if (s == "-ascii") { mode = Mode::Ascii; continue; }
-        if (s == "-mat" || s == "-v4" || s == "-v6" || s == "-v7") {
-            mode = Mode::Mat; continue;
+        if (s == "-mat" || s == "-v4" || s == "-v6" || s == "-v7" || s == "-v7.3") {
+            mode = Mode::Mat;
+            continue;
         }
-        if (s == "-v7.3")
-            throw Error("load: -v7.3 (HDF5) is not supported in this build");
         if (!s.empty() && s.front() == '-')
             throw Error(keel::format("load: unsupported flag '{}'", s));
+        varnames.push_back(keel::move(s));
     }
 
     auto fileExists = [&](keel::StringRef cand) -> bool {
@@ -182,7 +213,7 @@ void load(Engine &engine, Environment &env, keel::ArrayRef<Value> args,
         mode = endsWithIgnoreCase(filename.as_ref(), ".mat") ? Mode::Mat : Mode::Ascii;
 
     if (mode == Mode::Mat) {
-        loadMat(engine, env, filename.as_ref(), nargout, outs);
+        loadMat(engine, env, filename.as_ref(), varnames.as_ref(), nargout, outs);
     } else {
         loadAscii(engine, env, filename.as_ref(), nargout, outs);
     }
