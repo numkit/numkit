@@ -37,7 +37,8 @@ struct ResolvedSubscript {
         return currentMax;
     }
 
-    static ResolvedSubscript resolve(const Value &idx, keel::usize dimSize) {
+    static ResolvedSubscript resolve(const Value &idx, keel::usize dimSize,
+                                     keel::Allocator *alloc = nullptr) {
         ResolvedSubscript r;
         if (idx.isChar() && idx.numel() == 1 && idx.charData()[0] == ':') {
             r.isColon = true;
@@ -53,12 +54,13 @@ struct ResolvedSubscript {
             r.count = 1;
             return r;
         }
-        r.vec = Value::resolveIndices(idx, dimSize);
+        r.vec = Value::resolveIndices(idx, dimSize, alloc);
         r.count = r.vec.size();
         return r;
     }
 
-    static ResolvedSubscript resolveUnchecked(const Value &idx) {
+    static ResolvedSubscript resolveUnchecked(const Value &idx,
+                                              keel::Allocator *alloc = nullptr) {
         ResolvedSubscript r;
         if (idx.isChar() && idx.numel() == 1 && idx.charData()[0] == ':') {
             r.isColon = true;
@@ -70,7 +72,7 @@ struct ResolvedSubscript {
             r.count = 1;
             return r;
         }
-        r.vec = Value::resolveIndicesUnchecked(idx);
+        r.vec = Value::resolveIndicesUnchecked(idx, alloc);
         r.count = r.vec.size();
         return r;
     }

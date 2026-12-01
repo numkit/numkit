@@ -15,6 +15,7 @@
 #include <numkit/core/engine.hpp>
 #include "core/engine/stack_guard.hpp"
 #include <numkit/value/index.hpp>
+#include <numkit/value/shape_ops.hpp>
 #include "core/tree_walker/tree_walker_internal.hpp"
 
 namespace numkit {
@@ -765,11 +766,40 @@ void TreeWalker::execIndexedAssign(const ASTNode *lhs, const Value &rhs, Environ
             }
         }
 
-        auto indices = resolveIndex(lhs->children[1].get(), *var, 0, 1, env);
+        const ASTNode *sub1 = lhs->children[1].get();
+        if (sub1->type == NodeType::COLON_EXPR && sub1->children.empty()) {
+            var->indexSet(nullptr, var->numel(), rhs);
+            return;
+        }
+
+        Value idxVal;
+        {
+            IndexContextGuard guard(indexContextStack_, {var, 0, 1});
+            idxVal = execNode(sub1, env);
+        }
+        if (idxVal.isChar() && idxVal.asStringRef() == ":") {
+            var->indexSet(nullptr, var->numel(), rhs);
+            return;
+        }
+        if (idxVal.isLogical()) {
+            var->logicalIndexSet(idxVal.logicalData(), idxVal.numel(), rhs, engine_.mr_);
+            return;
+        }
+        if (!idxVal.isNumeric() && !idxVal.isChar()) {
+            auto msg = keel::format("Invalid index type: {}", mtypeName(idxVal.type()));
+            throw numkit::Error(msg.c_str());
+        }
+        auto indices = Value::resolveIndicesUnchecked(idxVal, engine_.mr_);
         if (!rhs.isScalar() && rhs.numel() != indices.size())
-            throw numkit::Error("Subscripted assignment dimension mismatch");
-        for (auto idx : indices)
-            var->ensureSize(idx, engine_.mr_);
+            throw numkit::Error(
+                "Unable to perform assignment because the left and right sides have a different number of elements");
+        if (!indices.empty()) {
+            keel::usize maxIdx = 0;
+            for (keel::usize idx : indices)
+                maxIdx = keel::max(maxIdx, idx);
+            if (var->isEmpty() || maxIdx >= var->numel())
+                var->ensureSize(maxIdx, engine_.mr_);
+        }
         var->indexSet(indices.data(), indices.size(), rhs);
     } else if (nargs == 2) {
         // ── scalar fast path: M(i,j) = scalar ──
@@ -792,10 +822,14 @@ void TreeWalker::execIndexedAssign(const ASTNode *lhs, const Value &rhs, Environ
         bool riIsColon = (rSub->type == NodeType::COLON_EXPR && rSub->children.empty());
         bool ciIsColon = (cSub->type == NodeType::COLON_EXPR && cSub->children.empty());
 
-        auto rowIdx = riIsColon ? keel::Array<keel::usize>() : resolveIndex(rSub, *var, 0, 2, env);
-        auto colIdx = ciIsColon ? keel::Array<keel::usize>() : resolveIndex(cSub, *var, 1, 2, env);
+        auto rowIdx = riIsColon ? keel::Array<keel::usize>(engine_.mr_) : resolveIndex(rSub, *var, 0, 2, env);
+        auto colIdx = ciIsColon ? keel::Array<keel::usize>(engine_.mr_) : resolveIndex(cSub, *var, 1, 2, env);
 
-        keel::usize maxR = var->dims().rows(), maxC = var->dims().cols();
+        const keel::usize curRows = var->dims().rows();
+        const keel::usize curColDim = var->dims().ndim() > 2
+            ? (curRows > 0 ? var->dims().numel() / curRows : var->dims().cols())
+            : var->dims().cols();
+        keel::usize maxR = curRows, maxC = curColDim;
         for (auto r : rowIdx)
             maxR = keel::max(maxR, r + 1);
         for (auto c : colIdx)
@@ -813,15 +847,20 @@ void TreeWalker::execIndexedAssign(const ASTNode *lhs, const Value &rhs, Environ
         const keel::usize target2D = (riIsColon ? maxR : rowIdx.size())
                               * (ciIsColon ? maxC : colIdx.size());
         if (!rhs.isScalar() && rhs.numel() != target2D)
-            throw numkit::Error("Subscripted assignment dimension mismatch");
-        if (maxR > var->dims().rows() || maxC > var->dims().cols())
+            throw numkit::Error(
+                "Unable to perform assignment because the left and right sides have a different number of elements");
+        if (maxR > curRows || maxC > curColDim)
             var->resize(maxR, maxC, engine_.mr_);
 
-        if (riIsColon) rowIdx = resolveIndex(rSub, *var, 0, 2, env);
-        if (ciIsColon) colIdx = resolveIndex(cSub, *var, 1, 2, env);
+        const keel::usize finalRows = var->dims().rows();
+        const keel::usize finalCols = var->dims().ndim() > 2
+            ? (finalRows > 0 ? var->dims().numel() / finalRows : var->dims().cols())
+            : var->dims().cols();
 
-        var->indexSet2D(rowIdx.data(), rowIdx.size(),
-                        colIdx.data(), colIdx.size(), rhs);
+        var->indexSet2D(riIsColon ? nullptr : rowIdx.data(),
+                        riIsColon ? finalRows : rowIdx.size(),
+                        ciIsColon ? nullptr : colIdx.data(),
+                        ciIsColon ? finalCols : colIdx.size(), rhs);
     } else if (nargs == 3) {
         // ── scalar fast path: A(r,c,p) = scalar ──
         if (rhs.isScalar()) {
@@ -848,80 +887,89 @@ void TreeWalker::execIndexedAssign(const ASTNode *lhs, const Value &rhs, Environ
         bool ciColon = (cSub->type == NodeType::COLON_EXPR && cSub->children.empty());
         bool piColon = (pSub->type == NodeType::COLON_EXPR && pSub->children.empty());
 
-        auto rowIdx = riColon ? keel::Array<keel::usize>() : resolveIndex(rSub, *var, 0, 3, env);
-        auto colIdx = ciColon ? keel::Array<keel::usize>() : resolveIndex(cSub, *var, 1, 3, env);
-        auto pageIdx = piColon ? keel::Array<keel::usize>() : resolveIndex(pSub, *var, 2, 3, env);
+        auto rowIdx = riColon ? keel::Array<keel::usize>(engine_.mr_) : resolveIndex(rSub, *var, 0, 3, env);
+        auto colIdx = ciColon ? keel::Array<keel::usize>(engine_.mr_) : resolveIndex(cSub, *var, 1, 3, env);
+        auto pageIdx = piColon ? keel::Array<keel::usize>(engine_.mr_) : resolveIndex(pSub, *var, 2, 3, env);
 
-        keel::usize maxR = var->dims().rows(), maxC = var->dims().cols(), maxP = var->dims().pages();
+        keel::usize need3[3] = {var->dims().rows(), var->dims().cols(), var->dims().pages()};
         for (auto r : rowIdx)
-            maxR = keel::max(maxR, r + 1);
+            need3[0] = keel::max(need3[0], r + 1);
         for (auto c : colIdx)
-            maxC = keel::max(maxC, c + 1);
+            need3[1] = keel::max(need3[1], c + 1);
         for (auto p : pageIdx)
-            maxP = keel::max(maxP, p + 1);
-        if (var->isEmpty() && (!rhs.isScalar() || (var->dims().rows() == 0 && var->dims().cols() == 0 && !rhs.isEmpty()))) {
-            const keel::i32 nColons = (riColon ? 1 : 0) + (ciColon ? 1 : 0) + (piColon ? 1 : 0);
-            const keel::usize nonColonProd = (riColon ? 1 : rowIdx.size())
-                                      * (ciColon ? 1 : colIdx.size())
-                                      * (piColon ? 1 : pageIdx.size());
-            if (nColons == 1 && nonColonProd == 1 && rhs.dims().isVector()) {
-                if (riColon) maxR = rhs.numel();
-                else if (ciColon) maxC = rhs.numel();
-                else if (piColon) maxP = rhs.numel();
-            } else if (riColon && ciColon && piColon) {
-                maxR = rhs.dims().rows();
-                maxC = rhs.dims().cols();
-                maxP = rhs.dims().pages();
-            } else if (nColons > 0) {
-                keel::usize rCursor = 0;
-                keel::i32 colonsLeft = nColons;
-                auto nextRhsDim = [&]() -> keel::usize {
-                    while (rCursor < keel::as<keel::usize>(rhs.dims().ndim())
-                           && rhs.dims().dim(keel::as<keel::i32>(rCursor)) == 1
-                           && (keel::as<keel::usize>(rhs.dims().ndim()) - rCursor) > keel::as<keel::usize>(colonsLeft)) {
-                        ++rCursor;
-                    }
-                    --colonsLeft;
-                    return (rCursor < keel::as<keel::usize>(rhs.dims().ndim()))
-                               ? rhs.dims().dim(keel::as<keel::i32>(rCursor++))
-                               : 1;
-                };
-                if (riColon) maxR = nextRhsDim();
-                if (ciColon) maxC = nextRhsDim();
-                if (piColon) maxP = nextRhsDim();
-            }
-        }
-        const keel::usize target3D = (riColon ? maxR : rowIdx.size())
-                              * (ciColon ? maxC : colIdx.size())
-                              * (piColon ? maxP : pageIdx.size());
+            need3[2] = keel::max(need3[2], p + 1);
+        const bool colons3[3] = {riColon, ciColon, piColon};
+        const keel::usize counts3[3] = {rowIdx.size(), colIdx.size(), pageIdx.size()};
+        inferEmptyColonDims(var->dims(), var->isEmpty(),
+                            rhs.dims(), rhs.isScalar(), rhs.isEmpty(),
+                            colons3, counts3, 3, need3);
+        const keel::usize target3D = (riColon ? need3[0] : rowIdx.size())
+                              * (ciColon ? need3[1] : colIdx.size())
+                              * (piColon ? need3[2] : pageIdx.size());
         if (!rhs.isScalar() && rhs.numel() != target3D)
-            throw numkit::Error("Subscripted assignment dimension mismatch");
-        if (maxR > var->dims().rows() || maxC > var->dims().cols() || maxP > var->dims().pages())
-            var->resize3d(keel::max(var->dims().rows(), maxR),
-                          keel::max(var->dims().cols(), maxC),
-                          keel::max(var->dims().pages(), maxP),
+            throw numkit::Error(
+                "Unable to perform assignment because the left and right sides have a different number of elements");
+        if (need3[0] > var->dims().rows() || need3[1] > var->dims().cols() || need3[2] > var->dims().pages())
+            var->resize3d(keel::max(var->dims().rows(), need3[0]),
+                          keel::max(var->dims().cols(), need3[1]),
+                          keel::max(var->dims().pages(), need3[2]),
                           engine_.mr_);
 
-        if (riColon) rowIdx = resolveIndex(rSub, *var, 0, 3, env);
-        if (ciColon) colIdx = resolveIndex(cSub, *var, 1, 3, env);
-        if (piColon) pageIdx = resolveIndex(pSub, *var, 2, 3, env);
-
-        var->indexSet3D(rowIdx.data(), rowIdx.size(),
-                        colIdx.data(), colIdx.size(),
-                        pageIdx.data(), pageIdx.size(), rhs);
+        var->indexSet3D(riColon ? nullptr : rowIdx.data(),
+                        riColon ? var->dims().rows() : rowIdx.size(),
+                        ciColon ? nullptr : colIdx.data(),
+                        ciColon ? var->dims().cols() : colIdx.size(),
+                        piColon ? nullptr : pageIdx.data(),
+                        piColon ? var->dims().pages() : pageIdx.size(), rhs);
     } else {
-        // ND assign: nargs >= 4. indexSetND auto-grows the target rank
-        // (and per-axis size) to fit any out-of-range subscripts.
+        // ND assign: nargs >= 4. Pass nullptr for ':' axes so indexSetND
+        // coalesces leading contiguous slabs without materializing index vectors.
         const keel::i32 nd = keel::as<keel::i32>(nargs);
-        keel::Array<keel::Array<keel::usize>> idxLists(keel::as<keel::usize>(nd));
-        keel::Array<const keel::usize *> idxPtrs(nd);
-        keel::Array<keel::usize> idxCounts(nd);
+        const keel::usize ndu = keel::as<keel::usize>(nd);
+        keel::SmallArray<keel::Array<keel::usize>, 8> idxLists(ndu, engine_.mr_);
+        keel::SmallArray<bool, 8> isColonAxis(ndu, false, engine_.mr_);
+        keel::SmallArray<keel::usize, 8> nonColonCounts(ndu, keel::usize{0}, engine_.mr_);
         for (keel::i32 i = 0; i < nd; ++i) {
-            idxLists[i] = resolveIndex(lhs->children[i + 1].get(), *var, i, nd, env);
-            idxPtrs[i] = idxLists[i].data();
-            idxCounts[i] = idxLists[i].size();
+            const keel::usize ui = keel::as<keel::usize>(i);
+            const ASTNode *sub = lhs->children[ui + 1].get();
+            if (sub->type == NodeType::COLON_EXPR && sub->children.empty()) {
+                isColonAxis[ui] = true;
+                continue;
+            }
+            IndexContextGuard guard(indexContextStack_, {var, i, nd});
+            Value sv = execNode(sub, env);
+            if (sv.isChar() && sv.asStringRef() == ":") {
+                isColonAxis[ui] = true;
+            } else {
+                idxLists[ui] = Value::resolveIndicesUnchecked(sv, engine_.mr_);
+                nonColonCounts[ui] = idxLists[ui].size();
+            }
         }
-        var->indexSetND(idxPtrs.data(), idxCounts.data(), nd, rhs);
+
+        const keel::i32 curNd = var->dims().ndim();
+        const keel::i32 newNd = keel::max(nd, curNd);
+        keel::SmallArray<keel::usize, 8> need(keel::as<keel::usize>(newNd), keel::usize{1}, engine_.mr_);
+        for (keel::i32 i = 0; i < newNd; ++i)
+            need[keel::as<keel::usize>(i)] = (i < curNd) ? var->dims().dim(i) : 1;
+        for (keel::i32 i = 0; i < nd; ++i) {
+            const keel::usize ui = keel::as<keel::usize>(i);
+            if (!isColonAxis[ui]) {
+                for (keel::usize v : idxLists[ui])
+                    need[ui] = keel::max(need[ui], v + 1);
+            }
+        }
+        inferEmptyColonDims(var->dims(), var->isEmpty(),
+                            rhs.dims(), rhs.isScalar(), rhs.isEmpty(),
+                            isColonAxis.data(), nonColonCounts.data(), nd, need.data());
+
+        keel::SmallArray<const keel::usize *, 8> idxPtrs(ndu, engine_.mr_);
+        keel::SmallArray<keel::usize, 8> idxCounts(ndu, engine_.mr_);
+        for (keel::i32 i = 0; i < nd; ++i) {
+            const keel::usize ui = keel::as<keel::usize>(i);
+            idxPtrs[ui] = isColonAxis[ui] ? nullptr : idxLists[ui].data();
+            idxCounts[ui] = isColonAxis[ui] ? need[ui] : idxLists[ui].size();
+        }
+        var->indexSetND(idxPtrs.data(), idxCounts.data(), nd, rhs, engine_.mr_);
     }
 }
 

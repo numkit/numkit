@@ -2168,4 +2168,144 @@ TEST_P(GridKronTest, SmallMatrixWideRhsMatmulAndSolveAccuracy)
     EXPECT_TRUE(std::isnan(evalScalar("Xs(1)")) || std::isinf(evalScalar("Xs(1)")));
 }
 
+TEST_P(MatrixTest, ColonAssignAllTypesAndND)
+{
+    eval("bw = true(17, 19); bw(:) = false;");
+    EXPECT_DOUBLE_EQ(evalScalar("double(islogical(bw))"), 1.0);
+    EXPECT_DOUBLE_EQ(evalScalar("size(bw, 1)"), 17.0);
+    EXPECT_DOUBLE_EQ(evalScalar("size(bw, 2)"), 19.0);
+    EXPECT_DOUBLE_EQ(evalScalar("sum(bw(:))"), 0.0);
+
+    eval("bs = true; bs(:) = false;");
+    EXPECT_DOUBLE_EQ(evalScalar("double(islogical(bs))"), 1.0);
+    EXPECT_DOUBLE_EQ(evalScalar("double(bs)"), 0.0);
+
+    eval("u = zeros(5, 7, 'uint8'); u(:) = 42;");
+    EXPECT_DOUBLE_EQ(evalScalar("double(strcmp(class(u), 'uint8'))"), 1.0);
+    EXPECT_DOUBLE_EQ(evalScalar("double(u(1))"), 42.0);
+    EXPECT_DOUBLE_EQ(evalScalar("double(u(end))"), 42.0);
+
+    eval("s = ones(4, 3, 'single'); s(:) = single(1:12);");
+    EXPECT_DOUBLE_EQ(evalScalar("double(strcmp(class(s), 'single'))"), 1.0);
+    EXPECT_DOUBLE_EQ(evalScalar("double(s(2, 3))"), 10.0);
+
+    eval("T = zeros(3, 4, 2, 5); T(:) = 7; U = reshape(1:120, 3, 4, 2, 5); T(:) = U;");
+    EXPECT_DOUBLE_EQ(evalScalar("ndims(T)"), 4.0);
+    EXPECT_DOUBLE_EQ(evalScalar("size(T, 4)"), 5.0);
+    EXPECT_DOUBLE_EQ(evalScalar("T(2, 3, 2, 4)"), 92.0);
+}
+
+TEST_P(MatrixTest, LogicalMaskAssignAllTypesAndEdgeCases)
+{
+    // Sparse, dense, and interior-run masks across > 64 elements (SWAR + tail).
+    eval("L = reshape(mod(1:97, 7), 1, 97);"
+         "L(L == 3) = 0;"
+         "L(L == 5) = -1;"
+         "bw = true(1, 97);"
+         "bw(:) = false;"
+         "bw(L > 0) = true;");
+    EXPECT_DOUBLE_EQ(evalScalar("sum(L == 3)"), 0.0);
+    EXPECT_DOUBLE_EQ(evalScalar("sum(L == -1)"), 14.0);
+    EXPECT_DOUBLE_EQ(evalScalar("double(islogical(bw))"), 1.0);
+    EXPECT_DOUBLE_EQ(evalScalar("sum(bw)"), evalScalar("sum(L > 0)"));
+
+    // Self-aliasing mask `bw(bw) = false` and vector RHS `A(mask) = vec`.
+    eval("m = logical([1 0 1 1 0 1 1 1 1 1 1 1 0 1]);"
+         "a = zeros(1, 14, 'uint8');"
+         "a(m) = 1:11;"
+         "m(m) = false;");
+    EXPECT_DOUBLE_EQ(evalScalar("double(a(1))"), 1.0);
+    EXPECT_DOUBLE_EQ(evalScalar("double(a(2))"), 0.0);
+    EXPECT_DOUBLE_EQ(evalScalar("double(a(14))"), 11.0);
+    EXPECT_DOUBLE_EQ(evalScalar("sum(m)"), 0.0);
+
+    // Inline logical scalar + auto-grow on out-of-bounds true, no grow on trailing false.
+    eval("b = true; b(true) = false;"
+         "b(logical([0 0 1])) = true;"
+         "v = [10 20 30]; v(logical([0 1 0 0 0])) = 99;");
+    EXPECT_DOUBLE_EQ(evalScalar("double(islogical(b))"), 1.0);
+    EXPECT_DOUBLE_EQ(evalScalar("numel(b)"), 3.0);
+    EXPECT_DOUBLE_EQ(evalScalar("double(b(1))"), 0.0);
+    EXPECT_DOUBLE_EQ(evalScalar("double(b(3))"), 1.0);
+    EXPECT_DOUBLE_EQ(evalScalar("numel(v)"), 3.0);
+    EXPECT_DOUBLE_EQ(evalScalar("v(2)"), 99.0);
+
+    // Real-to-complex promotion + 4D tensor mask assignment + mismatch error.
+    eval("z = [1 2 3 4]; z(z > 2) = 5 + 6i;"
+         "Q = reshape(1:48, 2, 3, 2, 4); Q(Q > 40) = 0;");
+    EXPECT_DOUBLE_EQ(evalScalar("imag(z(3))"), 6.0);
+    EXPECT_DOUBLE_EQ(evalScalar("imag(z(1))"), 0.0);
+    EXPECT_DOUBLE_EQ(evalScalar("ndims(Q)"), 4.0);
+    EXPECT_DOUBLE_EQ(evalScalar("max(Q(:))"), 40.0);
+    EXPECT_THROW(eval("bad = [1 2 3 4]; bad(bad > 1) = [10 20];"), numkit::Error);
+}
+
+TEST_P(MatrixTest, NDSliceAssignAndReadLeadingColons)
+{
+    eval("A = zeros(3, 4, 2, 5);"
+         "A(:, :, :, 2) = 9;"
+         "S3 = reshape(1:24, 3, 4, 2);"
+         "A(:, :, :, 4) = S3;"
+         "R2 = A(:, :, :, 2);"
+         "R4 = A(:, :, :, 4);"
+         "A(:, [1 3], :, 5) = -2;"
+         "A([1 3], :, :, 1) = 11;");
+    EXPECT_DOUBLE_EQ(evalScalar("all(R2(:) == 9)"), 1.0);
+    EXPECT_DOUBLE_EQ(evalScalar("max(abs(R4(:) - S3(:)))"), 0.0);
+    EXPECT_DOUBLE_EQ(evalScalar("A(2, 3, 2, 5)"), -2.0);
+    EXPECT_DOUBLE_EQ(evalScalar("A(2, 2, 2, 5)"), 0.0);
+    EXPECT_DOUBLE_EQ(evalScalar("A(3, 4, 2, 1)"), 11.0);
+    EXPECT_DOUBLE_EQ(evalScalar("A(2, 4, 2, 1)"), 0.0);
+
+    // Empty 4D slice grow + uint8 4D slice copy.
+    eval("E = []; E(:, :, :, 2) = ones(2, 3, 2);"
+         "U4 = zeros(2, 3, 2, 3, 'uint8');"
+         "U4(:, :, :, 3) = uint8(reshape(1:12, 2, 3, 2));");
+    EXPECT_DOUBLE_EQ(evalScalar("ndims(E)"), 4.0);
+    EXPECT_DOUBLE_EQ(evalScalar("sum(E(:))"), 12.0);
+    EXPECT_DOUBLE_EQ(evalScalar("double(U4(2, 3, 2, 3))"), 12.0);
+    EXPECT_DOUBLE_EQ(evalScalar("double(U4(2, 3, 2, 1))"), 0.0);
+}
+
+TEST_P(MatrixTest, MultiTypeAndNDSimdComparisons)
+{
+    // Double > 64 elems including NaN / Inf / -0.0.
+    eval("x = [linspace(-20, 20, 70), NaN, Inf, -Inf, -0.0];"
+         "y = [linspace(20, -20, 70), NaN, 10, -10, 0.0];");
+    EXPECT_DOUBLE_EQ(evalScalar("double((x == y)(74))"), 1.0);
+    EXPECT_DOUBLE_EQ(evalScalar("double((x == y)(71))"), 0.0);
+    EXPECT_DOUBLE_EQ(evalScalar("double((x ~= y)(71))"), 1.0);
+    EXPECT_DOUBLE_EQ(evalScalar("double((x > 0)(72))"), 1.0);
+    EXPECT_DOUBLE_EQ(evalScalar("double((x < 0)(73))"), 1.0);
+    EXPECT_DOUBLE_EQ(evalScalar("double((x ~= NaN)(1))"), 1.0);
+    EXPECT_DOUBLE_EQ(evalScalar("double((x == NaN)(1))"), 0.0);
+
+    // uint8 vs fractional / negative / out-of-range / NaN double scalars (> 64 elems).
+    eval("u = uint8(0:255);");
+    EXPECT_DOUBLE_EQ(evalScalar("sum(u < 128.5)"), 129.0);
+    EXPECT_DOUBLE_EQ(evalScalar("sum(u <= 128.5)"), 129.0);
+    EXPECT_DOUBLE_EQ(evalScalar("sum(u > 128.5)"), 127.0);
+    EXPECT_DOUBLE_EQ(evalScalar("sum(u >= 128.5)"), 127.0);
+    EXPECT_DOUBLE_EQ(evalScalar("sum(u == 128.5)"), 0.0);
+    EXPECT_DOUBLE_EQ(evalScalar("sum(u ~= 128.5)"), 256.0);
+    EXPECT_DOUBLE_EQ(evalScalar("sum(u < 0)"), 0.0);
+    EXPECT_DOUBLE_EQ(evalScalar("sum(u >= 0)"), 256.0);
+    EXPECT_DOUBLE_EQ(evalScalar("sum(u > 255)"), 0.0);
+    EXPECT_DOUBLE_EQ(evalScalar("sum(u <= 255)"), 256.0);
+    EXPECT_DOUBLE_EQ(evalScalar("sum(u == NaN)"), 0.0);
+    EXPECT_DOUBLE_EQ(evalScalar("sum(u ~= NaN)"), 256.0);
+    EXPECT_DOUBLE_EQ(evalScalar("sum(128.5 > u)"), 129.0);
+
+    // int32, single, logical, and 4D tensor comparisons.
+    eval("iv = int32([-100:100]);"
+         "sv = single(linspace(-5, 5, 73));"
+         "T4 = reshape(int32(1:120), 3, 4, 2, 5);"
+         "M4 = (T4 >= 60.5);");
+    EXPECT_DOUBLE_EQ(evalScalar("sum(iv < -0.25)"), 100.0);
+    EXPECT_DOUBLE_EQ(evalScalar("sum(iv >= -0.25)"), 101.0);
+    EXPECT_DOUBLE_EQ(evalScalar("sum(sv <= 0)"), 37.0);
+    EXPECT_DOUBLE_EQ(evalScalar("ndims(M4)"), 4.0);
+    EXPECT_DOUBLE_EQ(evalScalar("sum(M4(:))"), 60.0);
+}
+
 INSTANTIATE_DUAL(GridKronTest);

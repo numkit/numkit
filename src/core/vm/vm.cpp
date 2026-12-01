@@ -1043,7 +1043,7 @@ enter_frame:
                 }
                 if (mv.isCell()) {
                     // Cell () indexing always returns sub-cell
-                    auto indices = Value::resolveIndices(ix, mv.numel());
+                    auto indices = Value::resolveIndices(ix, mv.numel(), engine_.mr_);
                     R[I.a] = mv.indexGet(indices.data(), indices.size(),
                                          engine_.mr_);
                 } else if (mv.isScalar() && ix.isDoubleScalar()) {
@@ -1059,7 +1059,7 @@ enter_frame:
                            && (mv.type() == ValueType::DOUBLE || mv.type() == ValueType::COMPLEX)) {
                     R[I.a] = mv.indexGetByDouble(ix, engine_.mr_);
                 } else {
-                    auto indices = Value::resolveIndices(ix, mv.numel());
+                    auto indices = Value::resolveIndices(ix, mv.numel(), engine_.mr_);
                     Value res = mv.indexGet(indices.data(), indices.size(), engine_.mr_);
                     const bool mvIsNonScalarVec = !mv.dims().is3D() && mv.dims().ndim() == 2
                         && ((mv.dims().rows() == 1 && mv.dims().cols() > 1)
@@ -1101,11 +1101,11 @@ enter_frame:
                     R[I.a].setScalarFast(mv.doubleDataFast()[hd.sub2ind(r, c)]);
                     break;
                 }
-                auto rowIds = ResolvedSubscript::resolve(R[I.c], mv.dims().rows());
+                auto rowIds = ResolvedSubscript::resolve(R[I.c], mv.dims().rows(), engine_.mr_);
                 keel::usize colDim = mv.dims().ndim() > 2
                     ? (mv.dims().rows() > 0 ? mv.dims().numel() / mv.dims().rows() : mv.dims().cols())
                     : mv.dims().cols();
-                auto colIds = ResolvedSubscript::resolve(R[I.e], colDim);
+                auto colIds = ResolvedSubscript::resolve(R[I.e], colDim, engine_.mr_);
                 R[I.a] = mv.indexGet2D(rowIds.data(), rowIds.count,
                                         colIds.data(), colIds.count,
                                         engine_.mr_);
@@ -1173,25 +1173,25 @@ enter_frame:
                     }
                 }
                 if (ndims == 3) {
-                    auto rowIds = ResolvedSubscript::resolve(R[base], mv.dims().rows());
-                    auto colIds = ResolvedSubscript::resolve(R[base + 1], mv.dims().cols());
-                    auto pageIds = ResolvedSubscript::resolve(R[base + 2], mv.dims().pages());
+                    auto rowIds = ResolvedSubscript::resolve(R[base], mv.dims().rows(), engine_.mr_);
+                    auto colIds = ResolvedSubscript::resolve(R[base + 1], mv.dims().cols(), engine_.mr_);
+                    auto pageIds = ResolvedSubscript::resolve(R[base + 2], mv.dims().pages(), engine_.mr_);
                     R[I.a] = mv.indexGet3D(rowIds.data(), rowIds.count,
                                            colIds.data(), colIds.count,
                                            pageIds.data(), pageIds.count,
                                            engine_.mr_);
                 } else {
-                    // ND read (≥4): CELL handled by indexGetND directly now.
+                    // ND read (>=4): pass nullptr for ':' axes via ResolvedSubscript.
                     const keel::i32 nd = keel::as<keel::i32>(ndims);
                     const keel::usize ndu = keel::as<keel::usize>(nd);
-                    keel::Array<keel::Array<keel::usize>> idxLists(ndu);
-                    keel::Array<const keel::usize *> idxPtrs(ndu);
-                    keel::Array<keel::usize> idxCounts(ndu);
+                    keel::SmallArray<ResolvedSubscript, 8> subs(ndu, engine_.mr_);
+                    keel::SmallArray<const keel::usize *, 8> idxPtrs(ndu, engine_.mr_);
+                    keel::SmallArray<keel::usize, 8> idxCounts(ndu, engine_.mr_);
                     for (keel::i32 i = 0; i < nd; ++i) {
                         const keel::usize lim = (i < mv.dims().ndim()) ? mv.dims().dim(i) : 1;
-                        idxLists[i] = Value::resolveIndices(R[base + i], lim);
-                        idxPtrs[i] = idxLists[i].data();
-                        idxCounts[i] = idxLists[i].size();
+                        subs[keel::as<keel::usize>(i)] = ResolvedSubscript::resolve(R[base + i], lim, engine_.mr_);
+                        idxPtrs[keel::as<keel::usize>(i)] = subs[keel::as<keel::usize>(i)].data();
+                        idxCounts[keel::as<keel::usize>(i)] = subs[keel::as<keel::usize>(i)].count;
                     }
                     R[I.a] = mv.indexGetND(idxPtrs.data(), idxCounts.data(), nd,
                                            engine_.mr_);

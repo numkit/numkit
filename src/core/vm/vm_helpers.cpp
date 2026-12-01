@@ -19,6 +19,7 @@
 #include <numkit/value/error.hpp>
 #include <numkit/core/engine.hpp>
 #include <numkit/value/index.hpp>
+#include <numkit/value/shape_ops.hpp>
 #include "core/engine/engine_internal.hpp"
 #include "core/vm/vm_internal.hpp"
 
@@ -276,36 +277,31 @@ bool VM::execIndexSet1DSlow(const Instruction &I, Value *R,
         const keel::usize n = dst.numel();
         const bool sameCount = (rhs.numel() == n);
 
-        if (rhs.isScalar() && !rhs.isComplex()
-            && dst.type() == ValueType::DOUBLE && dst.isHeapDouble()) {
-            keel::fill_n(dst.doubleDataMut(), n, rhs.toScalar());
-            return false;
-        }
         if (sameCount
             && dst.hasHeap() && rhs.hasHeap()
             && dst.heapRefCount() == 1 && rhs.heapRefCount() == 1
             && dst.type() == rhs.type()
-            && (dst.type() == ValueType::DOUBLE || dst.type() == ValueType::COMPLEX)
-            && dst.isComplex() == rhs.isComplex()) {
+            && (dst.type() == ValueType::DOUBLE || dst.type() == ValueType::COMPLEX
+                || dst.type() == ValueType::SINGLE || dst.type() == ValueType::LOGICAL
+                || dst.type() == ValueType::CHAR
+                || dst.type() == ValueType::INT8 || dst.type() == ValueType::INT16
+                || dst.type() == ValueType::INT32 || dst.type() == ValueType::INT64
+                || dst.type() == ValueType::UINT8 || dst.type() == ValueType::UINT16
+                || dst.type() == ValueType::UINT32 || dst.type() == ValueType::UINT64)
+            && dst.isSingleComplex() == rhs.isSingleComplex()) {
             dst.swapHeapBufferUnchecked(rhs);
             return false;
         }
-        if (sameCount
-            && dst.type() == ValueType::DOUBLE && dst.isHeapDouble()
-            && rhs.type() == ValueType::DOUBLE && !rhs.isComplex()) {
-            keel::copy_n(rhs.doubleData(), n, dst.doubleDataMut());
-            return false;
-        }
-        if (sameCount && dst.isComplex() && rhs.isComplex()) {
-            keel::copy_n(rhs.complexData(), n, dst.complexDataMut());
-            return false;
-        }
-        auto indices = Value::resolveIndices(ix, n);
-        dst.indexSet(indices.data(), indices.size(), rhs);
+        dst.indexSet(nullptr, n, rhs);
         return false;
     }
 
-    auto indices = Value::resolveIndicesUnchecked(ix);
+    if (ix.isLogical() && !R[I.c].isStruct() && !R[I.a].isStruct()) {
+        R[I.a].logicalIndexSet(ix.logicalData(), ix.numel(), R[I.c], engine_.mr_);
+        return false;
+    }
+
+    auto indices = Value::resolveIndicesUnchecked(ix, engine_.mr_);
     if (!indices.empty() && (R[I.c].isScalar() || R[I.c].numel() == indices.size())) {
         keel::usize maxIdx = 0;
         for (keel::usize idx : indices) maxIdx = keel::max(maxIdx, idx);
@@ -359,8 +355,8 @@ bool VM::execIndexSet2DSlow(const Instruction &I, Value *R,
                          R[I.a].objectClassNameRef())
                 .c_str());
 
-    auto rowIds = ResolvedSubscript::resolveUnchecked(ri);
-    auto colIds = ResolvedSubscript::resolveUnchecked(ci);
+    auto rowIds = ResolvedSubscript::resolveUnchecked(ri, engine_.mr_);
+    auto colIds = ResolvedSubscript::resolveUnchecked(ci, engine_.mr_);
     bool riIsColon = rowIds.isColon;
     bool ciIsColon = colIds.isColon;
 
@@ -456,54 +452,27 @@ bool VM::execIndexSetND(const Instruction &I, Value *R,
                 .c_str());
 
     if (ndims == 3) {
-        auto rowIds = ResolvedSubscript::resolveUnchecked(R[base]);
-        auto colIds = ResolvedSubscript::resolveUnchecked(R[base + 1]);
-        auto pageIds = ResolvedSubscript::resolveUnchecked(R[base + 2]);
+        auto rowIds = ResolvedSubscript::resolveUnchecked(R[base], engine_.mr_);
+        auto colIds = ResolvedSubscript::resolveUnchecked(R[base + 1], engine_.mr_);
+        auto pageIds = ResolvedSubscript::resolveUnchecked(R[base + 2], engine_.mr_);
         bool riColon = rowIds.isColon;
         bool ciColon = colIds.isColon;
         bool piColon = pageIds.isColon;
 
         const Value &val = R[I.e];
-        keel::usize maxR = rowIds.maxPlusOne(R[I.a].dims().rows());
-        keel::usize maxC = colIds.maxPlusOne(R[I.a].dims().cols());
-        keel::usize maxP = pageIds.maxPlusOne(R[I.a].dims().pages());
-        if (R[I.a].isEmpty()
-            && (!val.isScalar()
-                || (R[I.a].dims().rows() == 0 && R[I.a].dims().cols() == 0 && !val.isEmpty()))) {
-            const keel::i32 nColons = (riColon ? 1 : 0) + (ciColon ? 1 : 0) + (piColon ? 1 : 0);
-            const keel::usize nonColonProd = (riColon ? 1 : rowIds.count)
-                                      * (ciColon ? 1 : colIds.count)
-                                      * (piColon ? 1 : pageIds.count);
-            if (nColons == 1 && nonColonProd == 1 && val.dims().isVector()) {
-                if (riColon) maxR = val.numel();
-                else if (ciColon) maxC = val.numel();
-                else if (piColon) maxP = val.numel();
-            } else if (riColon && ciColon && piColon) {
-                maxR = val.dims().rows();
-                maxC = val.dims().cols();
-                maxP = val.dims().pages();
-            } else if (nColons > 0) {
-                keel::usize rCursor = 0;
-                keel::i32 colonsLeft = nColons;
-                auto nextRhsDim = [&]() -> keel::usize {
-                    while (rCursor < keel::as<keel::usize>(val.dims().ndim())
-                           && val.dims().dim(keel::as<keel::i32>(rCursor)) == 1
-                           && (keel::as<keel::usize>(val.dims().ndim()) - rCursor) > keel::as<keel::usize>(colonsLeft)) {
-                        ++rCursor;
-                    }
-                    --colonsLeft;
-                    return (rCursor < keel::as<keel::usize>(val.dims().ndim()))
-                               ? val.dims().dim(keel::as<keel::i32>(rCursor++))
-                               : 1;
-                };
-                if (riColon) maxR = nextRhsDim();
-                if (ciColon) maxC = nextRhsDim();
-                if (piColon) maxP = nextRhsDim();
-            }
-        }
-        if (maxR > R[I.a].dims().rows() || maxC > R[I.a].dims().cols()
-            || maxP > R[I.a].dims().pages())
-            R[I.a].resize3d(maxR, maxC, maxP, engine_.mr_);
+        keel::usize need3[3] = {
+            rowIds.maxPlusOne(R[I.a].dims().rows()),
+            colIds.maxPlusOne(R[I.a].dims().cols()),
+            pageIds.maxPlusOne(R[I.a].dims().pages())
+        };
+        const bool colons3[3] = {riColon, ciColon, piColon};
+        const keel::usize counts3[3] = {rowIds.count, colIds.count, pageIds.count};
+        inferEmptyColonDims(R[I.a].dims(), R[I.a].isEmpty(),
+                            val.dims(), val.isScalar(), val.isEmpty(),
+                            colons3, counts3, 3, need3);
+        if (need3[0] > R[I.a].dims().rows() || need3[1] > R[I.a].dims().cols()
+            || need3[2] > R[I.a].dims().pages())
+            R[I.a].resize3d(need3[0], need3[1], need3[2], engine_.mr_);
 
         R[I.a].indexSet3D(rowIds.data(),
                           riColon ? R[I.a].dims().rows() : rowIds.count,
@@ -516,45 +485,56 @@ bool VM::execIndexSetND(const Instruction &I, Value *R,
     }
 
     const keel::i32 nd = keel::as<keel::i32>(ndims);
+    const keel::usize ndu = keel::as<keel::usize>(nd);
+    const Value &val = R[I.e];
+    keel::SmallArray<ResolvedSubscript, 8> subs(ndu, engine_.mr_);
+    keel::SmallArray<bool, 8> isColonAxis(ndu, false, engine_.mr_);
+    keel::SmallArray<keel::usize, 8> nonColonCounts(ndu, keel::usize{0}, engine_.mr_);
+    for (keel::i32 i = 0; i < nd; ++i) {
+        const keel::usize ui = keel::as<keel::usize>(i);
+        subs[ui] = ResolvedSubscript::resolveUnchecked(R[base + i], engine_.mr_);
+        isColonAxis[ui] = subs[ui].isColon;
+        nonColonCounts[ui] = subs[ui].count;
+    }
+
     const keel::i32 curNd = R[I.a].dims().ndim();
     const keel::i32 newNd = keel::max(nd, curNd);
-    keel::Array<keel::usize> need(newNd, keel::as<keel::usize>(1));
+    keel::SmallArray<keel::usize, 8> need(keel::as<keel::usize>(newNd), keel::usize{1}, engine_.mr_);
     for (keel::i32 i = 0; i < newNd; ++i)
-        need[i] = (i < curNd) ? R[I.a].dims().dim(i) : 1;
-    auto isColon = [](const Value &v) {
-        return v.isChar() && v.numel() == 1 && v.charData()[0] == ':';
-    };
+        need[keel::as<keel::usize>(i)] = (i < curNd) ? R[I.a].dims().dim(i) : 1;
     for (keel::i32 i = 0; i < nd; ++i) {
-        const Value &iv = R[base + i];
-        if (isColon(iv) || iv.isLogical()) continue;
-        if (iv.isDoubleScalar()) {
-            keel::usize v = keel::as<keel::usize>(iv.toScalar());
-            if (v > need[i]) need[i] = v;
-        } else if (iv.type() == ValueType::DOUBLE) {
-            const keel::f64 *d = iv.doubleData();
-            for (keel::usize k = 0; k < iv.numel(); ++k) {
-                keel::usize v = keel::as<keel::usize>(d[k]);
-                if (v > need[i]) need[i] = v;
-            }
-        }
+        const keel::usize ui = keel::as<keel::usize>(i);
+        need[ui] = subs[ui].maxPlusOne(need[ui]);
     }
+    inferEmptyColonDims(R[I.a].dims(), R[I.a].isEmpty(),
+                        val.dims(), val.isScalar(), val.isEmpty(),
+                        isColonAxis.data(), nonColonCounts.data(), nd, need.data());
+
+    keel::usize targetCnt = 1;
+    for (keel::i32 i = 0; i < nd; ++i) {
+        const auto &s = subs[keel::as<keel::usize>(i)];
+        targetCnt *= s.isColon ? need[keel::as<keel::usize>(i)] : s.count;
+    }
+    if (!val.isScalar() && val.numel() != targetCnt)
+        throw numkit::Error(
+            "Unable to perform assignment because the left and right sides have a different number of elements");
+
     bool grow = (newNd > curNd);
     for (keel::i32 i = 0; i < curNd && !grow; ++i)
-        if (need[i] > R[I.a].dims().dim(i)) grow = true;
+        if (need[keel::as<keel::usize>(i)] > R[I.a].dims().dim(i)) grow = true;
     if (grow)
         R[I.a].resizeND(need.data(), newNd, engine_.mr_);
 
-    const keel::usize ndu = keel::as<keel::usize>(nd);
-    keel::Array<keel::Array<keel::usize>> idxLists(ndu);
-    keel::Array<const keel::usize *> idxPtrs(ndu);
-    keel::Array<keel::usize> idxCounts(ndu);
+    keel::SmallArray<const keel::usize *, 8> idxPtrs(ndu, engine_.mr_);
+    keel::SmallArray<keel::usize, 8> idxCounts(ndu, engine_.mr_);
+    const keel::i32 finalNd = R[I.a].dims().ndim();
     for (keel::i32 i = 0; i < nd; ++i) {
-        const keel::usize lim = (i < R[I.a].dims().ndim()) ? R[I.a].dims().dim(i) : 1;
-        idxLists[i] = Value::resolveIndices(R[base + i], lim);
-        idxPtrs[i] = idxLists[i].data();
-        idxCounts[i] = idxLists[i].size();
+        const auto &s = subs[keel::as<keel::usize>(i)];
+        const keel::usize lim = (i < finalNd) ? R[I.a].dims().dim(i) : 1;
+        idxPtrs[keel::as<keel::usize>(i)] = s.data();
+        idxCounts[keel::as<keel::usize>(i)] = s.isColon ? lim : s.count;
     }
-    R[I.a].indexSetND(idxPtrs.data(), idxCounts.data(), nd, R[I.e]);
+    R[I.a].indexSetND(idxPtrs.data(), idxCounts.data(), nd, val, engine_.mr_);
     return false;
 }
 
