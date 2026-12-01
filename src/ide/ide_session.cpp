@@ -6,6 +6,7 @@
 #include <keel/memory.h>
 #include <keel/number.h>
 #include <keel/ring.h>
+#include <keel/smart_ptr.h>
 #include <keel/sync.h>
 #include <keel/thread.h>
 #include <numkit/core/lexer.hpp>
@@ -1026,12 +1027,61 @@ void handleCheckSyntax(const keel::ipc::Frame& req, keel::ipc::IpcChannel& chann
     return DebugAction::Continue;
 }
 
-struct QueuedRequest {
-    keel::ipc::Frame frame;
-    bool cancelled = false;
+} // namespace
+
+struct IdeSession::ClientPeer {
+    keel::u64 id = 0u;
+    keel::ipc::IpcChannel channel{};
+    keel::Thread rx_thread{};
+    bool thread_started = false;
+    keel::Atomic<bool> done{false};
 };
 
-} // namespace
+struct IdeSession::MultiClientHub {
+    struct QueuedRequest {
+        keel::ipc::Frame frame{};
+        keel::Arc<ClientPeer> peer{}; // nullptr = primary channel
+        bool cancelled = false;
+    };
+
+    keel::ipc::IpcChannel* primary = nullptr;
+    keel::Mutex queue_mutex{};
+    keel::CondVar queue_cv{};
+    keel::Ring<QueuedRequest> queue{};
+    bool stopping = false;
+
+    keel::Mutex clients_mutex{};
+    keel::Array<keel::Arc<ClientPeer>> peers{};
+    keel::u64 next_peer_id = 1u;
+
+    keel::ipc::IpcListener listener{};
+    keel::String endpoint{};
+    keel::Thread accept_thread{};
+    bool accept_started = false;
+
+    void reapDonePeers() {
+        keel::Array<keel::Arc<ClientPeer>> dead;
+        {
+            keel::LockGuard<keel::Mutex> lock(clients_mutex);
+            keel::usize i = 0u;
+            while (i < peers.size()) {
+                if (peers[i]->done.load(keel::MemoryOrder::Acquire)) {
+                    dead.push_back(keel::move(peers[i]));
+                    peers.swap_remove(i);
+                } else {
+                    ++i;
+                }
+            }
+        }
+        for (keel::usize i = 0u; i < dead.size(); ++i) {
+            dead[i]->channel.close();
+            if (dead[i]->thread_started) {
+                dead[i]->rx_thread.join();
+                dead[i]->thread_started = false;
+            }
+        }
+    }
+};
 
 IdeSession::IdeSession()
     : debugSession_(engine_) {}
@@ -1053,7 +1103,36 @@ void IdeSession::stopDebugIfActive() {
     debugScriptFile_.clear();
 }
 
-void IdeSession::pushWorkspaceSnap(keel::u32 req_id, keel::ipc::IpcChannel& channel) {
+void IdeSession::broadcastFrame(const keel::ipc::Frame& frame, keel::ipc::IpcChannel* exclude) {
+    if (!activeHub_) {
+        return;
+    }
+    if (activeHub_->primary && activeHub_->primary != exclude && activeHub_->primary->is_open()) {
+        (void)activeHub_->primary->send(frame);
+    }
+    keel::Array<keel::Arc<ClientPeer>> targets;
+    {
+        keel::LockGuard<keel::Mutex> lock(activeHub_->clients_mutex);
+        targets.reserve(activeHub_->peers.size());
+        for (keel::usize i = 0u; i < activeHub_->peers.size(); ++i) {
+            if (!activeHub_->peers[i]->done.load(keel::MemoryOrder::Acquire)) {
+                targets.push_back(activeHub_->peers[i]);
+            }
+        }
+    }
+    for (keel::usize i = 0u; i < targets.size(); ++i) {
+        keel::ipc::IpcChannel* ch = &targets[i]->channel;
+        if (ch != exclude && ch->is_open()) {
+            (void)ch->send(frame);
+        }
+    }
+}
+
+void IdeSession::pushWorkspaceSnap(
+    keel::u32 req_id,
+    keel::ipc::IpcChannel& channel,
+    bool broadcast_others
+) {
     WorkspaceSnapResponse snap;
     if (debugSession_.isActive()) {
         pausedSnap_ = debugSession_.snapshot();
@@ -1076,7 +1155,130 @@ void IdeSession::pushWorkspaceSnap(keel::u32 req_id, keel::ipc::IpcChannel& chan
             }
         }
     }
+
+    if (req_id == 0u) {
+        auto f = encode_workspace_snap(0u, snap);
+        if (f.is_ok()) {
+            if (activeHub_) {
+                broadcastFrame(f.value(), nullptr);
+            } else {
+                (void)channel.send(f.value());
+            }
+        }
+        return;
+    }
+
     auto f = encode_workspace_snap(req_id, snap);
+    if (f.is_ok()) {
+        (void)channel.send(f.value());
+    }
+    if (broadcast_others && activeHub_) {
+        auto bf = encode_workspace_snap(0u, snap);
+        if (bf.is_ok()) {
+            broadcastFrame(bf.value(), &channel);
+        }
+    }
+}
+
+void IdeSession::handleOpenClientEndpoint(const keel::ipc::Frame& req, keel::ipc::IpcChannel& channel) {
+    ClientEndpointResponse resp;
+    if (!activeHub_) {
+        resp.ok = false;
+        resp.error_msg = keel::String::from("Multi-client IPC hub is only available during runBlocking");
+        auto f = encode_client_endpoint_resp(req.request_id, resp);
+        if (f.is_ok()) (void)channel.send(f.value());
+        return;
+    }
+
+    MultiClientHub* hub = activeHub_;
+    if (hub->endpoint.empty()) {
+        const keel::String ep = keel::ipc::make_unique_endpoint("nk-ide-ext");
+        keel::ipc::ChannelOptions opts{};
+        opts.magic = kIdeMagic;
+        auto ln_res = keel::ipc::IpcListener::bind(ep.as_ref(), opts);
+        if (ln_res.is_err()) {
+            resp.ok = false;
+            resp.error_msg = keel::String::from(keel::error_message(ln_res.error()));
+            auto f = encode_client_endpoint_resp(req.request_id, resp);
+            if (f.is_ok()) (void)channel.send(f.value());
+            return;
+        }
+        hub->listener = keel::move(ln_res.value());
+        hub->endpoint = ep.clone();
+
+        auto accept_res = keel::Thread::spawn([hub]() {
+            for (;;) {
+                auto conn = hub->listener.accept();
+                if (conn.is_err()) {
+                    break;
+                }
+                keel::Arc<ClientPeer> peer = keel::make_arc<ClientPeer>();
+                {
+                    keel::LockGuard<keel::Mutex> lock(hub->clients_mutex);
+                    peer->id = hub->next_peer_id++;
+                }
+                peer->channel = keel::move(conn.value());
+
+                keel::Arc<ClientPeer> peer_ref = peer;
+                auto rx_res = keel::Thread::spawn([hub, peer_ref]() {
+                    for (;;) {
+                        auto rx = peer_ref->channel.recv();
+                        if (rx.is_err()) {
+                            break;
+                        }
+                        keel::ipc::Frame frame = keel::move(rx.value());
+                        const IdeMsgType mt = static_cast<IdeMsgType>(frame.msg_type);
+                        if (mt == IdeMsgType::PingReq) {
+                            (void)peer_ref->channel.send(keel::to_underlying(IdeMsgType::PongResp), frame.request_id);
+                            continue;
+                        }
+                        if (mt == IdeMsgType::ShutdownReq) {
+                            // Secondary client disconnect never terminates the engine session.
+                            (void)peer_ref->channel.send(keel::to_underlying(IdeMsgType::PongResp), frame.request_id);
+                            break;
+                        }
+                        if (mt == IdeMsgType::CancelReq) {
+                            (void)peer_ref->channel.send(keel::to_underlying(IdeMsgType::PongResp), frame.request_id);
+                            continue;
+                        }
+                        keel::LockGuard<keel::Mutex> lock(hub->queue_mutex);
+                        if (hub->stopping) {
+                            break;
+                        }
+                        hub->queue.push_back(MultiClientHub::QueuedRequest{keel::move(frame), peer_ref, false});
+                        hub->queue_cv.notify_one();
+                    }
+                    peer_ref->done.store(true, keel::MemoryOrder::Release);
+                }, "numkit-ide-peer-rx");
+
+                if (rx_res.is_ok()) {
+                    peer->rx_thread = keel::move(rx_res.value());
+                    peer->thread_started = true;
+                    keel::LockGuard<keel::Mutex> lock(hub->clients_mutex);
+                    hub->peers.push_back(keel::move(peer));
+                } else {
+                    peer->channel.close();
+                }
+            }
+        }, "numkit-ide-accept");
+
+        if (accept_res.is_ok()) {
+            hub->accept_thread = keel::move(accept_res.value());
+            hub->accept_started = true;
+        } else {
+            hub->listener.close();
+            hub->endpoint.clear();
+            resp.ok = false;
+            resp.error_msg = keel::String::from("Failed to spawn multi-client accept thread");
+            auto f = encode_client_endpoint_resp(req.request_id, resp);
+            if (f.is_ok()) (void)channel.send(f.value());
+            return;
+        }
+    }
+
+    resp.ok = true;
+    resp.endpoint = hub->endpoint.clone();
+    auto f = encode_client_endpoint_resp(req.request_id, resp);
     if (f.is_ok()) {
         (void)channel.send(f.value());
     }
@@ -1387,7 +1589,7 @@ bool IdeSession::processFrame(const keel::ipc::Frame& req, keel::ipc::IpcChannel
     case IdeMsgType::ResetWorkspaceReq: {
         stopDebugIfActive();
         (void)engine_.evalSafe("clear all");
-        pushWorkspaceSnap(req.request_id, channel);
+        pushWorkspaceSnap(req.request_id, channel, true);
         return true;
     }
     case IdeMsgType::GetWorkspaceReq: {
@@ -1549,6 +1751,10 @@ bool IdeSession::processFrame(const keel::ipc::Frame& req, keel::ipc::IpcChannel
         handleDebugSelectFrame(req, channel);
         return true;
     }
+    case IdeMsgType::OpenClientEndpointReq: {
+        handleOpenClientEndpoint(req, channel);
+        return true;
+    }
     default:
         sendError(req.request_id, keel::as<keel::i32>(keel::ErrorCode::InvalidData), "Unknown IDE message type", channel);
         return true;
@@ -1556,19 +1762,18 @@ bool IdeSession::processFrame(const keel::ipc::Frame& req, keel::ipc::IpcChannel
 }
 
 keel::i32 IdeSession::runBlocking(keel::ipc::IpcChannel& channel) {
-    keel::Mutex queue_mutex;
-    keel::CondVar queue_cv;
-    keel::Ring<QueuedRequest> queue;
-    bool stopping = false;
+    MultiClientHub hub;
+    hub.primary = &channel;
+    activeHub_ = &hub;
 
     auto reader_res = keel::Thread::spawn([&]() {
         for (;;) {
             auto rx = channel.recv();
             if (rx.is_err()) {
                 engine_.requestCancel();
-                keel::LockGuard<keel::Mutex> lock(queue_mutex);
-                stopping = true;
-                queue_cv.notify_all();
+                keel::LockGuard<keel::Mutex> lock(hub.queue_mutex);
+                hub.stopping = true;
+                hub.queue_cv.notify_all();
                 break;
             }
             keel::ipc::Frame frame = keel::move(rx.value());
@@ -1578,13 +1783,14 @@ keel::i32 IdeSession::runBlocking(keel::ipc::IpcChannel& channel) {
                 continue;
             }
             if (mt == IdeMsgType::CancelReq) {
-                keel::LockGuard<keel::Mutex> lock(queue_mutex);
+                keel::LockGuard<keel::Mutex> lock(hub.queue_mutex);
                 if (evalRunning_.load(keel::MemoryOrder::Acquire)) {
                     engine_.requestCancel();
                 }
-                for (keel::usize i = 0u; i < queue.size(); ++i) {
-                    if (static_cast<IdeMsgType>(queue[i].frame.msg_type) == IdeMsgType::EvalReq) {
-                        queue[i].cancelled = true;
+                for (keel::usize i = 0u; i < hub.queue.size(); ++i) {
+                    if (hub.queue[i].peer == nullptr &&
+                        static_cast<IdeMsgType>(hub.queue[i].frame.msg_type) == IdeMsgType::EvalReq) {
+                        hub.queue[i].cancelled = true;
                     }
                 }
                 (void)channel.send(keel::to_underlying(IdeMsgType::PongResp), frame.request_id);
@@ -1593,43 +1799,78 @@ keel::i32 IdeSession::runBlocking(keel::ipc::IpcChannel& channel) {
             if (mt == IdeMsgType::ShutdownReq) {
                 engine_.requestCancel();
                 (void)channel.send(keel::to_underlying(IdeMsgType::PongResp), frame.request_id);
-                keel::LockGuard<keel::Mutex> lock(queue_mutex);
-                stopping = true;
-                queue_cv.notify_all();
+                keel::LockGuard<keel::Mutex> lock(hub.queue_mutex);
+                hub.stopping = true;
+                hub.queue_cv.notify_all();
                 break;
             }
 
-            keel::LockGuard<keel::Mutex> lock(queue_mutex);
-            queue.push_back(QueuedRequest{keel::move(frame), false});
-            queue_cv.notify_one();
+            keel::LockGuard<keel::Mutex> lock(hub.queue_mutex);
+            hub.queue.push_back(MultiClientHub::QueuedRequest{keel::move(frame), {}, false});
+            hub.queue_cv.notify_one();
         }
     }, "numkit-ide-rx");
 
     for (;;) {
-        QueuedRequest item;
+        hub.reapDonePeers();
+        MultiClientHub::QueuedRequest item;
         {
-            keel::UniqueLock<keel::Mutex> lock(queue_mutex);
-            queue_cv.wait(lock, [&]() { return stopping || !queue.empty(); });
-            if (queue.empty() && stopping) {
+            keel::UniqueLock<keel::Mutex> lock(hub.queue_mutex);
+            hub.queue_cv.wait(lock, [&]() { return hub.stopping || !hub.queue.empty(); });
+            if (hub.queue.empty() && hub.stopping) {
                 break;
             }
-            item = keel::move(queue.front());
-            queue.pop_front();
+            item = keel::move(hub.queue.front());
+            hub.queue.pop_front();
+        }
+
+        keel::ipc::IpcChannel& target_ch = (item.peer != nullptr) ? item.peer->channel : channel;
+        if (!target_ch.is_open()) {
+            continue;
         }
 
         if (static_cast<IdeMsgType>(item.frame.msg_type) == IdeMsgType::EvalReq) {
-            handleEval(item.frame, channel, item.cancelled);
+            handleEval(item.frame, target_ch, item.cancelled);
         } else {
-            if (!processFrame(item.frame, channel)) {
+            const bool keep_running = processFrame(item.frame, target_ch);
+            if (!keep_running && item.peer == nullptr) {
                 break;
             }
         }
     }
+
+    {
+        keel::LockGuard<keel::Mutex> lock(hub.queue_mutex);
+        hub.stopping = true;
+    }
+
+    if (hub.listener.is_open()) {
+        hub.listener.close();
+    }
+    if (hub.accept_started) {
+        hub.accept_thread.join();
+        hub.accept_started = false;
+    }
+
+    keel::Array<keel::Arc<ClientPeer>> remaining_peers;
+    {
+        keel::LockGuard<keel::Mutex> lock(hub.clients_mutex);
+        remaining_peers = keel::move(hub.peers);
+    }
+    for (keel::usize i = 0u; i < remaining_peers.size(); ++i) {
+        remaining_peers[i]->channel.close();
+        if (remaining_peers[i]->thread_started) {
+            remaining_peers[i]->rx_thread.join();
+            remaining_peers[i]->thread_started = false;
+        }
+    }
+    remaining_peers.clear();
 
     if (reader_res.is_ok()) {
         channel.close();
         reader_res.value().join();
     }
+    activeHub_ = nullptr;
     return 0;
 }
 

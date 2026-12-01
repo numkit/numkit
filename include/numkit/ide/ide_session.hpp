@@ -32,10 +32,14 @@ public:
     keel::i32 runBlocking(keel::ipc::IpcChannel& channel);
 
 private:
+    struct ClientPeer;
+    struct MultiClientHub;
+
     void handleEval(const keel::ipc::Frame& req, keel::ipc::IpcChannel& channel, bool preCancelled);
     void handleDebugStart(const keel::ipc::Frame& req, keel::ipc::IpcChannel& channel);
     void handleDebugStep(const keel::ipc::Frame& req, keel::ipc::IpcChannel& channel);
     void handleDebugSelectFrame(const keel::ipc::Frame& req, keel::ipc::IpcChannel& channel);
+    void handleOpenClientEndpoint(const keel::ipc::Frame& req, keel::ipc::IpcChannel& channel);
     void finishDebugTransition(
         keel::u32 req_id,
         ExecStatus status,
@@ -43,7 +47,12 @@ private:
         keel::ipc::IpcChannel& channel
     );
     void stopDebugIfActive();
-    void pushWorkspaceSnap(keel::u32 req_id, keel::ipc::IpcChannel& channel);
+    void broadcastFrame(const keel::ipc::Frame& frame, keel::ipc::IpcChannel* exclude = nullptr);
+    void pushWorkspaceSnap(
+        keel::u32 req_id,
+        keel::ipc::IpcChannel& channel,
+        bool broadcast_others = false
+    );
 
     StandardEngine engine_;
     DebugSession debugSession_;
@@ -52,6 +61,7 @@ private:
     keel::String debugScriptFile_{};
     bool debugOriginPushed_ = false;
     keel::Atomic<bool> evalRunning_{false};
+    MultiClientHub* activeHub_ = nullptr;
 };
 
 } // namespace numkit::ide

@@ -642,3 +642,137 @@ TEST(IdeSessionTest, DebugBreakpointsStepCallStackAndSyntaxCheck)
     (void)waitForResponse(client, req_id++, IdeMsgType::PongResp);
     thr.value().join();
 }
+
+TEST(IdeSessionTest, MultiClientEndpointAndBroadcast)
+{
+    auto pair_res = keel::ipc::IpcChannel::create_pair({.magic = kIdeMagic});
+    ASSERT_TRUE(pair_res.is_ok());
+    keel::ipc::IpcChannel primary = keel::move(pair_res.value().first);
+    keel::ipc::IpcChannel server = keel::move(pair_res.value().second);
+
+    IdeSession session;
+    auto thr = keel::Thread::spawn([&]() {
+        (void)session.runBlocking(server);
+    }, "ide-multi-srv");
+    ASSERT_TRUE(thr.is_ok());
+
+    keel::u32 p_req = 1u;
+
+    // 1. Primary requests multi-client secondary IPC endpoint (idempotent)
+    ASSERT_TRUE(primary.send(keel::to_underlying(IdeMsgType::OpenClientEndpointReq), p_req).is_ok());
+    auto ep_msg = waitForResponse(primary, p_req++, IdeMsgType::ClientEndpointResp);
+    auto ep_resp = decode_client_endpoint_resp(ep_msg.reply.bytes());
+    ASSERT_TRUE(ep_resp.is_ok());
+    ASSERT_TRUE(ep_resp.value().ok) << ep_resp.value().error_msg.c_str();
+    ASSERT_FALSE(ep_resp.value().endpoint.empty());
+    const keel::String endpoint = ep_resp.value().endpoint.clone();
+
+    ASSERT_TRUE(primary.send(keel::to_underlying(IdeMsgType::OpenClientEndpointReq), p_req).is_ok());
+    auto ep_msg2 = waitForResponse(primary, p_req++, IdeMsgType::ClientEndpointResp);
+    auto ep_resp2 = decode_client_endpoint_resp(ep_msg2.reply.bytes());
+    ASSERT_TRUE(ep_resp2.is_ok());
+    EXPECT_EQ(ep_resp2.value().endpoint, endpoint);
+
+    // 2. Connect two external inspector clients directly to numkit engine
+    keel::ipc::ChannelOptions copts{};
+    copts.magic = kIdeMagic;
+    copts.connect_timeout_ms = 5000u;
+    auto c1_res = keel::ipc::IpcChannel::connect(endpoint.as_ref(), copts);
+    ASSERT_TRUE(c1_res.is_ok());
+    keel::ipc::IpcChannel insp1 = keel::move(c1_res.value());
+
+    auto c2_res = keel::ipc::IpcChannel::connect(endpoint.as_ref(), copts);
+    ASSERT_TRUE(c2_res.is_ok());
+    keel::ipc::IpcChannel insp2 = keel::move(c2_res.value());
+
+    // Ensure both clients are registered by completing a Ping handshake
+    ASSERT_TRUE(insp1.send(keel::to_underlying(IdeMsgType::PingReq), 1u).is_ok());
+    (void)waitForResponse(insp1, 1u, IdeMsgType::PongResp);
+    ASSERT_TRUE(insp2.send(keel::to_underlying(IdeMsgType::PingReq), 1u).is_ok());
+    (void)waitForResponse(insp2, 1u, IdeMsgType::PongResp);
+
+    // 3. Primary evaluates matrix -> both external clients automatically receive WorkspaceSnapResp broadcast
+    {
+        EvalRequest ereq;
+        ereq.code = keel::String::from("A = [10, 20; 30, 40];");
+        ASSERT_TRUE(primary.send(encode_eval_req(p_req, ereq).value()).is_ok());
+        auto emsg = waitForResponse(primary, p_req++, IdeMsgType::EvalResp);
+        ASSERT_TRUE(decode_eval_resp(emsg.reply.bytes()).value().ok);
+
+        auto rx1 = insp1.recv_timeout(5000ULL);
+        ASSERT_TRUE(rx1.is_ok());
+        EXPECT_EQ(static_cast<IdeMsgType>(rx1.value().msg_type), IdeMsgType::WorkspaceSnapResp);
+        auto ws1 = decode_workspace_snap(rx1.value().bytes());
+        ASSERT_TRUE(ws1.is_ok());
+        EXPECT_NE(findVar(ws1.value(), "A"), nullptr);
+
+        auto rx2 = insp2.recv_timeout(5000ULL);
+        ASSERT_TRUE(rx2.is_ok());
+        EXPECT_EQ(static_cast<IdeMsgType>(rx2.value().msg_type), IdeMsgType::WorkspaceSnapResp);
+        auto ws2 = decode_workspace_snap(rx2.value().bytes());
+        ASSERT_TRUE(ws2.is_ok());
+        EXPECT_NE(findVar(ws2.value(), "A"), nullptr);
+    }
+
+    // 4. Inspector #1 reads tile and mutates A(1,1) = 999 -> Primary & Inspector #2 receive broadcast
+    {
+        VarTileRequest treq;
+        treq.root_name = keel::String::from("A");
+        ASSERT_TRUE(insp1.send(encode_var_tile_req(2u, treq).value()).is_ok());
+        auto tmsg = waitForResponse(insp1, 2u, IdeMsgType::VarTileResp);
+        auto tr = decode_var_tile_resp(tmsg.reply.bytes());
+        ASSERT_TRUE(tr.is_ok());
+        EXPECT_DOUBLE_EQ(readTileElem<keel::f64>(tr.value(), 0u, 0u), 10.0);
+
+        MutateVarRequest mreq;
+        mreq.kind = MutateKind::SetCellExpr;
+        mreq.root_name = keel::String::from("A");
+        mreq.row = 0u;
+        mreq.col = 0u;
+        mreq.new_name = keel::String::from("999");
+        ASSERT_TRUE(insp1.send(encode_mutate_var_req(3u, mreq).value()).is_ok());
+        auto mmsg = waitForResponse(insp1, 3u, IdeMsgType::MutateVarResp);
+        ASSERT_TRUE(decode_mutate_var_resp(mmsg.reply.bytes()).value().ok);
+
+        // Primary receives broadcast snapshot with updated A
+        auto prx = primary.recv_timeout(5000ULL);
+        ASSERT_TRUE(prx.is_ok());
+        EXPECT_EQ(static_cast<IdeMsgType>(prx.value().msg_type), IdeMsgType::WorkspaceSnapResp);
+        auto pws = decode_workspace_snap(prx.value().bytes());
+        ASSERT_TRUE(pws.is_ok());
+        const auto* va_p = findVar(pws.value(), "A");
+        ASSERT_NE(va_p, nullptr);
+        EXPECT_DOUBLE_EQ(va_p->stats.max_val, 999.0);
+
+        // Inspector #2 also receives broadcast snapshot with updated A
+        auto rx2 = insp2.recv_timeout(5000ULL);
+        ASSERT_TRUE(rx2.is_ok());
+        EXPECT_EQ(static_cast<IdeMsgType>(rx2.value().msg_type), IdeMsgType::WorkspaceSnapResp);
+        auto ws2 = decode_workspace_snap(rx2.value().bytes());
+        ASSERT_TRUE(ws2.is_ok());
+        const auto* va_2 = findVar(ws2.value(), "A");
+        ASSERT_NE(va_2, nullptr);
+        EXPECT_DOUBLE_EQ(va_2->stats.max_val, 999.0);
+    }
+
+    // 5. Secondary client sending ShutdownReq or disconnecting MUST NOT terminate the engine
+    ASSERT_TRUE(insp1.send(keel::to_underlying(IdeMsgType::ShutdownReq), 4u).is_ok());
+    (void)waitForResponse(insp1, 4u, IdeMsgType::PongResp);
+    insp1.close();
+
+    // Primary and Inspector #2 continue working normally
+    ASSERT_TRUE(insp2.send(keel::to_underlying(IdeMsgType::GetWorkspaceReq), 2u).is_ok());
+    auto ws_msg2 = waitForResponse(insp2, 2u, IdeMsgType::WorkspaceSnapResp);
+    auto ws_dec2 = decode_workspace_snap(ws_msg2.reply.bytes());
+    ASSERT_TRUE(ws_dec2.is_ok());
+    EXPECT_NE(findVar(ws_dec2.value(), "A"), nullptr);
+
+    // 6. Primary ShutdownReq cleanly stops the engine and closes remaining peers
+    ASSERT_TRUE(primary.send(keel::to_underlying(IdeMsgType::ShutdownReq), p_req).is_ok());
+    (void)waitForResponse(primary, p_req++, IdeMsgType::PongResp);
+    thr.value().join();
+
+    // Inspector #2 observes EOF promptly after engine shutdown
+    auto eof_rx = insp2.recv_timeout(2000ULL);
+    EXPECT_TRUE(eof_rx.is_err());
+}

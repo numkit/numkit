@@ -39,6 +39,7 @@ enum class IdeMsgType : keel::u16 {
     DebugStartReq = 16u,
     DebugStepReq = 17u,
     DebugSelectFrameReq = 18u,
+    OpenClientEndpointReq = 19u,
 
     // Responses & Push Events (Engine -> Client)
     PongResp = 101u,
@@ -54,6 +55,7 @@ enum class IdeMsgType : keel::u16 {
     CompleteResp = 112u,
     CheckSyntaxResp = 113u,
     DebugStateResp = 114u,
+    ClientEndpointResp = 115u,
     ErrorResp = 199u,
 };
 
@@ -399,6 +401,12 @@ struct DebugStateResponse {
     keel::i32 error_line = 0;
     keel::i32 error_col = 0;
     keel::String error_id{};
+    keel::String error_msg{};
+};
+
+struct ClientEndpointResponse {
+    bool ok = true;
+    keel::String endpoint{};
     keel::String error_msg{};
 };
 
@@ -1407,6 +1415,32 @@ inline void write_str_array(keel::ipc::WireWriter& w, keel::ArrayRef<keel::Strin
     KEEL_TRY_ASSIGN(const keel::StringRef emsg_s, r.read_str());
     resp.error_id = keel::String::from(eid_s, alloc);
     resp.error_msg = keel::String::from(emsg_s, alloc);
+    return resp;
+}
+
+[[nodiscard]] inline keel::Result<keel::ipc::Frame> encode_client_endpoint_resp(
+    keel::u32 req_id,
+    const ClientEndpointResponse& resp,
+    keel::Allocator* alloc = nullptr
+) {
+    keel::ipc::WireWriter w(alloc);
+    w.write_bool(resp.ok);
+    w.write_str(resp.endpoint.as_ref());
+    w.write_str(resp.error_msg.as_ref());
+    return w.finish_frame(keel::to_underlying(IdeMsgType::ClientEndpointResp), req_id);
+}
+
+[[nodiscard]] inline keel::Result<ClientEndpointResponse> decode_client_endpoint_resp(
+    keel::ByteRef payload,
+    keel::Allocator* alloc = nullptr
+) {
+    keel::ipc::WireReader r(payload);
+    ClientEndpointResponse resp;
+    KEEL_TRY_ASSIGN(resp.ok, r.read_bool());
+    KEEL_TRY_ASSIGN(const keel::StringRef ep_s, r.read_str());
+    KEEL_TRY_ASSIGN(const keel::StringRef err_s, r.read_str());
+    resp.endpoint = keel::String::from(ep_s, alloc);
+    resp.error_msg = keel::String::from(err_s, alloc);
     return resp;
 }
 
