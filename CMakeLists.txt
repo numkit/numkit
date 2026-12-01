@@ -203,6 +203,34 @@ if(NOT TARGET keel::font)
     FetchContent_MakeAvailable(keel_font)
 endif()
 
+# ── Dependency: keel::ipc ────────────────────────────────────────────────
+if(NOT TARGET keel::ipc)
+    find_package(keel_ipc QUIET CONFIG)
+    if(TARGET keel::keel_ipc AND NOT TARGET keel::ipc)
+        add_library(keel::ipc ALIAS keel::keel_ipc)
+    endif()
+endif()
+if(NOT TARGET keel::ipc)
+    if(NOT DEFINED FETCHCONTENT_SOURCE_DIR_KEEL_IPC)
+        if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../../../keelcpp/ipc/CMakeLists.txt")
+            set(FETCHCONTENT_SOURCE_DIR_KEEL_IPC
+                "${CMAKE_CURRENT_SOURCE_DIR}/../../../keelcpp/ipc"
+                CACHE PATH "")
+        elseif(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../../keelcpp/ipc/CMakeLists.txt")
+            set(FETCHCONTENT_SOURCE_DIR_KEEL_IPC
+                "${CMAKE_CURRENT_SOURCE_DIR}/../../keelcpp/ipc"
+                CACHE PATH "")
+        endif()
+    endif()
+    set(KEEL_IPC_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+    FetchContent_Declare(
+        keel_ipc
+        GIT_REPOSITORY https://github.com/keelcpp/ipc.git
+        GIT_TAG        940d714191bc53d2cd0f7125c603bde581603209
+    )
+    FetchContent_MakeAvailable(keel_ipc)
+endif()
+
 # ── Gather Sources ───────────────────────────────────────────────────────
 file(GLOB_RECURSE NUMKIT_SOURCES CONFIGURE_DEPENDS
     "src/core/*.cpp"
@@ -211,6 +239,7 @@ file(GLOB_RECURSE NUMKIT_SOURCES CONFIGURE_DEPENDS
     "src/pkg/*.cpp"
     "src/io/*.cpp"
     "src/graphics/*.cpp"
+    "src/ide/*.cpp"
 )
 
 if(NOT NUMKIT_WITH_SIMD)
@@ -248,6 +277,7 @@ target_link_libraries(numkit
         keel::crypto
         keel::http
         keel::font
+        keel::ipc
 )
 
 
@@ -290,7 +320,7 @@ if(NUMKIT_BUILD_CLI)
         RUNTIME_OUTPUT_NAME numkit
         ARCHIVE_OUTPUT_NAME numkit_cli
     )
-    target_link_libraries(numkit_cli PRIVATE numkit)
+    target_link_libraries(numkit_cli PRIVATE numkit keel::ipc)
     if(MSVC)
         target_link_options(numkit_cli PRIVATE /STACK:8388608)
     endif()
@@ -329,6 +359,7 @@ if(NUMKIT_BUILD_TESTS)
         tests/gtest/wave3_semantics_isolation_test.cpp
         tests/gtest/wave4_perf_and_debloat_test.cpp
         tests/gtest/wave5_production_hardening_test.cpp
+        tests/gtest/ide_session_test.cpp
     )
 
     add_executable(numkit_gtest ${NUMKIT_TEST_SOURCES})
@@ -339,6 +370,7 @@ if(NUMKIT_BUILD_TESTS)
     target_link_libraries(numkit_gtest PRIVATE
         numkit
         keel::compress
+        keel::ipc
         GTest::gtest
     )
     if(MSVC)

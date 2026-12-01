@@ -21,6 +21,7 @@
 #include <numkit/core/engine.hpp>
 #include <numkit/core/lexer.hpp>
 #include <numkit/core/parser.hpp>
+#include <numkit/ide/ide_session.hpp>
 #include <numkit/runtime/function_file.hpp>
 #include <numkit/sys/env.hpp>
 #include <numkit/pkg/package_manager.hpp>
@@ -301,6 +302,7 @@ void printUsage(const char *prog)
                 "  --isolated           strict namespace mode (modules require qualified calls or import)\n"
                 "  --compat             compatibility mode (default: global bare module calls)\n"
                 "  --cwd=<path>         set working directory\n"
+                "  --ide-connect=<ep>   connect to an IDE IPC listener endpoint as a worker session\n"
                 "  -v, --version        print version and build timestamp\n"
                 "  -h, --help           show this help message\n\n"
                 "AOT Compilation & Transpilation:\n"
@@ -479,6 +481,7 @@ int main(int argc, char **argv)
 
     keel::String target;
     keel::String evalCode;
+    keel::String ideEndpoint;
     bool aotRun = false;
     bool opsKernels = false;
 
@@ -505,6 +508,15 @@ int main(int argc, char **argv)
                 keel::eprint("Error: {} requires a code string argument\n", arg);
                 return 1;
             }
+        } else if (arg.starts_with("--ide-connect=")) {
+            ideEndpoint = keel::String::from(arg.substr(14));
+        } else if (arg == "--ide-connect") {
+            if (i + 1 < argc) {
+                ideEndpoint = keel::String::from(argv[++i]);
+            } else {
+                keel::eprint("Error: {} requires an endpoint argument\n", arg);
+                return 1;
+            }
         } else if (arg.starts_with("--cwd=")) {
             numkit::envSet("NUMKIT_CWD", arg.substr(6));
         } else if (arg == "--cwd" && i + 1 < argc) {
@@ -512,6 +524,20 @@ int main(int argc, char **argv)
         } else if (!arg.empty() && arg[0] != '-') {
             target = keel::String::from(arg);
         }
+    }
+
+    if (!ideEndpoint.empty()) {
+        keel::ipc::ChannelOptions opts{};
+        opts.magic = numkit::ide::kIdeMagic;
+        opts.connect_timeout_ms = 10000u;
+        auto ch = keel::ipc::IpcChannel::connect(ideEndpoint.as_ref(), opts);
+        if (ch.is_err()) {
+            keel::eprint("numkit: failed to connect to IDE endpoint '{}': {}\n",
+                         ideEndpoint, keel::error_message(ch.error()));
+            return 1;
+        }
+        numkit::ide::IdeSession session;
+        return session.runBlocking(ch.value());
     }
 
     if (!evalCode.empty())

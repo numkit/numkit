@@ -1,0 +1,57 @@
+#pragma once
+
+#include <keel/atomic.h>
+#include <keel/ipc.h>
+#include <keel/memory.h>
+#include <keel/string.h>
+#include <numkit/core/debug_session.hpp>
+#include <numkit/core/standard_engine.hpp>
+#include <numkit/ide/ide_protocol.hpp>
+
+namespace numkit::ide {
+
+class IdeSession {
+public:
+    IdeSession();
+    ~IdeSession();
+
+    IdeSession(const IdeSession&) = delete;
+    IdeSession& operator=(const IdeSession&) = delete;
+
+    [[nodiscard]] StandardEngine& engine() noexcept { return engine_; }
+    [[nodiscard]] const StandardEngine& engine() const noexcept { return engine_; }
+
+    /// Process a single incoming protocol frame synchronously.
+    /// Returns false when `ShutdownReq` was handled and the session should stop.
+    bool processFrame(const keel::ipc::Frame& req, keel::ipc::IpcChannel& channel);
+
+    /// Run a full two-thread blocking session over `channel`:
+    /// - IPC reader thread handles `PingReq` / `CancelReq` / `ShutdownReq` immediately
+    ///   (so `CancelReq` interrupts long-running `EvalReq`s via `engine().requestCancel()`).
+    /// - Worker thread processes `EvalReq` and workspace inspection/mutation frames in order.
+    keel::i32 runBlocking(keel::ipc::IpcChannel& channel);
+
+private:
+    void handleEval(const keel::ipc::Frame& req, keel::ipc::IpcChannel& channel, bool preCancelled);
+    void handleDebugStart(const keel::ipc::Frame& req, keel::ipc::IpcChannel& channel);
+    void handleDebugStep(const keel::ipc::Frame& req, keel::ipc::IpcChannel& channel);
+    void handleDebugSelectFrame(const keel::ipc::Frame& req, keel::ipc::IpcChannel& channel);
+    void finishDebugTransition(
+        keel::u32 req_id,
+        ExecStatus status,
+        bool emit_resp,
+        keel::ipc::IpcChannel& channel
+    );
+    void stopDebugIfActive();
+    void pushWorkspaceSnap(keel::u32 req_id, keel::ipc::IpcChannel& channel);
+
+    StandardEngine engine_;
+    DebugSession debugSession_;
+    DebugSession::Snapshot pausedSnap_{};
+    keel::String debugScriptDir_{};
+    keel::String debugScriptFile_{};
+    bool debugOriginPushed_ = false;
+    keel::Atomic<bool> evalRunning_{false};
+};
+
+} // namespace numkit::ide
