@@ -781,26 +781,7 @@ void TreeWalker::execIndexedAssign(const ASTNode *lhs, const Value &rhs, Environ
             var->indexSet(nullptr, var->numel(), rhs);
             return;
         }
-        if (idxVal.isLogical()) {
-            var->logicalIndexSet(idxVal.logicalData(), idxVal.numel(), rhs, engine_.mr_);
-            return;
-        }
-        if (!idxVal.isNumeric() && !idxVal.isChar()) {
-            auto msg = keel::format("Invalid index type: {}", mtypeName(idxVal.type()));
-            throw numkit::Error(msg.c_str());
-        }
-        auto indices = Value::resolveIndicesUnchecked(idxVal, engine_.mr_);
-        if (!rhs.isScalar() && rhs.numel() != indices.size())
-            throw numkit::Error(
-                "Unable to perform assignment because the left and right sides have a different number of elements");
-        if (!indices.empty()) {
-            keel::usize maxIdx = 0;
-            for (keel::usize idx : indices)
-                maxIdx = keel::max(maxIdx, idx);
-            if (var->isEmpty() || maxIdx >= var->numel())
-                var->ensureSize(maxIdx, engine_.mr_);
-        }
-        var->indexSet(indices.data(), indices.size(), rhs);
+        var->indexSet1D(idxVal, rhs, engine_.mr_);
     } else if (nargs == 2) {
         // ── scalar fast path: M(i,j) = scalar ──
         if (rhs.isScalar()) {

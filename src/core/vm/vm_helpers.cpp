@@ -296,19 +296,7 @@ bool VM::execIndexSet1DSlow(const Instruction &I, Value *R,
         return false;
     }
 
-    if (ix.isLogical() && !R[I.c].isStruct() && !R[I.a].isStruct()) {
-        R[I.a].logicalIndexSet(ix.logicalData(), ix.numel(), R[I.c], engine_.mr_);
-        return false;
-    }
-
-    auto indices = Value::resolveIndicesUnchecked(ix, engine_.mr_);
-    if (!indices.empty() && (R[I.c].isScalar() || R[I.c].numel() == indices.size())) {
-        keel::usize maxIdx = 0;
-        for (keel::usize idx : indices) maxIdx = keel::max(maxIdx, idx);
-        if (R[I.a].isEmpty() || maxIdx >= R[I.a].numel())
-            R[I.a].ensureSize(maxIdx, engine_.mr_);
-    }
-    R[I.a].indexSet(indices.data(), indices.size(), R[I.c]);
+    R[I.a].indexSet1D(ix, R[I.c], engine_.mr_);
     return false;
 }
 

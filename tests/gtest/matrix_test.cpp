@@ -2308,4 +2308,59 @@ TEST_P(MatrixTest, MultiTypeAndNDSimdComparisons)
     EXPECT_DOUBLE_EQ(evalScalar("sum(M4(:))"), 60.0);
 }
 
+TEST_P(MatrixTest, DoubleVectorIndexAssignAllTypesAndEdgeCases)
+{
+    // Scalar and vector scatter into logical, uint8, int32, single, double (> 4 elems for unrolled loop + tail).
+    eval("bw = false(5, 6);"
+         "ix = [2; 5; 9; 14; 19; 24; 30];"
+         "bw(ix) = true;");
+    EXPECT_DOUBLE_EQ(evalScalar("nnz(bw)"), 7.0);
+    EXPECT_DOUBLE_EQ(evalScalar("double(bw(2))"), 1.0);
+    EXPECT_DOUBLE_EQ(evalScalar("double(bw(30))"), 1.0);
+    EXPECT_DOUBLE_EQ(evalScalar("double(bw(1))"), 0.0);
+
+    // Duplicate indices obey last-write-wins; typed destinations preserve class and saturate.
+    eval("u = zeros(1, 8, 'uint8');"
+         "u([2 5 2 8 5 7]) = [10 20 30 300 50 -5];"
+         "s = single(zeros(1, 6));"
+         "s([1 3 5 6 2]) = [1.5 2.5 3.5 4.5 5.5];");
+    EXPECT_EQ(getVarPtr("u")->type(), numkit::ValueType::UINT8);
+    EXPECT_DOUBLE_EQ(evalScalar("double(u(2))"), 30.0);
+    EXPECT_DOUBLE_EQ(evalScalar("double(u(5))"), 50.0);
+    EXPECT_DOUBLE_EQ(evalScalar("double(u(7))"), 0.0);
+    EXPECT_DOUBLE_EQ(evalScalar("double(u(8))"), 255.0);
+    EXPECT_EQ(getVarPtr("s")->type(), numkit::ValueType::SINGLE);
+    EXPECT_DOUBLE_EQ(evalScalar("double(s(2))"), 5.5);
+
+    // Auto-grow on empty / column vector, complex promotion, self-aliasing a(a) = 0, string & cell.
+    eval("eg = []; eg([2 6 4 9 1]) = 7;"
+         "cg = [10; 20]; cg([4 6]) = [40; 60];"
+         "z = [1 2 3 4 5]; z([2 5]) = 3 + 4i;"
+         "sa = [3 1 5 2 4]; sa(sa) = [10 20 30 40 50];"
+         "st = [\"a\" \"b\" \"c\" \"d\" \"e\"]; st([2 4 5]) = \"x\";"
+         "ce = {1, 2, 3, 4, 5}; ce([1 3 5]) = {10, 30, 50};");
+    EXPECT_DOUBLE_EQ(evalScalar("numel(eg)"), 9.0);
+    EXPECT_DOUBLE_EQ(evalScalar("sum(eg)"), 35.0);
+    EXPECT_DOUBLE_EQ(evalScalar("size(cg, 1)"), 6.0);
+    EXPECT_DOUBLE_EQ(evalScalar("size(cg, 2)"), 1.0);
+    EXPECT_DOUBLE_EQ(evalScalar("cg(6)"), 60.0);
+    EXPECT_EQ(getVarPtr("z")->type(), numkit::ValueType::COMPLEX);
+    EXPECT_DOUBLE_EQ(evalScalar("imag(z(5))"), 4.0);
+    EXPECT_DOUBLE_EQ(evalScalar("sa(3)"), 10.0);
+    EXPECT_DOUBLE_EQ(evalScalar("sa(4)"), 50.0);
+    EXPECT_DOUBLE_EQ(evalScalar("double(st(4) == \"x\")"), 1.0);
+    EXPECT_DOUBLE_EQ(evalScalar("ce{3}"), 30.0);
+
+    // Strong exception safety: bad indices or mismatched RHS count leave destination untouched.
+    eval("keep = [10 20 30 40 50];");
+    EXPECT_THROW(eval("keep([1 2 0 4 5]) = 99;"), numkit::Error);
+    EXPECT_THROW(eval("keep([1 2 1.5 4 5]) = 99;"), numkit::Error);
+    EXPECT_THROW(eval("keep([1 2 Inf 4 5]) = 99;"), numkit::Error);
+    EXPECT_THROW(eval("keep([1 2 NaN 4 5]) = 99;"), numkit::Error);
+    EXPECT_THROW(eval("keep([1 2 3 4 10]) = [1 2];"), numkit::Error);
+    EXPECT_DOUBLE_EQ(evalScalar("numel(keep)"), 5.0);
+    EXPECT_DOUBLE_EQ(evalScalar("keep(1)"), 10.0);
+    EXPECT_DOUBLE_EQ(evalScalar("keep(2)"), 20.0);
+}
+
 INSTANTIATE_DUAL(GridKronTest);
