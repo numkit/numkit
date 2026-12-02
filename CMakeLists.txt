@@ -83,10 +83,11 @@ if(NOT TARGET keel::hdf5)
         endif()
     endif()
     set(KEEL_HDF5_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+    set(KEEL_HDF5_WITH_HIGHWAY ${NUMKIT_WITH_SIMD} CACHE BOOL "" FORCE)
     FetchContent_Declare(
         keel_hdf5
         GIT_REPOSITORY https://github.com/keelcpp/hdf5.git
-        GIT_TAG        baab4cdd5830e32ba52b6498766a75c48f6ba84f
+        GIT_TAG        74f9f0e88d152269e85313b5735ef0ccc47bfed5
     )
     FetchContent_MakeAvailable(keel_hdf5)
 endif()
@@ -114,7 +115,7 @@ if(NOT TARGET keel::matfile)
     FetchContent_Declare(
         keel_matfile
         GIT_REPOSITORY https://github.com/keelcpp/matfile.git
-        GIT_TAG        91da0279b6a65b6f8f9ecb6f6ca60df9c04e3821
+        GIT_TAG        081ed9b632241c4f5b2a32ef16fe106f11e5e392
     )
     FetchContent_MakeAvailable(keel_matfile)
 endif()
@@ -167,10 +168,11 @@ if(NOT TARGET keel::compress)
         endif()
     endif()
     set(KEEL_COMPRESS_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+    set(KEEL_COMPRESS_WITH_HIGHWAY ${NUMKIT_WITH_SIMD} CACHE BOOL "" FORCE)
     FetchContent_Declare(
         keel_compress
         GIT_REPOSITORY https://github.com/keelcpp/compress.git
-        GIT_TAG        b80efc94df345f1cd076358e970b770e6074c06d
+        GIT_TAG        019fd2658015972ffdfa613fc220fcdfe1fba0d8
     )
     FetchContent_MakeAvailable(keel_compress)
 endif()
