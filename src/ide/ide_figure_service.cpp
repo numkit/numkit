@@ -109,13 +109,50 @@ struct FastVecReader {
     return copyAllVec(FastVecReader::fromValue(v));
 }
 
+[[nodiscard]] keel::String safeValueToString(const Value& v) {
+    if (v.isEmpty()) return {};
+    if (v.isChar() || v.isString()) {
+        return v.toString();
+    }
+    if (v.type() == ValueType::LOGICAL && v.logicalData() != nullptr) {
+        return keel::String::from(v.logicalData()[0u] ? "on" : "off");
+    }
+    if (v.isNumeric() && v.isScalar()) {
+        return keel::format("{}", v.elemAsDouble(0u));
+    }
+    return {};
+}
+
+[[nodiscard]] keel::String propStr(
+    const gfx::GraphicsScene& scene,
+    gfx::NodeId id,
+    const char* prop,
+    keel::Allocator* mr
+) {
+    if (!scene.hasProperty(id, prop)) return {};
+    return safeValueToString(scene.getProperty(id, prop, mr));
+}
+
+[[nodiscard]] keel::f64 propScalar(
+    const gfx::GraphicsScene& scene,
+    gfx::NodeId id,
+    const char* prop,
+    keel::Allocator* mr,
+    keel::f64 fallback = keel::Limits<keel::f64>::quiet_nan()
+) {
+    if (!scene.hasProperty(id, prop)) return fallback;
+    const Value v = scene.getProperty(id, prop, mr);
+    if (!v.isNumeric() || v.isEmpty()) return fallback;
+    return v.elemAsDouble(0u);
+}
+
 [[nodiscard]] keel::Array<keel::String> extractStringList(const Value& v) {
     keel::Array<keel::String> out;
     if (v.isEmpty()) return out;
     if (v.isCell()) {
         out.reserve(v.numel());
         for (keel::usize i = 0u; i < v.numel(); ++i) {
-            out.push_back(v.cellAt(i).toString());
+            out.push_back(safeValueToString(v.cellAt(i)));
         }
     } else if (v.isChar() || v.isString()) {
         if (v.isString() && v.numel() > 1u) {
@@ -124,7 +161,7 @@ struct FastVecReader {
                 out.push_back(keel::String::from(v.stringElemRef(i)));
             }
         } else {
-            out.push_back(v.toString());
+            out.push_back(safeValueToString(v));
         }
     }
     return out;
@@ -855,17 +892,17 @@ void projectHeatmapAxes(
             ax.pos_height = pos.elemAsDouble(3u);
         }
     }
-    if (scene.hasProperty(hm_id, "Title")) ax.title = scene.getProperty(hm_id, "Title", mr).toString();
-    if (scene.hasProperty(hm_id, "XLabel")) ax.xlabel = scene.getProperty(hm_id, "XLabel", mr).toString();
-    if (scene.hasProperty(hm_id, "YLabel")) ax.ylabel = scene.getProperty(hm_id, "YLabel", mr).toString();
+    if (scene.hasProperty(hm_id, "Title")) ax.title = propStr(scene, hm_id, "Title", mr);
+    if (scene.hasProperty(hm_id, "XLabel")) ax.xlabel = propStr(scene, hm_id, "XLabel", mr);
+    if (scene.hasProperty(hm_id, "YLabel")) ax.ylabel = propStr(scene, hm_id, "YLabel", mr);
     if (scene.hasProperty(hm_id, "ColorbarVisible")) {
-        ax.colorbar_visible = !eqNoCase(scene.getProperty(hm_id, "ColorbarVisible", mr).toString().as_ref(), "off");
+        ax.colorbar_visible = !eqNoCase(propStr(scene, hm_id, "ColorbarVisible", mr).as_ref(), "off");
     }
     if (scene.hasProperty(hm_id, "CellLabelVisible")) {
-        ax.cell_label_visible = !eqNoCase(scene.getProperty(hm_id, "CellLabelVisible", mr).toString().as_ref(), "off");
+        ax.cell_label_visible = !eqNoCase(propStr(scene, hm_id, "CellLabelVisible", mr).as_ref(), "off");
     }
     if (scene.hasProperty(hm_id, "GridVisible")) {
-        const bool gv = !eqNoCase(scene.getProperty(hm_id, "GridVisible", mr).toString().as_ref(), "off");
+        const bool gv = !eqNoCase(propStr(scene, hm_id, "GridVisible", mr).as_ref(), "off");
         ax.x_grid = gv;
         ax.y_grid = gv;
     }
@@ -950,7 +987,7 @@ void projectStandardAxes(
 
     dst.node_id = ax_id;
     dst.polar = (ax->classId == gfx::ClassId::PolarAxes);
-    dst.visible = !eqNoCase(scene.getProperty(ax_id, "Visible", mr).toString().as_ref(), "off");
+    dst.visible = !eqNoCase(propStr(scene, ax_id, "Visible", mr).as_ref(), "off");
 
     if (scene.hasProperty(ax_id, "Position")) {
         const Value pos = scene.getProperty(ax_id, "Position", mr);
@@ -963,18 +1000,17 @@ void projectStandardAxes(
     }
 
     if (ax->titleId != gfx::kInvalidNodeId && scene.findNode(ax->titleId)) {
-        dst.title = scene.getProperty(ax->titleId, "String", mr).toString();
+        dst.title = propStr(scene, ax->titleId, "String", mr);
     }
     if (ax->subtitleId != gfx::kInvalidNodeId && scene.findNode(ax->subtitleId)) {
-        dst.subtitle = scene.getProperty(ax->subtitleId, "String", mr).toString();
+        dst.subtitle = propStr(scene, ax->subtitleId, "String", mr);
     }
 
     const keel::f64 fs = scene.fontSizeInPoints(ax_id, mr);
     dst.font_size = keel::as<keel::f32>((keel::is_finite(fs) && fs > 0.0) ? fs : 10.0);
-    dst.font_bold = eqNoCase(scene.getProperty(ax_id, "FontWeight", mr).toString().as_ref(), "bold");
-    dst.font_italic = scene.hasProperty(ax_id, "FontAngle") &&
-                      eqNoCase(scene.getProperty(ax_id, "FontAngle", mr).toString().as_ref(), "italic");
-    dst.line_width = keel::as<keel::f32>(keel::max(0.5, scene.getProperty(ax_id, "LineWidth", mr).toScalar()));
+    dst.font_bold = eqNoCase(propStr(scene, ax_id, "FontWeight", mr).as_ref(), "bold");
+    dst.font_italic = eqNoCase(propStr(scene, ax_id, "FontAngle", mr).as_ref(), "italic");
+    dst.line_width = keel::as<keel::f32>(keel::max(0.5, propScalar(scene, ax_id, "LineWidth", mr, 0.75)));
 
     auto readLim = [&](gfx::NodeId id, const char* prop, keel::f64& lo_out, keel::f64& hi_out) -> bool {
         if (!scene.hasProperty(id, prop)) return false;
@@ -994,71 +1030,65 @@ void projectStandardAxes(
         (void)readLim(ax_id, "RLim", dst.r_lo, dst.r_hi);
         dst.auto_r_lo = dst.r_lo;
         dst.auto_r_hi = dst.r_hi;
-        if (scene.hasProperty(ax_id, "RTickMode") && eqNoCase(scene.getProperty(ax_id, "RTickMode", mr).toString().as_ref(), "manual")) {
+        if (eqNoCase(propStr(scene, ax_id, "RTickMode", mr).as_ref(), "manual")) {
             dst.r_ticks = extractVec1D(scene.getProperty(ax_id, "RTick", mr));
         }
-        if (scene.hasProperty(ax_id, "ThetaTickMode") && eqNoCase(scene.getProperty(ax_id, "ThetaTickMode", mr).toString().as_ref(), "manual")) {
+        if (eqNoCase(propStr(scene, ax_id, "ThetaTickMode", mr).as_ref(), "manual")) {
             dst.theta_ticks = extractVec1D(scene.getProperty(ax_id, "ThetaTick", mr));
         }
-        if (scene.hasProperty(ax_id, "ThetaTickLabelMode") && eqNoCase(scene.getProperty(ax_id, "ThetaTickLabelMode", mr).toString().as_ref(), "manual")) {
+        if (eqNoCase(propStr(scene, ax_id, "ThetaTickLabelMode", mr).as_ref(), "manual")) {
             dst.theta_tick_labels = extractStringList(scene.getProperty(ax_id, "ThetaTickLabel", mr));
         }
-        if (scene.hasProperty(ax_id, "ThetaDir")) {
-            dst.theta_clockwise = eqNoCase(scene.getProperty(ax_id, "ThetaDir", mr).toString().as_ref(), "clockwise");
-        }
+        dst.theta_clockwise = eqNoCase(propStr(scene, ax_id, "ThetaDir", mr).as_ref(), "clockwise");
         if (scene.hasProperty(ax_id, "ThetaZeroLocation")) {
-            dst.theta_zero_loc = scene.getProperty(ax_id, "ThetaZeroLocation", mr).toString();
+            dst.theta_zero_loc = propStr(scene, ax_id, "ThetaZeroLocation", mr);
             dst.theta_zero_loc.to_ascii_lower_in_place();
         }
-        dst.x_grid = !scene.hasProperty(ax_id, "ThetaGrid") || eqNoCase(scene.getProperty(ax_id, "ThetaGrid", mr).toString().as_ref(), "on");
-        dst.y_grid = !scene.hasProperty(ax_id, "RGrid") || eqNoCase(scene.getProperty(ax_id, "RGrid", mr).toString().as_ref(), "on");
+        dst.x_grid = !scene.hasProperty(ax_id, "ThetaGrid") || eqNoCase(propStr(scene, ax_id, "ThetaGrid", mr).as_ref(), "on");
+        dst.y_grid = !scene.hasProperty(ax_id, "RGrid") || eqNoCase(propStr(scene, ax_id, "RGrid", mr).as_ref(), "on");
     } else {
         if (ax->xLabelId != gfx::kInvalidNodeId && scene.findNode(ax->xLabelId)) {
-            dst.xlabel = scene.getProperty(ax->xLabelId, "String", mr).toString();
+            dst.xlabel = propStr(scene, ax->xLabelId, "String", mr);
         }
         if (ax->yLabelId != gfx::kInvalidNodeId && scene.findNode(ax->yLabelId)) {
-            dst.ylabel = scene.getProperty(ax->yLabelId, "String", mr).toString();
+            dst.ylabel = propStr(scene, ax->yLabelId, "String", mr);
         }
         if (ax->yLabelRightId != gfx::kInvalidNodeId && scene.findNode(ax->yLabelRightId)) {
-            dst.ylabel2 = scene.getProperty(ax->yLabelRightId, "String", mr).toString();
+            dst.ylabel2 = propStr(scene, ax->yLabelRightId, "String", mr);
             dst.yy_enabled = true;
         }
         if (ax->zLabelId != gfx::kInvalidNodeId && scene.findNode(ax->zLabelId)) {
-            dst.zlabel = scene.getProperty(ax->zLabelId, "String", mr).toString();
+            dst.zlabel = propStr(scene, ax->zLabelId, "String", mr);
         }
 
         if (ax->yAxisRightId != gfx::kInvalidNodeId && scene.findNode(ax->yAxisRightId)) {
             dst.yy_enabled = true;
             (void)readLim(ax->yAxisRightId, "Limits", dst.y2_lo, dst.y2_hi);
-            if (scene.hasProperty(ax->yAxisRightId, "Scale")) {
-                dst.y2_log = eqNoCase(scene.getProperty(ax->yAxisRightId, "Scale", mr).toString().as_ref(), "log");
-            }
+            dst.y2_log = eqNoCase(propStr(scene, ax->yAxisRightId, "Scale", mr).as_ref(), "log");
             dst.has_y_right_color = extractWireRgb(scene.getProperty(ax->yAxisRightId, "Color", mr), dst.y_right_color);
             if (ax->yAxisId != gfx::kInvalidNodeId && scene.findNode(ax->yAxisId)) {
                 dst.has_y_left_color = extractWireRgb(scene.getProperty(ax->yAxisId, "Color", mr), dst.y_left_color);
             }
         }
 
-        dst.x_log = eqNoCase(scene.getProperty(ax_id, "XScale", mr).toString().as_ref(), "log");
+        dst.x_log = eqNoCase(propStr(scene, ax_id, "XScale", mr).as_ref(), "log");
         dst.y_log = (dst.yy_enabled && ax->yAxisId != gfx::kInvalidNodeId && scene.findNode(ax->yAxisId))
-            ? eqNoCase(scene.getProperty(ax->yAxisId, "Scale", mr).toString().as_ref(), "log")
-            : eqNoCase(scene.getProperty(ax_id, "YScale", mr).toString().as_ref(), "log");
-        dst.z_log = scene.hasProperty(ax_id, "ZScale") &&
-                    eqNoCase(scene.getProperty(ax_id, "ZScale", mr).toString().as_ref(), "log");
+            ? eqNoCase(propStr(scene, ax->yAxisId, "Scale", mr).as_ref(), "log")
+            : eqNoCase(propStr(scene, ax_id, "YScale", mr).as_ref(), "log");
+        dst.z_log = eqNoCase(propStr(scene, ax_id, "ZScale", mr).as_ref(), "log");
 
-        dst.x_reverse = eqNoCase(scene.getProperty(ax_id, "XDir", mr).toString().as_ref(), "reverse");
-        dst.y_reverse = eqNoCase(scene.getProperty(ax_id, "YDir", mr).toString().as_ref(), "reverse");
-        dst.z_reverse = scene.hasProperty(ax_id, "ZDir") &&
-                        eqNoCase(scene.getProperty(ax_id, "ZDir", mr).toString().as_ref(), "reverse");
+        dst.x_reverse = eqNoCase(propStr(scene, ax_id, "XDir", mr).as_ref(), "reverse");
+        dst.y_reverse = eqNoCase(propStr(scene, ax_id, "YDir", mr).as_ref(), "reverse");
+        dst.z_reverse = eqNoCase(propStr(scene, ax_id, "ZDir", mr).as_ref(), "reverse");
 
-        dst.box_on = !eqNoCase(scene.getProperty(ax_id, "Box", mr).toString().as_ref(), "off");
-        dst.x_grid = eqNoCase(scene.getProperty(ax_id, "XGrid", mr).toString().as_ref(), "on");
-        dst.y_grid = eqNoCase(scene.getProperty(ax_id, "YGrid", mr).toString().as_ref(), "on");
-        dst.z_grid = eqNoCase(scene.getProperty(ax_id, "ZGrid", mr).toString().as_ref(), "on");
-        dst.grid_minor = eqNoCase(scene.getProperty(ax_id, "XMinorGrid", mr).toString().as_ref(), "on") ||
-                         eqNoCase(scene.getProperty(ax_id, "YMinorGrid", mr).toString().as_ref(), "on");
+        dst.box_on = !eqNoCase(propStr(scene, ax_id, "Box", mr).as_ref(), "off");
+        dst.x_grid = eqNoCase(propStr(scene, ax_id, "XGrid", mr).as_ref(), "on");
+        dst.y_grid = eqNoCase(propStr(scene, ax_id, "YGrid", mr).as_ref(), "on");
+        dst.z_grid = eqNoCase(propStr(scene, ax_id, "ZGrid", mr).as_ref(), "on");
+        dst.grid_minor = eqNoCase(propStr(scene, ax_id, "XMinorGrid", mr).as_ref(), "on") ||
+                         eqNoCase(propStr(scene, ax_id, "YMinorGrid", mr).as_ref(), "on");
 
-        if (eqNoCase(scene.getProperty(ax_id, "DataAspectRatioMode", mr).toString().as_ref(), "manual")) {
+        if (eqNoCase(propStr(scene, ax_id, "DataAspectRatioMode", mr).as_ref(), "manual")) {
             const Value dar = scene.getProperty(ax_id, "DataAspectRatio", mr);
             if (dar.isNumeric() && dar.numel() >= 2u && dar.elemAsDouble(0u) > 0.0 && dar.elemAsDouble(1u) > 0.0) {
                 dst.has_data_aspect = true;
@@ -1067,7 +1097,7 @@ void projectStandardAxes(
                 if (dar.numel() >= 3u && dar.elemAsDouble(2u) > 0.0) dst.dar_z = dar.elemAsDouble(2u);
             }
         }
-        if (eqNoCase(scene.getProperty(ax_id, "PlotBoxAspectRatioMode", mr).toString().as_ref(), "manual")) {
+        if (eqNoCase(propStr(scene, ax_id, "PlotBoxAspectRatioMode", mr).as_ref(), "manual")) {
             const Value pba = scene.getProperty(ax_id, "PlotBoxAspectRatio", mr);
             if (pba.isNumeric() && pba.numel() >= 2u && pba.elemAsDouble(0u) > 0.0 && pba.elemAsDouble(1u) > 0.0) {
                 dst.has_pba = true;
@@ -1095,31 +1125,31 @@ void projectStandardAxes(
         dst.auto_z_lo = ax->boundsAnyZ ? ax->boundsZMin : dst.z_lo;
         dst.auto_z_hi = (ax->boundsAnyZ && ax->boundsZMax > ax->boundsZMin) ? ax->boundsZMax : dst.z_hi;
 
-        if (eqNoCase(scene.getProperty(ax_id, "XTickMode", mr).toString().as_ref(), "manual")) {
+        if (eqNoCase(propStr(scene, ax_id, "XTickMode", mr).as_ref(), "manual")) {
             dst.x_ticks = extractVec1D(scene.getProperty(ax_id, "XTick", mr));
         }
-        if (eqNoCase(scene.getProperty(ax_id, "YTickMode", mr).toString().as_ref(), "manual")) {
+        if (eqNoCase(propStr(scene, ax_id, "YTickMode", mr).as_ref(), "manual")) {
             dst.y_ticks = extractVec1D(scene.getProperty(ax_id, "YTick", mr));
         }
-        if (eqNoCase(scene.getProperty(ax_id, "ZTickMode", mr).toString().as_ref(), "manual")) {
+        if (eqNoCase(propStr(scene, ax_id, "ZTickMode", mr).as_ref(), "manual")) {
             dst.z_ticks = extractVec1D(scene.getProperty(ax_id, "ZTick", mr));
         }
-        if (eqNoCase(scene.getProperty(ax_id, "XTickLabelMode", mr).toString().as_ref(), "manual")) {
+        if (eqNoCase(propStr(scene, ax_id, "XTickLabelMode", mr).as_ref(), "manual")) {
             dst.x_tick_labels = extractStringList(scene.getProperty(ax_id, "XTickLabel", mr));
         }
-        if (eqNoCase(scene.getProperty(ax_id, "YTickLabelMode", mr).toString().as_ref(), "manual")) {
+        if (eqNoCase(propStr(scene, ax_id, "YTickLabelMode", mr).as_ref(), "manual")) {
             dst.y_tick_labels = extractStringList(scene.getProperty(ax_id, "YTickLabel", mr));
         }
-        if (eqNoCase(scene.getProperty(ax_id, "ZTickLabelMode", mr).toString().as_ref(), "manual")) {
+        if (eqNoCase(propStr(scene, ax_id, "ZTickLabelMode", mr).as_ref(), "manual")) {
             dst.z_tick_labels = extractStringList(scene.getProperty(ax_id, "ZTickLabel", mr));
         }
 
         if (scene.hasProperty(ax_id, "XTickLabelRotation")) {
-            const keel::f64 rot = scene.getProperty(ax_id, "XTickLabelRotation", mr).toScalar();
+            const keel::f64 rot = propScalar(scene, ax_id, "XTickLabelRotation", mr);
             if (keel::is_finite(rot)) dst.x_tick_rot = keel::as<keel::f32>(rot);
         }
         if (scene.hasProperty(ax_id, "YTickLabelRotation")) {
-            const keel::f64 rot = scene.getProperty(ax_id, "YTickLabelRotation", mr).toScalar();
+            const keel::f64 rot = propScalar(scene, ax_id, "YTickLabelRotation", mr);
             if (keel::is_finite(rot)) dst.y_tick_rot = keel::as<keel::f32>(rot);
         }
 
@@ -1157,14 +1187,14 @@ void projectStandardAxes(
 
     // ColorBar metadata
     if (ax->colorBarId != gfx::kInvalidNodeId && scene.findNode(ax->colorBarId)) {
-        dst.colorbar_visible = !eqNoCase(scene.getProperty(ax->colorBarId, "Visible", mr).toString().as_ref(), "off");
+        dst.colorbar_visible = !eqNoCase(propStr(scene, ax->colorBarId, "Visible", mr).as_ref(), "off");
         if (dst.colorbar_visible) {
-            dst.colorbar_location = scene.getProperty(ax->colorBarId, "Location", mr).toString();
+            dst.colorbar_location = propStr(scene, ax->colorBarId, "Location", mr);
             dst.colorbar_location.to_ascii_lower_in_place();
             if (dst.colorbar_location.empty()) dst.colorbar_location = keel::String::from("eastoutside");
             const gfx::GraphicsNode* cbn = scene.findNode(ax->colorBarId);
             if (cbn && cbn->xLabelId != gfx::kInvalidNodeId && scene.findNode(cbn->xLabelId)) {
-                dst.colorbar_label = scene.getProperty(cbn->xLabelId, "String", mr).toString();
+                dst.colorbar_label = propStr(scene, cbn->xLabelId, "String", mr);
             }
         }
     }
@@ -1179,33 +1209,33 @@ void projectStandardAxes(
 
         WireSeriesData ds;
         ds.node_id = cid;
-        ds.visible = !eqNoCase(scene.getProperty(cid, "Visible", mr).toString().as_ref(), "off");
+        ds.visible = !eqNoCase(propStr(scene, cid, "Visible", mr).as_ref(), "off");
         if (scene.hasProperty(cid, "HandleVisibility")) {
-            ds.handle_visible = !eqNoCase(scene.getProperty(cid, "HandleVisibility", mr).toString().as_ref(), "off");
+            ds.handle_visible = !eqNoCase(propStr(scene, cid, "HandleVisibility", mr).as_ref(), "off");
         }
         if (scene.hasProperty(cid, "DisplayName")) {
-            ds.label = scene.getProperty(cid, "DisplayName", mr).toString();
+            ds.label = propStr(scene, cid, "DisplayName", mr);
         }
         if (scene.hasProperty(cid, "LineWidth")) {
-            const keel::f64 lw = scene.getProperty(cid, "LineWidth", mr).toScalar();
+            const keel::f64 lw = propScalar(scene, cid, "LineWidth", mr);
             if (keel::is_finite(lw) && lw > 0.0) ds.line_width = keel::as<keel::f32>(lw);
         }
         if (scene.hasProperty(cid, "MarkerSize")) {
-            const keel::f64 ms = scene.getProperty(cid, "MarkerSize", mr).toScalar();
+            const keel::f64 ms = propScalar(scene, cid, "MarkerSize", mr);
             if (keel::is_finite(ms) && ms > 0.0) ds.marker_size = keel::as<keel::f32>(ms);
         }
         if (scene.hasProperty(cid, "LineStyle")) {
-            const keel::String ls = scene.getProperty(cid, "LineStyle", mr).toString();
+            const keel::String ls = propStr(scene, cid, "LineStyle", mr);
             if (!ls.empty()) ds.line_style = parseWireLineStyle(ls.as_ref());
         }
         if (scene.hasProperty(cid, "Marker")) {
-            const keel::String mk = scene.getProperty(cid, "Marker", mr).toString();
+            const keel::String mk = propStr(scene, cid, "Marker", mr);
             if (!mk.empty() && !eqNoCase(mk.as_ref(), "none")) ds.marker = mk.clone();
         }
         if (scene.hasProperty(cid, "FaceAlpha")) {
-            const Value fa = scene.getProperty(cid, "FaceAlpha", mr);
-            if (fa.isScalar() && keel::is_finite(fa.toScalar())) {
-                ds.face_alpha = keel::as<keel::f32>(keel::clamp(fa.toScalar(), 0.0, 1.0));
+            const keel::f64 fa = propScalar(scene, cid, "FaceAlpha", mr);
+            if (keel::is_finite(fa)) {
+                ds.face_alpha = keel::as<keel::f32>(keel::clamp(fa, 0.0, 1.0));
             }
         }
         if (ch->rulerAxis == 'Y') {
@@ -1278,14 +1308,14 @@ void projectStandardAxes(
         case gfx::ClassId::ConstantLine: {
             ds.kind = WireChartKind::ConstantLine;
             ds.raw_point_count = 2u;
-            const keel::f64 val = scene.hasProperty(cid, "Value") ? scene.getProperty(cid, "Value", mr).toScalar() : 0.0;
+            const keel::f64 val = propScalar(scene, cid, "Value", mr, 0.0);
             const keel::String ia = scene.hasProperty(cid, "InterceptAxis")
-                ? scene.getProperty(cid, "InterceptAxis", mr).toString()
+                ? propStr(scene, cid, "InterceptAxis", mr)
                 : keel::String::from("x");
             ds.x.push_back(val);
             ds.aux1.push_back(eqNoCase(ia.as_ref(), "y") ? 1.0 : 0.0);
             if (scene.hasProperty(cid, "Label")) {
-                const keel::String cl_lbl = scene.getProperty(cid, "Label", mr).toString();
+                const keel::String cl_lbl = propStr(scene, cid, "Label", mr);
                 if (!cl_lbl.empty() && ds.label.empty()) ds.label = cl_lbl.clone();
             }
             break;
@@ -1308,7 +1338,7 @@ void projectStandardAxes(
             const FastVecReader yr = FastVecReader::fromValue(yv);
             const FastVecReader xr = FastVecReader::fromValue(xv, yr.len);
             if (scene.hasProperty(cid, "BaseValue")) {
-                const keel::f64 bv = scene.getProperty(cid, "BaseValue", mr).toScalar();
+                const keel::f64 bv = propScalar(scene, cid, "BaseValue", mr);
                 if (keel::is_finite(bv)) ds.base_value = bv;
             }
             if (ds.marker.empty()) ds.marker = keel::String::from("o");
@@ -1339,7 +1369,7 @@ void projectStandardAxes(
             const FastVecReader xr = FastVecReader::fromValue(xv, yr.len);
             ds.raw_point_count = keel::min(xr.len, yr.len);
             if (scene.hasProperty(cid, "BaseValue")) {
-                const keel::f64 bv = scene.getProperty(cid, "BaseValue", mr).toScalar();
+                const keel::f64 bv = propScalar(scene, cid, "BaseValue", mr);
                 if (keel::is_finite(bv)) ds.base_value = bv;
             }
             decimateSeries1DM4(xr, yr, plot_w_px, !dst.polar, dst.x_lo, dst.x_hi, ds.x, ds.y, ds.decimated);
@@ -1398,17 +1428,17 @@ void projectStandardAxes(
             ds.x = xv.isEmpty() ? copyAllVec(FastVecReader::fromValue(Value(), ds.y.size())) : extractVec1D(xv);
             ds.raw_point_count = keel::min(ds.x.size(), ds.y.size());
             if (scene.hasProperty(cid, "BarWidth")) {
-                const keel::f64 bw = scene.getProperty(cid, "BarWidth", mr).toScalar();
+                const keel::f64 bw = propScalar(scene, cid, "BarWidth", mr);
                 if (keel::is_finite(bw) && bw > 0.0) ds.bar_width = bw;
             }
             if (scene.hasProperty(cid, "BarLayout")) {
-                ds.bar_stacked = eqNoCase(scene.getProperty(cid, "BarLayout", mr).toString().as_ref(), "stacked");
+                ds.bar_stacked = eqNoCase(propStr(scene, cid, "BarLayout", mr).as_ref(), "stacked");
             }
             if (scene.hasProperty(cid, "Horizontal")) {
-                ds.bar_horizontal = eqNoCase(scene.getProperty(cid, "Horizontal", mr).toString().as_ref(), "on");
+                ds.bar_horizontal = eqNoCase(propStr(scene, cid, "Horizontal", mr).as_ref(), "on");
             }
             if (scene.hasProperty(cid, "BaseValue")) {
-                const keel::f64 bv = scene.getProperty(cid, "BaseValue", mr).toScalar();
+                const keel::f64 bv = propScalar(scene, cid, "BaseValue", mr);
                 if (keel::is_finite(bv)) ds.base_value = bv;
             }
             // Check YOffset if multiple stacked Bar peers exist
@@ -1454,7 +1484,7 @@ void projectStandardAxes(
                 auto_clim_set = true;
             }
             const keel::String dstyle = scene.hasProperty(cid, "DisplayStyle")
-                ? scene.getProperty(cid, "DisplayStyle", mr).toString()
+                ? propStr(scene, cid, "DisplayStyle", mr)
                 : keel::String::from("bar3");
             ds.is_3d = !eqNoCase(dstyle.as_ref(), "tile");
             if (ds.is_3d) dst.is_3d = true;
@@ -1576,10 +1606,10 @@ void projectStandardAxes(
                 }
             }
             if (scene.hasProperty(cid, "AutoScale")) {
-                ds.quiver_autoscale = !eqNoCase(scene.getProperty(cid, "AutoScale", mr).toString().as_ref(), "off");
+                ds.quiver_autoscale = !eqNoCase(propStr(scene, cid, "AutoScale", mr).as_ref(), "off");
             }
             if (scene.hasProperty(cid, "AutoScaleFactor")) {
-                const keel::f64 af = scene.getProperty(cid, "AutoScaleFactor", mr).toScalar();
+                const keel::f64 af = propScalar(scene, cid, "AutoScaleFactor", mr);
                 if (keel::is_finite(af) && af > 0.0) ds.quiver_scale = af;
             }
             break;
@@ -1609,15 +1639,15 @@ void projectStandardAxes(
                 ds.aux1 = extractVec1D(scene.getProperty(cid, "LevelList", mr));
             }
             if (scene.hasProperty(cid, "Fill")) {
-                ds.contour_filled = eqNoCase(scene.getProperty(cid, "Fill", mr).toString().as_ref(), "on");
+                ds.contour_filled = eqNoCase(propStr(scene, cid, "Fill", mr).as_ref(), "on");
             } else if (ds.face_mode != WireColorMode::None && scene.hasProperty(cid, "FaceColor")) {
                 const Value fc = scene.getProperty(cid, "FaceColor", mr);
-                if (fc.isNumeric() || ((fc.isChar() || fc.isString()) && !eqNoCase(fc.toString().as_ref(), "none"))) {
+                if (fc.isNumeric() || ((fc.isChar() || fc.isString()) && !eqNoCase(safeValueToString(fc).as_ref(), "none"))) {
                     ds.contour_filled = true;
                 }
             }
             if (scene.hasProperty(cid, "ZLocation")) {
-                const keel::String zloc = scene.getProperty(cid, "ZLocation", mr).toString();
+                const keel::String zloc = propStr(scene, cid, "ZLocation", mr);
                 if (eqNoCase(zloc.as_ref(), "zmin")) {
                     ds.contour_at_zmin = true;
                     ds.is_3d = dst.is_3d;
@@ -1673,7 +1703,7 @@ void projectStandardAxes(
             } else {
                 ds.kind = WireChartKind::ImageIndexed;
                 const bool scaled = !scene.hasProperty(cid, "CDataMapping") ||
-                                    eqNoCase(scene.getProperty(cid, "CDataMapping", mr).toString().as_ref(), "scaled");
+                                    eqNoCase(propStr(scene, cid, "CDataMapping", mr).as_ref(), "scaled");
                 keel::f64 lo = dst.c_lo;
                 keel::f64 hi = dst.c_hi;
                 if (!(hi > lo) || !auto_clim_set) {
@@ -1728,17 +1758,17 @@ void projectStandardAxes(
                 ds.y.push_back(pos.elemAsDouble(1u));
                 if (pos.numel() >= 3u) ds.z.push_back(pos.elemAsDouble(2u));
             }
-            ds.label = scene.getProperty(cid, "String", mr).toString();
+            ds.label = propStr(scene, cid, "String", mr);
             const keel::f64 tfs = scene.fontSizeInPoints(cid, mr);
             if (keel::is_finite(tfs) && tfs > 0.0) ds.font_size = keel::as<keel::f32>(tfs);
             if (scene.hasProperty(cid, "FontWeight")) {
-                ds.font_bold = eqNoCase(scene.getProperty(cid, "FontWeight", mr).toString().as_ref(), "bold");
+                ds.font_bold = eqNoCase(propStr(scene, cid, "FontWeight", mr).as_ref(), "bold");
             }
             if (scene.hasProperty(cid, "FontAngle")) {
-                ds.font_italic = eqNoCase(scene.getProperty(cid, "FontAngle", mr).toString().as_ref(), "italic");
+                ds.font_italic = eqNoCase(propStr(scene, cid, "FontAngle", mr).as_ref(), "italic");
             }
             if (scene.hasProperty(cid, "HorizontalAlignment")) {
-                const keel::String ha = scene.getProperty(cid, "HorizontalAlignment", mr).toString();
+                const keel::String ha = propStr(scene, cid, "HorizontalAlignment", mr);
                 if (eqNoCase(ha.as_ref(), "center")) ds.halign = 1u;
                 else if (eqNoCase(ha.as_ref(), "right")) ds.halign = 2u;
                 else ds.halign = 0u;
@@ -1755,9 +1785,9 @@ void projectStandardAxes(
     // Project Legend entries (linking each entry to its `series_node_id` so clicking legend toggles visibility!)
     if (ax->legendId != gfx::kInvalidNodeId && scene.findNode(ax->legendId)) {
         const gfx::NodeId lg_id = ax->legendId;
-        dst.legend_visible = !eqNoCase(scene.getProperty(lg_id, "Visible", mr).toString().as_ref(), "off");
-        dst.legend_box_on = !eqNoCase(scene.getProperty(lg_id, "Box", mr).toString().as_ref(), "off");
-        dst.legend_location = scene.getProperty(lg_id, "Location", mr).toString();
+        dst.legend_visible = !eqNoCase(propStr(scene, lg_id, "Visible", mr).as_ref(), "off");
+        dst.legend_box_on = !eqNoCase(propStr(scene, lg_id, "Box", mr).as_ref(), "off");
+        dst.legend_location = propStr(scene, lg_id, "Location", mr);
         dst.legend_location.to_ascii_lower_in_place();
         if (dst.legend_location.empty()) dst.legend_location = keel::String::from("northeast");
 
@@ -1826,11 +1856,11 @@ FigureListResponse buildFigureListResponse(const StandardEngine& engine) {
         sum.number = (fn->figureNumber > 0) ? fn->figureNumber : keel::as<keel::i32>(resp.figures.size() + 1u);
         sum.generation = fn->version;
         sum.visible = !scene.hasProperty(fid, "Visible") ||
-                      !eqNoCase(scene.getProperty(fid, "Visible", mr).toString().as_ref(), "off");
+                      !eqNoCase(propStr(scene, fid, "Visible", mr).as_ref(), "off");
         sum.number_title = !scene.hasProperty(fid, "NumberTitle") ||
-                           !eqNoCase(scene.getProperty(fid, "NumberTitle", mr).toString().as_ref(), "off");
+                           !eqNoCase(propStr(scene, fid, "NumberTitle", mr).as_ref(), "off");
         if (scene.hasProperty(fid, "Name")) {
-            sum.name = scene.getProperty(fid, "Name", mr).toString();
+            sum.name = propStr(scene, fid, "Name", mr);
         }
         sum.display_title = makeFigureDisplayTitle(sum.number, sum.number_title, sum.name.as_ref());
         sum.axes_count = countFigureAxes(scene, *fn);
@@ -1897,17 +1927,17 @@ FigureViewResponse buildFigureViewResponse(
         (void)extractWireRgb(scene.getProperty(fig_id, "Color", mr), resp.bg_color);
     }
     const bool num_title = !scene.hasProperty(fig_id, "NumberTitle") ||
-                           !eqNoCase(scene.getProperty(fig_id, "NumberTitle", mr).toString().as_ref(), "off");
+                           !eqNoCase(propStr(scene, fig_id, "NumberTitle", mr).as_ref(), "off");
     if (scene.hasProperty(fig_id, "Name")) {
-        resp.name = scene.getProperty(fig_id, "Name", mr).toString();
+        resp.name = propStr(scene, fig_id, "Name", mr);
     }
     resp.display_title = makeFigureDisplayTitle(resp.fig_number, num_title, resp.name.as_ref());
 
     if (fn->titleId != gfx::kInvalidNodeId && scene.findNode(fn->titleId)) {
-        resp.super_title = scene.getProperty(fn->titleId, "String", mr).toString();
+        resp.super_title = propStr(scene, fn->titleId, "String", mr);
         const keel::f64 fs = scene.fontSizeInPoints(fn->titleId, mr);
         if (keel::is_finite(fs) && fs > 0.0) resp.super_title_font_size = keel::as<keel::f32>(fs);
-        resp.super_title_bold = eqNoCase(scene.getProperty(fn->titleId, "FontWeight", mr).toString().as_ref(), "bold");
+        resp.super_title_bold = eqNoCase(propStr(scene, fn->titleId, "FontWeight", mr).as_ref(), "bold");
     }
 
     auto collectAxesNode = [&](gfx::NodeId cid) {
@@ -1934,13 +1964,13 @@ FigureViewResponse buildFigureViewResponse(
             collectAxesNode(cid);
         } else if (ch->classId == gfx::ClassId::TiledChartLayout) {
             if (resp.super_title.empty() && ch->titleId != gfx::kInvalidNodeId && scene.findNode(ch->titleId)) {
-                resp.super_title = scene.getProperty(ch->titleId, "String", mr).toString();
+                resp.super_title = propStr(scene, ch->titleId, "String", mr);
             }
             for (keel::usize j = 0u; j < ch->children.size(); ++j) {
                 collectAxesNode(ch->children[j]);
             }
         } else if (ch->classId == gfx::ClassId::TextBox) {
-            if (eqNoCase(scene.getProperty(cid, "Visible", mr).toString().as_ref(), "off")) continue;
+            if (eqNoCase(propStr(scene, cid, "Visible", mr).as_ref(), "off")) continue;
             const Value pos = scene.getProperty(cid, "Position", mr);
             if (!pos.isNumeric() || pos.numel() < 4u) continue;
             WireAnnotationData an;
@@ -1951,7 +1981,7 @@ FigureViewResponse buildFigureViewResponse(
             an.x2 = an.x1 + pos.elemAsDouble(2u);
             an.y2 = an.y1 + pos.elemAsDouble(3u);
             if (scene.hasProperty(cid, "String")) {
-                an.text = scene.getProperty(cid, "String", mr).toString();
+                an.text = propStr(scene, cid, "String", mr);
             }
             const keel::f64 afs = scene.fontSizeInPoints(cid, mr);
             if (keel::is_finite(afs) && afs > 0.0) an.font_size = keel::as<keel::f32>(afs);
@@ -2021,7 +2051,7 @@ FigureHitTestResponse handleFigureHitTest(
         const gfx::NodeId cid = ax->children[s_idx];
         const gfx::GraphicsNode* ch = scene.findNode(cid);
         if (!ch) continue;
-        if (eqNoCase(scene.getProperty(cid, "Visible", mr).toString().as_ref(), "off")) continue;
+        if (eqNoCase(propStr(scene, cid, "Visible", mr).as_ref(), "off")) continue;
 
         const bool right_y = (ch->rulerAxis == 'Y');
         const keel::f64 y_lo = right_y ? req.y2_lo : req.y_lo;
@@ -2036,9 +2066,7 @@ FigureHitTestResponse handleFigureHitTest(
         if (!scene.hasProperty(cid, "Color")) {
             parseColorProp(scene, cid, "FaceColor", mr, scol, cm);
         }
-        const keel::String slbl = scene.hasProperty(cid, "DisplayName")
-            ? scene.getProperty(cid, "DisplayName", mr).toString()
-            : keel::String{};
+        const keel::String slbl = propStr(scene, cid, "DisplayName", mr);
 
         if (ch->classId == gfx::ClassId::Image) {
             const Value cd = scene.getProperty(cid, "CData", mr);
@@ -2294,7 +2322,7 @@ FigureInteractResponse handleFigureInteract(
             const gfx::GraphicsNode* ax = scene.findNode(req.axes_node_id);
             if (!ax) break;
             if (ax->legendId != gfx::kInvalidNodeId && scene.findNode(ax->legendId)) {
-                const bool cur = !eqNoCase(scene.getProperty(ax->legendId, "Visible", mr).toString().as_ref(), "off");
+                const bool cur = !eqNoCase(propStr(scene, ax->legendId, "Visible", mr).as_ref(), "off");
                 scene.setProperty(ax->legendId, "Visible", Value::fromString(cur ? "off" : "on", mr), mr);
             } else {
                 (void)scene.createOrUpdateLegend(req.axes_node_id, {});
@@ -2305,10 +2333,10 @@ FigureInteractResponse handleFigureInteract(
             const gfx::GraphicsNode* ax = scene.findNode(req.axes_node_id);
             if (!ax) break;
             if (ax->classId == gfx::ClassId::HeatmapChart) {
-                const bool cur = !eqNoCase(scene.getProperty(req.axes_node_id, "ColorbarVisible", mr).toString().as_ref(), "off");
+                const bool cur = !eqNoCase(propStr(scene, req.axes_node_id, "ColorbarVisible", mr).as_ref(), "off");
                 scene.setProperty(req.axes_node_id, "ColorbarVisible", Value::fromString(cur ? "off" : "on", mr), mr);
             } else if (ax->colorBarId != gfx::kInvalidNodeId && scene.findNode(ax->colorBarId)) {
-                const bool cur = !eqNoCase(scene.getProperty(ax->colorBarId, "Visible", mr).toString().as_ref(), "off");
+                const bool cur = !eqNoCase(propStr(scene, ax->colorBarId, "Visible", mr).as_ref(), "off");
                 scene.setProperty(ax->colorBarId, "Visible", Value::fromString(cur ? "off" : "on", mr), mr);
             } else {
                 (void)scene.createOrUpdateColorBar(req.axes_node_id);
@@ -2317,7 +2345,7 @@ FigureInteractResponse handleFigureInteract(
         }
         case FigureInteractKind::ToggleSeriesVisible: {
             if (scene.findNode(req.target_node_id) && scene.hasProperty(req.target_node_id, "Visible")) {
-                const bool cur = !eqNoCase(scene.getProperty(req.target_node_id, "Visible", mr).toString().as_ref(), "off");
+                const bool cur = !eqNoCase(propStr(scene, req.target_node_id, "Visible", mr).as_ref(), "off");
                 scene.setProperty(req.target_node_id, "Visible", Value::fromString(cur ? "off" : "on", mr), mr);
             }
             break;
