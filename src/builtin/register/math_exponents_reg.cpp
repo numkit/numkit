@@ -1,46 +1,36 @@
-// toolboxes/signal/src/math/exp_log/exponents_reg.cpp
-//
-// CallContext register half of math/exp_log/exponents.cpp (Phase 2b compute/register split).
-// Engine-coupled glue: marshals CallContext args/outs into the engine-free
-// compute API declared in the headers below. See project_layering_refactor.
+// src/builtin/register/math_exponents_reg.cpp
+
 #include <keel/core.h>
 #include <keel/ref.h>
-#include <numkit/core/engine.hpp>
-#include <numkit/value/argcheck.hpp>
-#include <numkit/core/engine.hpp>
+#include <numkit/builtin/detail/elfun/_unary_hint.hpp>
 #include <numkit/builtin/elfun.hpp>
+#include <numkit/core/engine.hpp>
+#include <numkit/ops/helpers.hpp>
+#include <numkit/value/argcheck.hpp>
 #include <numkit/value/error.hpp>
 #include <numkit/value/value.hpp>
-#include <numkit/builtin/detail/elfun/_unary_hint.hpp>   // 3-arg exp/log hint overloads
-#include <numkit/ops/helpers.hpp>
-#include <numkit/value/error.hpp>
 
+namespace numkit::builtin::detail {
 
-namespace numkit::builtin {
-using namespace numkit::builtin;  // C4c localized (umbrella removed)
-
-namespace detail {
-
-#define NUMKIT_UNARY_ADAPTER(name, fn)                                              \
-    void name##_reg(keel::ArrayRef<Value> args, keel::usize /*nargout*/,                \
-                    keel::MutArrayRef<Value> outs, CallContext &ctx)                        \
-    {                                                                            \
-        if (args.empty())                                                        \
-            throw Error(#name ": requires 1 argument",                          \
-                         0, 0, #name, "", "numkit:" #name ":nargin");                 \
-        outs[0] = fn(args[0], ctx.engine->allocator());                          \
+#define NUMKIT_UNARY_ADAPTER_HINT(name, fn)                                         \
+    void name##_reg(keel::ArrayRef<Value> args, keel::usize /*nargout*/,            \
+                    keel::MutArrayRef<Value> outs, CallContext &ctx)                \
+    {                                                                               \
+        if (args.empty())                                                           \
+            throw Error(#name ": requires 1 argument",                              \
+                         0, 0, #name, "", "numkit:" #name ":nargin");               \
+        outs[0] = fn(args[0], &outs[0], ctx.engine->allocator());                   \
     }
 
-NUMKIT_UNARY_ADAPTER(sqrt,  sqrt)
-NUMKIT_UNARY_ADAPTER(log2,  log2)
-NUMKIT_UNARY_ADAPTER(log10, log10)
-NUMKIT_UNARY_ADAPTER(expm1, expm1)
-NUMKIT_UNARY_ADAPTER(log1p, log1p)
+NUMKIT_UNARY_ADAPTER_HINT(sqrt,     sqrt)
+NUMKIT_UNARY_ADAPTER_HINT(log2,     log2)
+NUMKIT_UNARY_ADAPTER_HINT(log10,    log10)
+NUMKIT_UNARY_ADAPTER_HINT(expm1,    expm1)
+NUMKIT_UNARY_ADAPTER_HINT(log1p,    log1p)
+NUMKIT_UNARY_ADAPTER_HINT(reallog,  reallog)
+NUMKIT_UNARY_ADAPTER_HINT(realsqrt, realsqrt)
 
-NUMKIT_UNARY_ADAPTER(reallog,  reallog)
-NUMKIT_UNARY_ADAPTER(realsqrt, realsqrt)
-
-#undef NUMKIT_UNARY_ADAPTER
+#undef NUMKIT_UNARY_ADAPTER_HINT
 
 void pow2_reg(keel::ArrayRef<Value> args, keel::usize /*nargout*/, keel::MutArrayRef<Value> outs, CallContext &ctx)
 {
@@ -49,7 +39,7 @@ void pow2_reg(keel::ArrayRef<Value> args, keel::usize /*nargout*/, keel::MutArra
     if (args.size() >= 2)
         outs[0] = pow2(args[0], args[1], mr);
     else
-        outs[0] = pow2(args[0], mr);
+        outs[0] = pow2(args[0], &outs[0], mr);
 }
 
 void realpow_reg(keel::ArrayRef<Value> args, keel::usize /*nargout*/, keel::MutArrayRef<Value> outs, CallContext &ctx)
@@ -59,6 +49,4 @@ void realpow_reg(keel::ArrayRef<Value> args, keel::usize /*nargout*/, keel::MutA
     outs[0] = realpow(args[0], args[1], ctx.engine->allocator());
 }
 
-} // namespace detail
-
-} // namespace numkit::builtin
+} // namespace numkit::builtin::detail

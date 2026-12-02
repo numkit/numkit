@@ -1,79 +1,69 @@
-// toolboxes/signal/src/math/trig/trigonometry_reg.cpp
-//
-// CallContext register half of math/trig/trigonometry.cpp (Phase 2b compute/register split).
-// Engine-coupled glue: marshals CallContext args/outs into the engine-free
-// compute API declared in the headers below. See project_layering_refactor.
+// src/builtin/register/math_trigonometry_reg.cpp
+
 #include <keel/core.h>
 #include <keel/ref.h>
-#include <numkit/core/engine.hpp>
-#include <numkit/value/argcheck.hpp>
-#include <numkit/core/engine.hpp>
-#include <numkit/builtin/elfun.hpp>          // hypot decl
+#include <numkit/builtin/detail/elfun/_unary_hint.hpp>
 #include <numkit/builtin/elfun.hpp>
+#include <numkit/core/engine.hpp>
+#include <numkit/ops/helpers.hpp>
+#include <numkit/value/argcheck.hpp>
 #include <numkit/value/error.hpp>
 #include <numkit/value/value.hpp>
-#include <numkit/builtin/detail/elfun/_unary_hint.hpp>   // 3-arg sin/cos hint overloads
-#include <numkit/ops/helpers.hpp>
-#include <numkit/value/error.hpp>
 
+namespace numkit::builtin::detail {
 
-namespace numkit::builtin {
-using namespace numkit::builtin;  // C4c localized (umbrella removed)
-
-namespace detail {
-
-#define NUMKIT_UNARY_ADAPTER(name, fn)                                              \
-    void name##_reg(keel::ArrayRef<Value> args, keel::usize /*nargout*/,                \
-                    keel::MutArrayRef<Value> outs, CallContext &ctx)                        \
-    {                                                                            \
-        if (args.empty())                                                        \
-            throw Error(#name ": requires 1 argument",                          \
-                         0, 0, #name, "", "numkit:" #name ":nargin");                 \
-        outs[0] = fn(args[0], ctx.engine->allocator());                          \
+#define NUMKIT_UNARY_ADAPTER_HINT(name, fn)                                         \
+    void name##_reg(keel::ArrayRef<Value> args, keel::usize /*nargout*/,            \
+                    keel::MutArrayRef<Value> outs, CallContext &ctx)                \
+    {                                                                               \
+        if (args.empty())                                                           \
+            throw Error(#name ": requires 1 argument",                              \
+                         0, 0, #name, "", "numkit:" #name ":nargin");               \
+        outs[0] = fn(args[0], &outs[0], ctx.engine->allocator());                   \
     }
 
-NUMKIT_UNARY_ADAPTER(tan,  tan)
-NUMKIT_UNARY_ADAPTER(asin, asin)
-NUMKIT_UNARY_ADAPTER(acos, acos)
-NUMKIT_UNARY_ADAPTER(atan, atan)
+NUMKIT_UNARY_ADAPTER_HINT(tan,   tan)
+NUMKIT_UNARY_ADAPTER_HINT(asin,  asin)
+NUMKIT_UNARY_ADAPTER_HINT(acos,  acos)
+NUMKIT_UNARY_ADAPTER_HINT(atan,  atan)
 
-NUMKIT_UNARY_ADAPTER(sinh,  sinh)
-NUMKIT_UNARY_ADAPTER(cosh,  cosh)
-NUMKIT_UNARY_ADAPTER(tanh,  tanh)
-NUMKIT_UNARY_ADAPTER(asinh, asinh)
-NUMKIT_UNARY_ADAPTER(acosh, acosh)
-NUMKIT_UNARY_ADAPTER(atanh, atanh)
+NUMKIT_UNARY_ADAPTER_HINT(sinh,  sinh)
+NUMKIT_UNARY_ADAPTER_HINT(cosh,  cosh)
+NUMKIT_UNARY_ADAPTER_HINT(tanh,  tanh)
+NUMKIT_UNARY_ADAPTER_HINT(asinh, asinh)
+NUMKIT_UNARY_ADAPTER_HINT(acosh, acosh)
+NUMKIT_UNARY_ADAPTER_HINT(atanh, atanh)
 
-NUMKIT_UNARY_ADAPTER(sind,  sind)
-NUMKIT_UNARY_ADAPTER(cosd,  cosd)
-NUMKIT_UNARY_ADAPTER(tand,  tand)
-NUMKIT_UNARY_ADAPTER(asind, asind)
-NUMKIT_UNARY_ADAPTER(acosd, acosd)
-NUMKIT_UNARY_ADAPTER(atand, atand)
+NUMKIT_UNARY_ADAPTER_HINT(sind,  sind)
+NUMKIT_UNARY_ADAPTER_HINT(cosd,  cosd)
+NUMKIT_UNARY_ADAPTER_HINT(tand,  tand)
+NUMKIT_UNARY_ADAPTER_HINT(asind, asind)
+NUMKIT_UNARY_ADAPTER_HINT(acosd, acosd)
+NUMKIT_UNARY_ADAPTER_HINT(atand, atand)
 
-NUMKIT_UNARY_ADAPTER(sinpi, sinpi)
-NUMKIT_UNARY_ADAPTER(cospi, cospi)
+NUMKIT_UNARY_ADAPTER_HINT(sinpi, sinpi)
+NUMKIT_UNARY_ADAPTER_HINT(cospi, cospi)
 
-NUMKIT_UNARY_ADAPTER(sec,   sec)
-NUMKIT_UNARY_ADAPTER(csc,   csc)
-NUMKIT_UNARY_ADAPTER(cot,   cot)
-NUMKIT_UNARY_ADAPTER(sech,  sech)
-NUMKIT_UNARY_ADAPTER(csch,  csch)
-NUMKIT_UNARY_ADAPTER(coth,  coth)
-NUMKIT_UNARY_ADAPTER(secd,  secd)
-NUMKIT_UNARY_ADAPTER(cscd,  cscd)
-NUMKIT_UNARY_ADAPTER(cotd,  cotd)
-NUMKIT_UNARY_ADAPTER(asec,  asec)
-NUMKIT_UNARY_ADAPTER(acsc,  acsc)
-NUMKIT_UNARY_ADAPTER(acot,  acot)
-NUMKIT_UNARY_ADAPTER(asech, asech)
-NUMKIT_UNARY_ADAPTER(acsch, acsch)
-NUMKIT_UNARY_ADAPTER(acoth, acoth)
-NUMKIT_UNARY_ADAPTER(asecd, asecd)
-NUMKIT_UNARY_ADAPTER(acscd, acscd)
-NUMKIT_UNARY_ADAPTER(acotd, acotd)
+NUMKIT_UNARY_ADAPTER_HINT(sec,   sec)
+NUMKIT_UNARY_ADAPTER_HINT(csc,   csc)
+NUMKIT_UNARY_ADAPTER_HINT(cot,   cot)
+NUMKIT_UNARY_ADAPTER_HINT(sech,  sech)
+NUMKIT_UNARY_ADAPTER_HINT(csch,  csch)
+NUMKIT_UNARY_ADAPTER_HINT(coth,  coth)
+NUMKIT_UNARY_ADAPTER_HINT(secd,  secd)
+NUMKIT_UNARY_ADAPTER_HINT(cscd,  cscd)
+NUMKIT_UNARY_ADAPTER_HINT(cotd,  cotd)
+NUMKIT_UNARY_ADAPTER_HINT(asec,  asec)
+NUMKIT_UNARY_ADAPTER_HINT(acsc,  acsc)
+NUMKIT_UNARY_ADAPTER_HINT(acot,  acot)
+NUMKIT_UNARY_ADAPTER_HINT(asech, asech)
+NUMKIT_UNARY_ADAPTER_HINT(acsch, acsch)
+NUMKIT_UNARY_ADAPTER_HINT(acoth, acoth)
+NUMKIT_UNARY_ADAPTER_HINT(asecd, asecd)
+NUMKIT_UNARY_ADAPTER_HINT(acscd, acscd)
+NUMKIT_UNARY_ADAPTER_HINT(acotd, acotd)
 
-#undef NUMKIT_UNARY_ADAPTER
+#undef NUMKIT_UNARY_ADAPTER_HINT
 
 void atan2_reg(keel::ArrayRef<Value> args, keel::usize /*nargout*/, keel::MutArrayRef<Value> outs, CallContext &ctx)
 {
@@ -143,6 +133,4 @@ void sph2cart_reg(keel::ArrayRef<Value> args, keel::usize nargout, keel::MutArra
     if (nargout > 2) outs[2] = keel::move(zv);
 }
 
-} // namespace detail
-
-} // namespace numkit::builtin
+} // namespace numkit::builtin::detail

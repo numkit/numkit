@@ -8,6 +8,7 @@
 #include <keel/ref.h>
 #include <numkit/core/engine.hpp>
 #include <numkit/core/engine.hpp>
+#include <numkit/builtin/detail/elfun/_unary_hint.hpp>
 #include <numkit/builtin/specfun.hpp>
 #include <numkit/value/argcheck.hpp>
 #include <numkit/value/error.hpp>
@@ -31,15 +32,26 @@ namespace detail {
         outs[0] = fn(args[0], ctx.engine->allocator());                          \
     }
 
-NUMKIT_UNARY_ADAPTER(gamma,   gamma)
-NUMKIT_UNARY_ADAPTER(gammaln, gammaln)
-NUMKIT_UNARY_ADAPTER(erf,     erf)
-NUMKIT_UNARY_ADAPTER(erfc,    erfc)
+#define NUMKIT_UNARY_ADAPTER_HINT(name, fn)                                         \
+    void name##_reg(keel::ArrayRef<Value> args, keel::usize /*nargout*/,                \
+                    keel::MutArrayRef<Value> outs, CallContext &ctx)                        \
+    {                                                                            \
+        if (args.empty())                                                        \
+            throw Error(#name ": requires 1 argument",                          \
+                         0, 0, #name, "", "numkit:" #name ":nargin");                 \
+        outs[0] = fn(args[0], &outs[0], ctx.engine->allocator());                \
+    }
+
+NUMKIT_UNARY_ADAPTER_HINT(gamma,   gamma)
+NUMKIT_UNARY_ADAPTER_HINT(gammaln, gammaln)
+NUMKIT_UNARY_ADAPTER_HINT(erf,     erf)
+NUMKIT_UNARY_ADAPTER_HINT(erfc,    erfc)
 NUMKIT_UNARY_ADAPTER(erfinv,  erfinv)
 NUMKIT_UNARY_ADAPTER(erfcinv, erfcinv)
-NUMKIT_UNARY_ADAPTER(erfcx,   erfcx)
+NUMKIT_UNARY_ADAPTER_HINT(erfcx,   erfcx)
 NUMKIT_UNARY_ADAPTER(expint,  expint)
 
+#undef NUMKIT_UNARY_ADAPTER_HINT
 #undef NUMKIT_UNARY_ADAPTER
 
 namespace {

@@ -506,12 +506,22 @@ enter_frame:
                     const FusionRule &rule =
                         engine_.fusionRules()[keel::as<keel::usize>(I.d)];
                     Value fout;
+                    bool canHint = R[I.a].hasHeap() && R[I.a].heapRefCount() == 1;
+                    for (keel::usize k = 0; k < keel::as<keel::usize>(I.c) && canHint; ++k) {
+                        if (&R[I.b + k] == &R[I.a]
+                            || (R[I.b + k].hasHeap() && R[I.b + k].rawData() == R[I.a].rawData()))
+                            canHint = false;
+                    }
+                    if (canHint)
+                        fout = keel::move(R[I.a]);
                     if (rule.execute(&R[I.b], I.c, fout, engine_.mr_)) {
                         engine_.noteFusionHit();
                         R[I.a] = keel::move(fout);
                         ip += keel::as<keel::i32>(I.e) + 1;
                         continue;
                     }
+                    if (canHint && fout.hasHeap())
+                        R[I.a] = keel::move(fout);
                 }
                 break;  // disabled or declined → execute the fallback opcodes
             }

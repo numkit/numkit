@@ -112,10 +112,36 @@ bool isRealDoubleScalar(const Value &v) {
     return v.isScalar() && v.type() == ValueType::DOUBLE && !v.isComplex();
 }
 
+bool asRealSingleScalar(const Value &v, keel::f32 &out) {
+    if (!v.isScalar() || v.isComplex()) return false;
+    if (v.type() == ValueType::DOUBLE) { out = keel::as<keel::f32>(v.toScalar()); return true; }
+    if (v.type() == ValueType::SINGLE) { out = v.singleData()[0]; return true; }
+    return false;
+}
+
 // A real-double array big enough to be worth fusing (the "x" of an idiom).
 bool isFusibleArray(const Value &v) {
     return v.type() == ValueType::DOUBLE && !v.isComplex() &&
            v.numel() >= kFusionMinElems;
+}
+
+bool isFusibleSingleArray(const Value &v) {
+    return v.type() == ValueType::SINGLE && !v.isComplex() &&
+           v.numel() >= kFusionMinElems;
+}
+
+void allocOrStealFused(Value &out, const Value &src, ValueType vt,
+                       keel::Allocator *mr, const Value *src2 = nullptr) {
+    if (out.isHeapType(vt) && out.heapRefCount() == 1 && out.dims() == src.dims()
+        && (!src.hasHeap() || out.rawData() != src.rawData())
+        && (!src2 || !src2->hasHeap() || out.rawData() != src2->rawData())) {
+        if (vt == ValueType::COMPLEX)
+            out.setSingleComplex(src.isSingleComplex());
+        return;
+    }
+    out = ops::createLikeUninit(src, vt, mr);
+    if (vt == ValueType::COMPLEX && src.isSingleComplex())
+        out.setSingleComplex(true);
 }
 
 // A product's two evaluated operands must be exactly one real-double scalar
@@ -130,6 +156,14 @@ bool bindAffineProduct(const Value &c0, const Value &c1, keel::f64 &scale,
     };
     if (isRealDoubleScalar(c0) && isArr(c1)) { scale = c0.toScalar(); x = &c1; return true; }
     if (isRealDoubleScalar(c1) && isArr(c0)) { scale = c1.toScalar(); x = &c0; return true; }
+    return false;
+}
+
+bool bindAffineProductF32(const Value &c0, const Value &c1, keel::f32 &scale,
+                          const Value *&x) {
+    keel::f32 s = 0.0f;
+    if (isFusibleSingleArray(c1) && asRealSingleScalar(c0, s)) { scale = s; x = &c1; return true; }
+    if (isFusibleSingleArray(c0) && asRealSingleScalar(c1, s)) { scale = s; x = &c0; return true; }
     return false;
 }
 
@@ -208,7 +242,7 @@ bool execClamp(const Value *ops, keel::usize n, Value &out,
     if (N < kFusionMinElems) return false;
     if (!isRealDoubleScalar(lo) || !isRealDoubleScalar(hi)) return false;
 
-    out = ops::createLike(x, ValueType::DOUBLE, mr);
+    allocOrStealFused(out, x, ValueType::DOUBLE, mr);
     auto kernel = minOuter ? ops::fusedAffineClampMinOuter : ops::fusedAffineClamp;
     kernel(x.doubleData(), 1.0, 0.0, lo.toScalar(), hi.toScalar(),
            out.doubleDataMut(), N);
@@ -257,13 +291,13 @@ bool execAffine(const Value *ops, keel::usize n, Value &out,
     if (bindAffineProduct(ops[0], ops[1], scale, x)) {
         const Value &leaf = ops[2];
         if (isRealDoubleScalar(leaf)) {                  // a.*x ± b → affine
-            out = ops::createLike(*x, ValueType::DOUBLE, mr);
+            allocOrStealFused(out, *x, ValueType::DOUBLE, mr);
             ops::fusedAffine(x->doubleData(), scale, bSign * leaf.toScalar(),
                              out.doubleDataMut(), x->numel());
             return true;
         }
         if (isFusibleArray(leaf) && leaf.dims() == x->dims()) {  // a.*x ± y → axpby
-            out = ops::createLike(*x, ValueType::DOUBLE, mr);
+            allocOrStealFused(out, *x, ValueType::DOUBLE, mr, &leaf);
             ops::fusedAxpby(x->doubleData(), scale, leaf.doubleData(), bSign * 1.0,
                             out.doubleDataMut(), x->numel());
             return true;
@@ -276,13 +310,13 @@ bool execAffine(const Value *ops, keel::usize n, Value &out,
         const Value &leaf = ops[2];
         keel::c64 coff;
         if (asComplexScalar(leaf, coff)) {
-            out = ops::createLike(*cz, ValueType::COMPLEX, mr);
+            allocOrStealFused(out, *cz, ValueType::COMPLEX, mr);
             ops::fusedAffineCx(cz->complexData(), cscale, bSign < 0 ? -coff : coff,
                                out.complexDataMut(), cz->numel());
             return true;
         }
         if (isFusibleComplexArray(leaf) && leaf.dims() == cz->dims()) {
-            out = ops::createLike(*cz, ValueType::COMPLEX, mr);
+            allocOrStealFused(out, *cz, ValueType::COMPLEX, mr, &leaf);
             ops::fusedAxpbyCx(cz->complexData(), cscale, leaf.complexData(),
                               keel::c64(bSign, 0.0), out.complexDataMut(), cz->numel());
             return true;
@@ -319,7 +353,7 @@ bool execAxpby(const Value *ops, keel::usize n, Value &out,
     if (bindAffineProduct(ops[0], ops[1], a, x) &&
         bindAffineProduct(ops[2], ops[3], b, y) &&
         x->dims() == y->dims()) {                   // element-wise: identical shape
-        out = ops::createLike(*x, ValueType::DOUBLE, mr);
+        allocOrStealFused(out, *x, ValueType::DOUBLE, mr, y);
         ops::fusedAxpby(x->doubleData(), a, y->doubleData(), bSign * b,
                         out.doubleDataMut(), x->numel());
         return true;
@@ -330,7 +364,7 @@ bool execAxpby(const Value *ops, keel::usize n, Value &out,
     if (bindAffineProductCx(ops[0], ops[1], ca, cz) &&
         bindAffineProductCx(ops[2], ops[3], cb, cw) &&
         cz->dims() == cw->dims()) {
-        out = ops::createLike(*cz, ValueType::COMPLEX, mr);
+        allocOrStealFused(out, *cz, ValueType::COMPLEX, mr, cw);
         ops::fusedAxpbyCx(cz->complexData(), ca, cw->complexData(),
                           bSign < 0 ? -cb : cb, out.complexDataMut(), cz->numel());
         return true;
@@ -367,13 +401,13 @@ bool execNegProd(const Value *ops, keel::usize n, Value &out,
     if (bindAffineProduct(ops[1], ops[2], coef, p)) {
         const Value &leaf = ops[0];
         if (isRealDoubleScalar(leaf)) {                  // c - a.*x
-            out = ops::createLike(*p, ValueType::DOUBLE, mr);
+            allocOrStealFused(out, *p, ValueType::DOUBLE, mr);
             ops::fusedAffine(p->doubleData(), -coef, leaf.toScalar(),
                              out.doubleDataMut(), p->numel());
             return true;
         }
         if (isFusibleArray(leaf) && leaf.dims() == p->dims()) {  // x - b.*y
-            out = ops::createLike(leaf, ValueType::DOUBLE, mr);
+            allocOrStealFused(out, leaf, ValueType::DOUBLE, mr, p);
             ops::fusedAxpby(leaf.doubleData(), 1.0, p->doubleData(), -coef,
                             out.doubleDataMut(), leaf.numel());
             return true;
@@ -386,13 +420,13 @@ bool execNegProd(const Value *ops, keel::usize n, Value &out,
         const Value &leaf = ops[0];
         keel::c64 cleaf;
         if (asComplexScalar(leaf, cleaf)) {              // c - a.*z = -a.*z + c
-            out = ops::createLike(*cp, ValueType::COMPLEX, mr);
+            allocOrStealFused(out, *cp, ValueType::COMPLEX, mr);
             ops::fusedAffineCx(cp->complexData(), -ccoef, cleaf,
                                out.complexDataMut(), cp->numel());
             return true;
         }
         if (isFusibleComplexArray(leaf) && leaf.dims() == cp->dims()) {  // w - b.*z
-            out = ops::createLike(leaf, ValueType::COMPLEX, mr);
+            allocOrStealFused(out, leaf, ValueType::COMPLEX, mr, cp);
             ops::fusedAxpbyCx(leaf.complexData(), keel::c64(1.0, 0.0),
                               cp->complexData(), -ccoef, out.complexDataMut(),
                               leaf.numel());
@@ -455,7 +489,7 @@ bool execShiftScale(const Value *ops, keel::usize n, Value &out,
     if (A.type() == ValueType::DOUBLE && !A.isComplex() &&
         A.numel() >= kFusionMinElems &&
         isRealDoubleScalar(B) && isRealDoubleScalar(s)) {
-        out = ops::createLike(A, ValueType::DOUBLE, mr);
+        allocOrStealFused(out, A, ValueType::DOUBLE, mr);
         if (isDiv)
             ops::fusedShiftScaleDiv(A.doubleData(), B.toScalar(), s.toScalar(),
                                     out.doubleDataMut(), A.numel());
@@ -467,7 +501,7 @@ bool execShiftScale(const Value *ops, keel::usize n, Value &out,
     // complex: (z - c) .* s / (z - c) ./ d, z complex array, c/s/d real or complex.
     keel::c64 cB, cs;
     if (isFusibleComplexArray(A) && asComplexScalar(B, cB) && asComplexScalar(s, cs)) {
-        out = ops::createLike(A, ValueType::COMPLEX, mr);
+        allocOrStealFused(out, A, ValueType::COMPLEX, mr);
         if (isDiv)
             ops::fusedShiftScaleDivCx(A.complexData(), cB, cs, out.complexDataMut(),
                                       A.numel());
@@ -521,7 +555,7 @@ bool execAffineClamp(const Value *ops, keel::usize n, Value &out,
     const Value *x = nullptr;
     if (!bindInner(&ops[2], n - 2, kind, scale, offset, x)) return false;
 
-    out = ops::createLike(*x, ValueType::DOUBLE, mr);
+    allocOrStealFused(out, *x, ValueType::DOUBLE, mr);
     auto kernel = minOuter ? ops::fusedAffineClampMinOuter : ops::fusedAffineClamp;
     kernel(x->doubleData(), scale, offset, lo.toScalar(), hi.toScalar(),
            out.doubleDataMut(), x->numel());
@@ -561,7 +595,7 @@ bool execAbsAffine(const Value *ops, keel::usize n, Value &out,
     keel::f64 scale = 0.0, offset = 0.0;
     const Value *x = nullptr;
     if (bindInner(ops, n, kind, scale, offset, x)) {
-        out = ops::createLike(*x, ValueType::DOUBLE, mr);
+        allocOrStealFused(out, *x, ValueType::DOUBLE, mr);
         ops::fusedAbsAffine(x->doubleData(), scale, offset, out.doubleDataMut(),
                             x->numel());
         return true;
@@ -570,7 +604,7 @@ bool execAbsAffine(const Value *ops, keel::usize n, Value &out,
     bool affine = false;
     const Value *cx = nullptr;
     if (bindInnerCx(ops, n, kind, cscale, coffset, affine, cx)) {  // |<inner>| → real
-        out = ops::createLike(*cx, ValueType::DOUBLE, mr);
+        allocOrStealFused(out, *cx, ValueType::DOUBLE, mr);
         ops::fusedAbsAffineCx(cx->complexData(), cscale, coffset, affine,
                               out.doubleDataMut(), cx->numel());
         return true;
@@ -592,19 +626,19 @@ bool execAbsDiff(const Value *ops, keel::usize n, Value &out,
     const bool aArr = isArr(A), bArr = isArr(B);
     if (aArr && bArr) {
         if (A.dims() != B.dims()) return false;
-        out = ops::createLike(A, ValueType::DOUBLE, mr);
+        allocOrStealFused(out, A, ValueType::DOUBLE, mr, &B);
         ops::fusedAbsDiff(A.doubleData(), B.doubleData(), out.doubleDataMut(),
                           A.numel());
         return true;
     }
     if (aArr && isRealDoubleScalar(B)) {  // |A - c|
-        out = ops::createLike(A, ValueType::DOUBLE, mr);
+        allocOrStealFused(out, A, ValueType::DOUBLE, mr);
         ops::fusedAbsAffine(A.doubleData(), 1.0, -B.toScalar(),
                             out.doubleDataMut(), A.numel());
         return true;
     }
     if (bArr && isRealDoubleScalar(A)) {  // |c - B| == |B - c|
-        out = ops::createLike(B, ValueType::DOUBLE, mr);
+        allocOrStealFused(out, B, ValueType::DOUBLE, mr);
         ops::fusedAbsAffine(B.doubleData(), 1.0, -A.toScalar(),
                             out.doubleDataMut(), B.numel());
         return true;
@@ -612,19 +646,19 @@ bool execAbsDiff(const Value *ops, keel::usize n, Value &out,
     // complex |z - w| (two arrays) and array-scalar |z - c| == |c - z| → real
     // magnitude (genuine subtract then std::abs).
     if (isFusibleComplexArray(A) && isFusibleComplexArray(B) && A.dims() == B.dims()) {
-        out = ops::createLike(A, ValueType::DOUBLE, mr);
+        allocOrStealFused(out, A, ValueType::DOUBLE, mr, &B);
         ops::fusedAbsDiffCx(A.complexData(), B.complexData(), out.doubleDataMut(),
                             A.numel());
         return true;
     }
     keel::c64 csc;
     if (isFusibleComplexArray(A) && asComplexScalar(B, csc)) {   // |z - c|
-        out = ops::createLike(A, ValueType::DOUBLE, mr);
+        allocOrStealFused(out, A, ValueType::DOUBLE, mr);
         ops::fusedAbsDiffScalarCx(A.complexData(), csc, out.doubleDataMut(), A.numel());
         return true;
     }
     if (isFusibleComplexArray(B) && asComplexScalar(A, csc)) {   // |c - z| == |z - c|
-        out = ops::createLike(B, ValueType::DOUBLE, mr);
+        allocOrStealFused(out, B, ValueType::DOUBLE, mr);
         ops::fusedAbsDiffScalarCx(B.complexData(), csc, out.doubleDataMut(), B.numel());
         return true;
     }
@@ -710,6 +744,47 @@ bool bindInner(const Value *ops, keel::usize n, InnerKind kind, keel::f64 &scale
         case InnerKind::NegLeaf: {                  // -x → scale -1, offset 0
             if (n != 1 || !isFusibleArray(ops[0])) return false;
             x = &ops[0]; scale = -1.0; offset = 0.0;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool bindInnerF32(const Value *ops, keel::usize n, InnerKind kind, keel::f32 &scale,
+                  keel::f32 &offset, const Value *&x) {
+    switch (kind) {
+        case InnerKind::ProductAdd:
+        case InnerKind::ProductSub: {
+            keel::f32 off = 0.0f;
+            if (n != 3 || !asRealSingleScalar(ops[2], off)) return false;
+            if (!bindAffineProductF32(ops[0], ops[1], scale, x)) return false;
+            offset = (kind == InnerKind::ProductSub) ? -off : off;
+            return true;
+        }
+        case InnerKind::Product: {
+            if (n != 2 || !bindAffineProductF32(ops[0], ops[1], scale, x)) return false;
+            offset = 0.0f;
+            return true;
+        }
+        case InnerKind::ShiftAdd: {
+            if (n != 2) return false;
+            const Value &u = ops[0], &v = ops[1];
+            keel::f32 s = 0.0f;
+            if (isFusibleSingleArray(u) && asRealSingleScalar(v, s)) { x = &u; scale = 1.0f; offset = s; return true; }
+            if (isFusibleSingleArray(v) && asRealSingleScalar(u, s)) { x = &v; scale = 1.0f; offset = s; return true; }
+            return false;
+        }
+        case InnerKind::ShiftSub: {
+            if (n != 2) return false;
+            const Value &u = ops[0], &v = ops[1];
+            keel::f32 s = 0.0f;
+            if (isFusibleSingleArray(u) && asRealSingleScalar(v, s)) { x = &u; scale = 1.0f;  offset = -s; return true; }
+            if (isFusibleSingleArray(v) && asRealSingleScalar(u, s)) { x = &v; scale = -1.0f; offset = s;  return true; }
+            return false;
+        }
+        case InnerKind::NegLeaf: {
+            if (n != 1 || !isFusibleSingleArray(ops[0])) return false;
+            x = &ops[0]; scale = -1.0f; offset = 0.0f;
             return true;
         }
     }
@@ -820,6 +895,25 @@ bool bindDivInner(const Value *ops, keel::usize n, keel::f64 &sub, keel::f64 &di
     return false;
 }
 
+bool bindDivInnerF32(const Value *ops, keel::usize n, keel::f32 &sub, keel::f32 &div,
+                     const Value *&x) {
+    if (n == 3) {
+        const Value &A = ops[0], &B = ops[1], &d = ops[2];
+        keel::f32 sb = 0.0f, dv = 0.0f;
+        if (!asRealSingleScalar(d, dv)) return false;
+        if (isFusibleSingleArray(A) && asRealSingleScalar(B, sb)) { x = &A; sub = sb; div = dv;  return true; }
+        if (isFusibleSingleArray(B) && asRealSingleScalar(A, sb)) { x = &B; sub = sb; div = -dv; return true; }
+        return false;
+    }
+    if (n == 2) {
+        const Value &X = ops[0], &d = ops[1];
+        keel::f32 dv = 0.0f;
+        if (isFusibleSingleArray(X) && asRealSingleScalar(d, dv)) { x = &X; sub = 0.0f; div = dv; return true; }
+        return false;
+    }
+    return false;
+}
+
 // Complex counterpart of bindDivInner. (z-c)./d → (sub=c, div=d); the reversed
 // (c-z)./d → (z-c)./(-d) (sub=c, div=-d), mirroring the real bindDivInner fold.
 // The subtract and divide are genuine (no spurious mul-by-1).
@@ -848,17 +942,6 @@ bool bindDivInnerCx(const Value *ops, keel::usize n, keel::c64 &sub, keel::c64 &
     return false;
 }
 
-// Any (x[i]-sub)/div < 0 — the decline predicate for sqrt/log of a div-inner.
-bool shiftDivAnyNegative(const keel::f64 *x, keel::f64 sub, keel::f64 div, keel::usize n) {
-    for (keel::usize i = 0; i < n; ++i)
-        if ((x[i] - sub) / div < 0.0) return true;
-    return false;
-}
-
-// max(lo,min(hi,(x-c)./d)) / min(hi,max(lo,x./d)) — clamp of a divide-inner,
-// the canonical rescale-then-saturate `max(0,min(1,(x-lo)./range))`. Peel the
-// clamp, match the inner as a div-arg → ops = [lo, hi, <div-arg-ops>]. matchInner
-// rejects `./`, so the affine-clamp rules decline it and these own it.
 keel::Optional<keel::Array<const ASTNode *>>
 matchAffineClampDiv(const ASTNode *node, bool minOuter) {
     auto cs = peelClamp(node, minOuter);
@@ -878,7 +961,7 @@ bool execAffineClampDiv(const Value *ops, keel::usize n, Value &out,
     keel::f64 sub = 0.0, div = 0.0;
     const Value *x = nullptr;
     if (!bindDivInner(&ops[2], n - 2, sub, div, x)) return false;
-    out = ops::createLike(*x, ValueType::DOUBLE, mr);
+    allocOrStealFused(out, *x, ValueType::DOUBLE, mr);
     auto kernel = minOuter ? ops::fusedAffineClampMinOuterShiftDiv
                            : ops::fusedAffineClampShiftDiv;
     kernel(x->doubleData(), sub, div, lo.toScalar(), hi.toScalar(),
@@ -898,16 +981,6 @@ const ASTNode *unaryCallArg(const ASTNode *node, const char *fname) {
     return node->children[1].get();
 }
 
-// True if any scale*x[i]+offset is < 0 (the affine the kernel will compute).
-// Used to decline sqrt of an affine that goes negative — MATLAB promotes the
-// whole array to complex there, which the per-op fallback reproduces.
-bool affineAnyNegative(const keel::f64 *x, keel::f64 scale, keel::f64 offset,
-                       keel::usize n) {
-    for (keel::usize i = 0; i < n; ++i)
-        if (scale * x[i] + offset < 0.0) return true;
-    return false;
-}
-
 bool execUnaryAffine(const Value *ops, keel::usize n, Value &out,
                      keel::Allocator *mr, InnerKind kind,
                      numkit::ops::UnaryAffineFn fn) {
@@ -915,13 +988,37 @@ bool execUnaryAffine(const Value *ops, keel::usize n, Value &out,
     const Value *x = nullptr;
     if (bindInner(ops, n, kind, scale, offset, x)) {
         const keel::usize N = x->numel();
-        if (fn == numkit::ops::UnaryAffineFn::Sqrt &&
-            affineAnyNegative(x->doubleData(), scale, offset, N))
-            return false;  // negative real → complex per-op path
-        out = ops::createLike(*x, ValueType::DOUBLE, mr);
-        ops::fusedUnaryAffine(x->doubleData(), scale, offset, fn,
-                              out.doubleDataMut(), N);
+        allocOrStealFused(out, *x, ValueType::DOUBLE, mr);
+        if (fn == numkit::ops::UnaryAffineFn::Sqrt) {
+            if (!ops::tryFusedUnaryAffine(x->doubleData(), scale, offset, fn,
+                                          out.doubleDataMut(), N)) {
+                out = Value();
+                return false;  // negative real → complex per-op path
+            }
+        } else {
+            ops::fusedUnaryAffine(x->doubleData(), scale, offset, fn,
+                                  out.doubleDataMut(), N);
+        }
         return true;
+    }
+    {
+        keel::f32 fscale = 0.0f, foffset = 0.0f;
+        const Value *sx = nullptr;
+        if (bindInnerF32(ops, n, kind, fscale, foffset, sx)) {
+            const keel::usize N = sx->numel();
+            allocOrStealFused(out, *sx, ValueType::SINGLE, mr);
+            if (fn == numkit::ops::UnaryAffineFn::Sqrt) {
+                if (!ops::tryFusedUnaryAffine(sx->singleData(), fscale, foffset, fn,
+                                              out.singleDataMut(), N)) {
+                    out = Value();
+                    return false;
+                }
+            } else {
+                ops::fusedUnaryAffine(sx->singleData(), fscale, foffset, fn,
+                                      out.singleDataMut(), N);
+            }
+            return true;
+        }
     }
     // complex array: sqrt → whole-complex std::sqrt (total, no domain decline);
     // floor/ceil/fix/round → component-wise (nk's per-op complex rounding).
@@ -930,7 +1027,7 @@ bool execUnaryAffine(const Value *ops, keel::usize n, Value &out,
         bool affine = false;
         const Value *cx = nullptr;
         if (bindInnerCx(ops, n, kind, cscale, coffset, affine, cx)) {
-            out = ops::createLike(*cx, ValueType::COMPLEX, mr);
+            allocOrStealFused(out, *cx, ValueType::COMPLEX, mr);
             if (fn == numkit::ops::UnaryAffineFn::Sqrt)
                 ops::fusedSqrtAffineCx(cx->complexData(), cscale, coffset, affine,
                                        out.complexDataMut(), cx->numel());
@@ -951,19 +1048,43 @@ bool execUnaryDiv(const Value *ops, keel::usize n, Value &out,
     const Value *x = nullptr;
     if (bindDivInner(ops, n, sub, div, x)) {
         const keel::usize N = x->numel();
-        if (fn == numkit::ops::UnaryAffineFn::Sqrt &&
-            shiftDivAnyNegative(x->doubleData(), sub, div, N))
-            return false;
-        out = ops::createLike(*x, ValueType::DOUBLE, mr);
-        ops::fusedUnaryShiftDiv(x->doubleData(), sub, div, fn,
-                                out.doubleDataMut(), N);
+        allocOrStealFused(out, *x, ValueType::DOUBLE, mr);
+        if (fn == numkit::ops::UnaryAffineFn::Sqrt) {
+            if (!ops::tryFusedUnaryShiftDiv(x->doubleData(), sub, div, fn,
+                                            out.doubleDataMut(), N)) {
+                out = Value();
+                return false;
+            }
+        } else {
+            ops::fusedUnaryShiftDiv(x->doubleData(), sub, div, fn,
+                                    out.doubleDataMut(), N);
+        }
         return true;
+    }
+    {
+        keel::f32 fsub = 0.0f, fdiv = 0.0f;
+        const Value *sx = nullptr;
+        if (bindDivInnerF32(ops, n, fsub, fdiv, sx)) {
+            const keel::usize N = sx->numel();
+            allocOrStealFused(out, *sx, ValueType::SINGLE, mr);
+            if (fn == numkit::ops::UnaryAffineFn::Sqrt) {
+                if (!ops::tryFusedUnaryShiftDiv(sx->singleData(), fsub, fdiv, fn,
+                                                out.singleDataMut(), N)) {
+                    out = Value();
+                    return false;
+                }
+            } else {
+                ops::fusedUnaryShiftDiv(sx->singleData(), fsub, fdiv, fn,
+                                        out.singleDataMut(), N);
+            }
+            return true;
+        }
     }
     {     // complex sqrt(z./d) (whole-complex) / floor/ceil/fix/round (component-wise)
         keel::c64 csub, cdiv;
         const Value *cx = nullptr;
         if (bindDivInnerCx(ops, n, csub, cdiv, cx)) {
-            out = ops::createLike(*cx, ValueType::COMPLEX, mr);
+            allocOrStealFused(out, *cx, ValueType::COMPLEX, mr);
             if (fn == numkit::ops::UnaryAffineFn::Sqrt)
                 ops::fusedSqrtShiftDivCx(cx->complexData(), csub, cdiv,
                                          out.complexDataMut(), cx->numel());
@@ -1025,7 +1146,7 @@ bool execSqAffine(const Value *ops, keel::usize n, Value &out,
     keel::f64 scale = 0.0, offset = 0.0;
     const Value *x = nullptr;
     if (bindInner(ops, n, kind, scale, offset, x)) {
-        out = ops::createLike(*x, ValueType::DOUBLE, mr);
+        allocOrStealFused(out, *x, ValueType::DOUBLE, mr);
         ops::fusedSqAffine(x->doubleData(), scale, offset, out.doubleDataMut(),
                            x->numel());
         return true;
@@ -1034,7 +1155,7 @@ bool execSqAffine(const Value *ops, keel::usize n, Value &out,
     bool affine = false;
     const Value *cx = nullptr;
     if (bindInnerCx(ops, n, kind, cscale, coffset, affine, cx)) {  // (<inner>).^2
-        out = ops::createLike(*cx, ValueType::COMPLEX, mr);
+        allocOrStealFused(out, *cx, ValueType::COMPLEX, mr);
         ops::fusedSqAffineCx(cx->complexData(), cscale, coffset, affine,
                              out.complexDataMut(), cx->numel());
         return true;
@@ -1055,19 +1176,19 @@ bool execSqDiff(const Value *ops, keel::usize n, Value &out,
     const bool aArr = isArr(A), bArr = isArr(B);
     if (aArr && bArr) {
         if (A.dims() != B.dims()) return false;
-        out = ops::createLike(A, ValueType::DOUBLE, mr);
+        allocOrStealFused(out, A, ValueType::DOUBLE, mr, &B);
         ops::fusedSqDiff(A.doubleData(), B.doubleData(), out.doubleDataMut(),
                          A.numel());
         return true;
     }
     if (aArr && isRealDoubleScalar(B)) {
-        out = ops::createLike(A, ValueType::DOUBLE, mr);
+        allocOrStealFused(out, A, ValueType::DOUBLE, mr);
         ops::fusedSqAffine(A.doubleData(), 1.0, -B.toScalar(),
                            out.doubleDataMut(), A.numel());
         return true;
     }
     if (bArr && isRealDoubleScalar(A)) {
-        out = ops::createLike(B, ValueType::DOUBLE, mr);
+        allocOrStealFused(out, B, ValueType::DOUBLE, mr);
         ops::fusedSqAffine(B.doubleData(), 1.0, -A.toScalar(),
                            out.doubleDataMut(), B.numel());
         return true;
@@ -1075,20 +1196,20 @@ bool execSqDiff(const Value *ops, keel::usize n, Value &out,
     // complex (z - w).^2 (two arrays) and array-scalar (z-c).^2 / (c-z).^2 — the
     // dedicated complex diff kernels do a genuine subtract then std::pow(·,2).
     if (isFusibleComplexArray(A) && isFusibleComplexArray(B) && A.dims() == B.dims()) {
-        out = ops::createLike(A, ValueType::COMPLEX, mr);
+        allocOrStealFused(out, A, ValueType::COMPLEX, mr, &B);
         ops::fusedSqDiffCx(A.complexData(), B.complexData(), out.complexDataMut(),
                            A.numel());
         return true;
     }
     keel::c64 csc;
     if (isFusibleComplexArray(A) && asComplexScalar(B, csc)) {   // (z - c).^2
-        out = ops::createLike(A, ValueType::COMPLEX, mr);
+        allocOrStealFused(out, A, ValueType::COMPLEX, mr);
         ops::fusedSqDiffScalarCx(A.complexData(), csc, /*rev=*/false,
                                  out.complexDataMut(), A.numel());
         return true;
     }
     if (isFusibleComplexArray(B) && asComplexScalar(A, csc)) {   // (c - z).^2
-        out = ops::createLike(B, ValueType::COMPLEX, mr);
+        allocOrStealFused(out, B, ValueType::COMPLEX, mr);
         ops::fusedSqDiffScalarCx(B.complexData(), csc, /*rev=*/true,
                                  out.complexDataMut(), B.numel());
         return true;
@@ -1104,7 +1225,7 @@ bool execSqDivInner(const Value *ops, keel::usize n, Value &out,
     keel::f64 sub = 0.0, div = 0.0;
     const Value *x = nullptr;
     if (bindDivInner(ops, n, sub, div, x)) {
-        out = ops::createLike(*x, ValueType::DOUBLE, mr);
+        allocOrStealFused(out, *x, ValueType::DOUBLE, mr);
         ops::fusedSqShiftDiv(x->doubleData(), sub, div, out.doubleDataMut(),
                              x->numel());
         return true;
@@ -1112,7 +1233,7 @@ bool execSqDivInner(const Value *ops, keel::usize n, Value &out,
     keel::c64 csub, cdiv;
     const Value *cx = nullptr;
     if (bindDivInnerCx(ops, n, csub, cdiv, cx)) {   // ((z-c)./d).^2 complex
-        out = ops::createLike(*cx, ValueType::COMPLEX, mr);
+        allocOrStealFused(out, *cx, ValueType::COMPLEX, mr);
         ops::fusedSqShiftDivCx(cx->complexData(), csub, cdiv, out.complexDataMut(),
                                cx->numel());
         return true;
@@ -1129,7 +1250,7 @@ bool execAbsDivInner(const Value *ops, keel::usize n, Value &out,
     keel::f64 sub = 0.0, div = 0.0;
     const Value *x = nullptr;
     if (bindDivInner(ops, n, sub, div, x)) {
-        out = ops::createLike(*x, ValueType::DOUBLE, mr);
+        allocOrStealFused(out, *x, ValueType::DOUBLE, mr);
         ops::fusedAbsShiftDiv(x->doubleData(), sub, div, out.doubleDataMut(),
                               x->numel());
         return true;
@@ -1137,7 +1258,7 @@ bool execAbsDivInner(const Value *ops, keel::usize n, Value &out,
     keel::c64 csub, cdiv;
     const Value *cx = nullptr;
     if (bindDivInnerCx(ops, n, csub, cdiv, cx)) {   // |z./d| → real out
-        out = ops::createLike(*cx, ValueType::DOUBLE, mr);
+        allocOrStealFused(out, *cx, ValueType::DOUBLE, mr);
         ops::fusedAbsShiftDivCx(cx->complexData(), csub, cdiv, out.doubleDataMut(),
                                 cx->numel());
         return true;
@@ -1154,14 +1275,14 @@ bool execSqrtSumSq(const Value *ops, keel::usize n, Value &out,
                v.numel() >= kFusionMinElems;
     };
     if (isArr(x) && isArr(y) && x.dims() == y.dims()) {
-        out = ops::createLike(x, ValueType::DOUBLE, mr);
+        allocOrStealFused(out, x, ValueType::DOUBLE, mr, &y);
         ops::fusedSqrtSumSq(x.doubleData(), y.doubleData(), out.doubleDataMut(),
                             x.numel());
         return true;
     }
     // complex sqrt(z.^2 + w.^2) → std::sqrt(pow(z,2)+pow(w,2)) (complex out).
     if (isFusibleComplexArray(x) && isFusibleComplexArray(y) && x.dims() == y.dims()) {
-        out = ops::createLike(x, ValueType::COMPLEX, mr);
+        allocOrStealFused(out, x, ValueType::COMPLEX, mr, &y);
         ops::fusedSqrtSumSqCx(x.complexData(), y.complexData(),
                               out.complexDataMut(), x.numel());
         return true;
@@ -1213,13 +1334,13 @@ bool execSoftThreshold(const Value *ops, keel::usize n, Value &out,
     if (!isRealDoubleScalar(t)) return false;        // threshold is real
     if (x.type() == ValueType::DOUBLE && !x.isComplex() &&
         x.numel() >= kFusionMinElems) {
-        out = ops::createLike(x, ValueType::DOUBLE, mr);
+        allocOrStealFused(out, x, ValueType::DOUBLE, mr);
         ops::fusedSoftThreshold(x.doubleData(), t.toScalar(), out.doubleDataMut(),
                                 x.numel());
         return true;
     }
     if (isFusibleComplexArray(x)) {                  // sign(z).*max(0,|z|-t) → complex
-        out = ops::createLike(x, ValueType::COMPLEX, mr);
+        allocOrStealFused(out, x, ValueType::COMPLEX, mr);
         ops::fusedSoftThresholdCx(x.complexData(), t.toScalar(),
                                   out.complexDataMut(), x.numel());
         return true;
@@ -1229,27 +1350,11 @@ bool execSoftThreshold(const Value *ops, keel::usize n, Value &out,
 
 // ---- transcendental-affine:  f(<inner>) ---------------------------------
 // Always-real f (exp/expm1/sin/cos/tan/tanh/sinh/cosh/atan/asinh) fuse
-// unconditionally; the complex-promoting f decline on the offending range so the
-// per-op (complex) path runs. The kernel mirrors nk's transcendental loop
-// for bit-exactness (see fused_trans_affine_highway.cpp).
-
-// True if scalar v is OUTSIDE f's real domain (→ MATLAB complex). Mirrors
-// nk's promotion predicates exactly (same comparisons on the same value, so
-// the decline boundary aligns with where the per-op path goes complex). NaN
-// fails every comparison → stays "in domain" → f(NaN)=NaN, matching per-op.
-bool transOutsideRealDomain(numkit::ops::TransAffineFn fn, keel::f64 v) {
-    using TF = numkit::ops::TransAffineFn;
-    switch (fn) {
-        case TF::Log: case TF::Log2: case TF::Log10: return v < 0.0;
-        case TF::Log1p:  return v < -1.0;
-        case TF::Acosh:  return v < 1.0;
-        case TF::Asin: case TF::Acos: case TF::Atanh: return v < -1.0 || v > 1.0;
-        default: return false;  // exp/expm1/sin/cos/tan/tanh/sinh/cosh/atan/asinh
-    }
-}
+// unconditionally; the complex-promoting f use single-pass tryFusedTransAffine
+// / tryFusedTransShiftDiv so there is zero scalar pre-scan overhead.
 
 // Whether f promotes to complex anywhere — a fast skip so the common always-real
-// transcendentals never scan the array.
+// transcendentals run without domain checks.
 bool transDomainRestricted(numkit::ops::TransAffineFn fn) {
     using TF = numkit::ops::TransAffineFn;
     switch (fn) {
@@ -1260,35 +1365,42 @@ bool transDomainRestricted(numkit::ops::TransAffineFn fn) {
     }
 }
 
-// Any scale*x[i]+offset outside f's real domain (the affine the kernel computes).
-bool affineAnyOutsideDomain(numkit::ops::TransAffineFn fn, keel::f64 scale,
-                            keel::f64 offset, const keel::f64 *x, keel::usize n) {
-    for (keel::usize i = 0; i < n; ++i)
-        if (transOutsideRealDomain(fn, scale * x[i] + offset)) return true;
-    return false;
-}
-
-// Any (x[i]-sub)/div outside f's real domain.
-bool shiftDivAnyOutsideDomain(numkit::ops::TransAffineFn fn, keel::f64 sub,
-                              keel::f64 div, const keel::f64 *x, keel::usize n) {
-    for (keel::usize i = 0; i < n; ++i)
-        if (transOutsideRealDomain(fn, (x[i] - sub) / div)) return true;
-    return false;
-}
-
 bool execTransAffine(const Value *ops, keel::usize n, Value &out,
                      keel::Allocator *mr, InnerKind kind,
                      numkit::ops::TransAffineFn fn) {
     keel::f64 scale = 0.0, offset = 0.0;
     const Value *x = nullptr;
     if (bindInner(ops, n, kind, scale, offset, x)) {
-        if (transDomainRestricted(fn) &&
-            affineAnyOutsideDomain(fn, scale, offset, x->doubleData(), x->numel()))
-            return false;  // outside real domain → MATLAB complex; per-op handles it
-        out = ops::createLike(*x, ValueType::DOUBLE, mr);
-        ops::fusedTransAffine(x->doubleData(), scale, offset, fn,
-                              out.doubleDataMut(), x->numel());
+        allocOrStealFused(out, *x, ValueType::DOUBLE, mr);
+        if (transDomainRestricted(fn)) {
+            if (!ops::tryFusedTransAffine(x->doubleData(), scale, offset, fn,
+                                          out.doubleDataMut(), x->numel())) {
+                out = Value();
+                return false;  // outside real domain → MATLAB complex; per-op handles it
+            }
+        } else {
+            ops::fusedTransAffine(x->doubleData(), scale, offset, fn,
+                                  out.doubleDataMut(), x->numel());
+        }
         return true;
+    }
+    {
+        keel::f32 fscale = 0.0f, foffset = 0.0f;
+        const Value *sx = nullptr;
+        if (bindInnerF32(ops, n, kind, fscale, foffset, sx)) {
+            allocOrStealFused(out, *sx, ValueType::SINGLE, mr);
+            if (transDomainRestricted(fn)) {
+                if (!ops::tryFusedTransAffine(sx->singleData(), fscale, foffset, fn,
+                                              out.singleDataMut(), sx->numel())) {
+                    out = Value();
+                    return false;
+                }
+            } else {
+                ops::fusedTransAffine(sx->singleData(), fscale, foffset, fn,
+                                      out.singleDataMut(), sx->numel());
+            }
+            return true;
+        }
     }
     // complex array: f(a.*z ± b). Complex is total (no domain decline); expm1
     // (= exp(z)-1) is now supported per-op, so it fuses like the rest.
@@ -1297,7 +1409,7 @@ bool execTransAffine(const Value *ops, keel::usize n, Value &out,
         bool affine = false;
         const Value *cx = nullptr;
         if (bindInnerCx(ops, n, kind, cscale, coffset, affine, cx)) {
-            out = ops::createLike(*cx, ValueType::COMPLEX, mr);
+            allocOrStealFused(out, *cx, ValueType::COMPLEX, mr);
             ops::fusedTransAffineCx(cx->complexData(), cscale, coffset, affine, fn,
                                     out.complexDataMut(), cx->numel());
             return true;
@@ -1306,26 +1418,48 @@ bool execTransAffine(const Value *ops, keel::usize n, Value &out,
     return false;
 }
 
-// f((x-sub)/div) for a transcendental f. log/log2/log10 decline on a negative
-// inner (MATLAB complex). Mirrors fusedTransAffine's bit-exactness.
+// f((x-sub)/div) for a transcendental f.
 bool execTransDiv(const Value *ops, keel::usize n, Value &out,
                   keel::Allocator *mr, numkit::ops::TransAffineFn fn) {
     keel::f64 sub = 0.0, div = 0.0;
     const Value *x = nullptr;
     if (bindDivInner(ops, n, sub, div, x)) {
-        if (transDomainRestricted(fn) &&
-            shiftDivAnyOutsideDomain(fn, sub, div, x->doubleData(), x->numel()))
-            return false;
-        out = ops::createLike(*x, ValueType::DOUBLE, mr);
-        ops::fusedTransShiftDiv(x->doubleData(), sub, div, fn, out.doubleDataMut(),
-                                x->numel());
+        allocOrStealFused(out, *x, ValueType::DOUBLE, mr);
+        if (transDomainRestricted(fn)) {
+            if (!ops::tryFusedTransShiftDiv(x->doubleData(), sub, div, fn,
+                                            out.doubleDataMut(), x->numel())) {
+                out = Value();
+                return false;
+            }
+        } else {
+            ops::fusedTransShiftDiv(x->doubleData(), sub, div, fn, out.doubleDataMut(),
+                                    x->numel());
+        }
         return true;
+    }
+    {
+        keel::f32 fsub = 0.0f, fdiv = 0.0f;
+        const Value *sx = nullptr;
+        if (bindDivInnerF32(ops, n, fsub, fdiv, sx)) {
+            allocOrStealFused(out, *sx, ValueType::SINGLE, mr);
+            if (transDomainRestricted(fn)) {
+                if (!ops::tryFusedTransShiftDiv(sx->singleData(), fsub, fdiv, fn,
+                                                out.singleDataMut(), sx->numel())) {
+                    out = Value();
+                    return false;
+                }
+            } else {
+                ops::fusedTransShiftDiv(sx->singleData(), fsub, fdiv, fn,
+                                        out.singleDataMut(), sx->numel());
+            }
+            return true;
+        }
     }
     {     // complex f(z./d) / f((z-c)./d) — total, incl. expm1 = exp(z)-1
         keel::c64 csub, cdiv;
         const Value *cx = nullptr;
         if (bindDivInnerCx(ops, n, csub, cdiv, cx)) {
-            out = ops::createLike(*cx, ValueType::COMPLEX, mr);
+            allocOrStealFused(out, *cx, ValueType::COMPLEX, mr);
             ops::fusedTransShiftDivCx(cx->complexData(), csub, cdiv, fn,
                                       out.complexDataMut(), cx->numel());
             return true;
@@ -1368,12 +1502,12 @@ bool execAbsSq(const Value *ops, keel::usize n, Value &out, keel::Allocator *mr)
     const Value &x = ops[0];
     if (x.isEmpty() || x.isScalar() || x.isSingleComplex()) return false;
     if (x.isComplex()) {
-        out = ops::createLikeUninit(x, ValueType::DOUBLE, mr);
+        allocOrStealFused(out, x, ValueType::DOUBLE, mr);
         ops::fusedAbsSqCx(x.complexData(), out.doubleDataMut(), x.numel());
         return true;
     }
     if (x.type() == ValueType::DOUBLE && x.numel() >= 16) {
-        out = ops::createLikeUninit(x, ValueType::DOUBLE, mr);
+        allocOrStealFused(out, x, ValueType::DOUBLE, mr);
         ops::fusedAbsSqReal(x.doubleData(), out.doubleDataMut(), x.numel());
         return true;
     }

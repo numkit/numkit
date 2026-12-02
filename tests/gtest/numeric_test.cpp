@@ -240,4 +240,45 @@ TEST_P(NumericTest, DecicOde15iAndBvpinitBvp4c)
     EXPECT_NEAR(evalScalar("deval(sol, pi/4, 2);"), keel::cos(keel::kPi / 4.0), 1e-4);
 }
 
+TEST_P(NumericTest, VmathSingleComplexAndFusionParity)
+{
+    eval("x = linspace(-0.8, 0.8, 2048);");
+    eval("xs = single(x);");
+    eval("ys_sin = sin(xs); ys_cos = cos(xs); ys_tan = tan(xs); ys_asin = asin(xs);");
+    EXPECT_DOUBLE_EQ(evalScalar("double(isa(ys_sin, 'single'));"), 1.0);
+    EXPECT_DOUBLE_EQ(evalScalar("double(isa(ys_tan, 'single'));"), 1.0);
+    EXPECT_DOUBLE_EQ(evalScalar("double(isa(ys_asin, 'single'));"), 1.0);
+    EXPECT_LT(evalScalar("max(abs(double(ys_sin) - sin(x)));"), 5e-7);
+    EXPECT_LT(evalScalar("max(abs(double(ys_cos) - cos(x)));"), 5e-7);
+    EXPECT_LT(evalScalar("max(abs(double(ys_tan) - tan(x)));"), 1e-6);
+    EXPECT_LT(evalScalar("max(abs(double(ys_asin) - asin(x)));"), 5e-7);
+
+    // Out-of-domain single -> SingleComplex promotion
+    eval("ys_oob = asin(single([-2, 0.5, 2]));");
+    EXPECT_DOUBLE_EQ(evalScalar("double(isa(ys_oob, 'single'));"), 1.0);
+    EXPECT_DOUBLE_EQ(evalScalar("double(~isreal(ys_oob));"), 1.0);
+    EXPECT_LT(evalScalar("max(abs(double(ys_oob) - asin([-2, 0.5, 2])));"), 1e-6);
+
+    // Fused single affine bit-exactness vs unfused
+    eval("t_unfused = 2.5 .* xs + single(0.3); ref_s = sin(t_unfused);");
+    eval("fused_s = sin(2.5 .* xs + single(0.3));");
+    EXPECT_DOUBLE_EQ(evalScalar("double(isequaln(fused_s, ref_s));"), 1.0);
+
+    // Complex SIMD batch (sin, cos, exp, sinh, cosh, abs, angle, conj)
+    eval("xc = complex(x, 0.4 .* x + 0.1);");
+    EXPECT_LT(evalScalar("max(abs(sin(xc).^2 + cos(xc).^2 - 1));"), 1e-13);
+    EXPECT_LT(evalScalar("max(abs(cosh(xc).^2 - sinh(xc).^2 - 1));"), 1e-13);
+    EXPECT_LT(evalScalar("max(abs(abs(exp(1i .* x)) - 1));"), 1e-14);
+    EXPECT_LT(evalScalar("max(abs(conj(conj(xc)) - xc));"), 1e-15);
+
+    // Single & double batch erf / erfc / pol2cart
+    eval("es = erf(xs); ecs = erfc(xs);");
+    EXPECT_DOUBLE_EQ(evalScalar("double(isa(es, 'single') && isa(ecs, 'single'));"), 1.0);
+    EXPECT_LT(evalScalar("max(abs(double(es) + double(ecs) - 1));"), 1e-6);
+    EXPECT_LT(evalScalar("max(abs(erf(x) + erfc(x) - 1));"), 1e-14);
+    eval("[px, py] = pol2cart(xs, single(abs(x) + 0.5)); [th, rh] = cart2pol(px, py);");
+    EXPECT_DOUBLE_EQ(evalScalar("double(isa(px, 'single') && isa(th, 'single'));"), 1.0);
+    EXPECT_LT(evalScalar("max(abs(double(rh) - (abs(x) + 0.5)));"), 1e-6);
+}
+
 INSTANTIATE_DUAL(NumericTest);
