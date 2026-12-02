@@ -53,6 +53,12 @@ private:
         keel::ipc::IpcChannel& channel,
         bool broadcast_others = false
     );
+    void pushFigureList(
+        keel::u32 req_id,
+        keel::ipc::IpcChannel& channel,
+        bool broadcast_others = false
+    );
+    void pushFigureListIfChanged(keel::ipc::IpcChannel& channel);
 
     StandardEngine engine_;
     DebugSession debugSession_;
@@ -60,6 +66,7 @@ private:
     keel::String debugScriptDir_{};
     keel::String debugScriptFile_{};
     bool debugOriginPushed_ = false;
+    keel::u64 lastSceneGen_ = 0u;
     keel::Atomic<bool> evalRunning_{false};
     MultiClientHub* activeHub_ = nullptr;
 };

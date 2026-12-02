@@ -18,6 +18,7 @@ struct CollectedMessages {
     keel::ipc::Frame reply;
     keel::Array<StdoutChunkEvent> stdouts;
     keel::Optional<WorkspaceSnapResponse> workspace;
+    keel::Optional<FigureListResponse> figure_list;
 };
 
 CollectedMessages waitForResponse(
@@ -57,6 +58,13 @@ CollectedMessages waitForResponse(
             continue;
         }
         if (mt == IdeMsgType::DebugStateResp && frame.request_id == 0u) {
+            continue;
+        }
+        if (mt == IdeMsgType::FigureListResp && frame.request_id == 0u) {
+            auto fl = decode_figure_list_resp(frame.bytes());
+            EXPECT_TRUE(fl.is_ok());
+            if (!fl.is_ok()) return out;
+            out.figure_list = keel::move(fl.value());
             continue;
         }
         if (frame.request_id == expected_req_id) {
@@ -775,4 +783,205 @@ TEST(IdeSessionTest, MultiClientEndpointAndBroadcast)
     // Inspector #2 observes EOF promptly after engine shutdown
     auto eof_rx = insp2.recv_timeout(2000ULL);
     EXPECT_TRUE(eof_rx.is_err());
+}
+
+TEST(IdeSessionTest, FigureLodHitTestInteractAndExport)
+{
+    auto pair_res = keel::ipc::IpcChannel::create_pair({.magic = kIdeMagic});
+    ASSERT_TRUE(pair_res.is_ok());
+    keel::ipc::IpcChannel client = keel::move(pair_res.value().first);
+    keel::ipc::IpcChannel server = keel::move(pair_res.value().second);
+
+    IdeSession session;
+    auto thr = keel::Thread::spawn([&]() {
+        (void)session.runBlocking(server);
+    }, "ide-fig-srv");
+    ASSERT_TRUE(thr.is_ok());
+
+    keel::u32 req_id = 1u;
+
+    // 1. Plot a 5,000,000-point signal with two 1-sample needle spikes; verify FigureListResp push + M4 LOD spike preservation
+    {
+        EvalRequest ereq;
+        ereq.code = keel::String::from(
+            "N = 5000000; "
+            "x_big = (1:N)'; "
+            "y_big = sin(x_big * 0.0001); "
+            "y_big(2500123) = 999.5; "
+            "y_big(3100456) = -777.25; "
+            "figure('Name', 'Signal Lab'); "
+            "plot(x_big, y_big, 'DisplayName', 'ch1'); "
+            "legend('show');"
+        );
+        ASSERT_TRUE(client.send(encode_eval_req(req_id, ereq).value()).is_ok());
+        auto msg = waitForResponse(client, req_id++, IdeMsgType::EvalResp, 20000ULL);
+        auto er = decode_eval_resp(msg.reply.bytes());
+        ASSERT_TRUE(er.is_ok());
+        ASSERT_TRUE(er.value().ok) << er.value().error_msg.c_str();
+        ASSERT_TRUE(msg.figure_list.has_value());
+        ASSERT_EQ(msg.figure_list->figures.size(), 1u);
+        EXPECT_EQ(msg.figure_list->figures[0u].display_title, "Figure 1: Signal Lab");
+    }
+
+    keel::i32 fig_id = -1;
+    keel::i32 ax_id = -1;
+    keel::i32 series_id = -1;
+
+    // 2. Query full overview (800 px wide) -> M4 decimated <= 8200 vertices, exact needle spikes preserved!
+    {
+        FigureViewRequest vreq;
+        vreq.viewport_w_px = 1000u;
+        vreq.viewport_h_px = 600u;
+        ASSERT_TRUE(client.send(encode_figure_view_req(req_id, vreq).value()).is_ok());
+        auto msg = waitForResponse(client, req_id++, IdeMsgType::FigureViewResp, 10000ULL);
+        auto vr = decode_figure_view_resp(msg.reply.bytes());
+        ASSERT_TRUE(vr.is_ok());
+        ASSERT_TRUE(vr.value().ok) << vr.value().error_msg.c_str();
+        fig_id = vr.value().fig_node_id;
+        ASSERT_EQ(vr.value().axes.size(), 1u);
+        const WireAxesData& ax = vr.value().axes[0u];
+        ax_id = ax.node_id;
+        EXPECT_TRUE(ax.legend_visible);
+        ASSERT_EQ(ax.legend_entries.size(), 1u);
+        EXPECT_EQ(ax.legend_entries[0u].label, "ch1");
+        ASSERT_EQ(ax.series.size(), 1u);
+
+        const WireSeriesData& s = ax.series[0u];
+        series_id = s.node_id;
+        EXPECT_EQ(s.raw_point_count, 5000000u);
+        EXPECT_TRUE(s.decimated);
+        EXPECT_LE(s.x.size(), 8500u);
+        EXPECT_GT(s.x.size(), 1000u);
+
+        keel::f64 y_min = 1e30;
+        keel::f64 y_max = -1e30;
+        for (keel::usize i = 0u; i < s.y.size(); ++i) {
+            if (keel::is_finite(s.y[i])) {
+                y_min = keel::min(y_min, s.y[i]);
+                y_max = keel::max(y_max, s.y[i]);
+            }
+        }
+        EXPECT_DOUBLE_EQ(y_max, 999.5);
+        EXPECT_DOUBLE_EQ(y_min, -777.25);
+    }
+
+    // 3. Query zoomed-in window [2500100, 2500150] -> binary search returns exact undecimated slice!
+    {
+        FigureViewRequest vreq;
+        vreq.fig_node_id = fig_id;
+        WireAxesViewOverride ov;
+        ov.axes_node_id = ax_id;
+        ov.plot_width_px = 800u;
+        ov.plot_height_px = 500u;
+        ov.has_xlim = true;
+        ov.x_lo = 2500100.0;
+        ov.x_hi = 2500150.0;
+        vreq.overrides.push_back(ov);
+
+        ASSERT_TRUE(client.send(encode_figure_view_req(req_id, vreq).value()).is_ok());
+        auto msg = waitForResponse(client, req_id++, IdeMsgType::FigureViewResp);
+        auto vr = decode_figure_view_resp(msg.reply.bytes());
+        ASSERT_TRUE(vr.is_ok());
+        const WireSeriesData& s = vr.value().axes[0u].series[0u];
+        EXPECT_FALSE(s.decimated);
+        EXPECT_LE(s.x.size(), 56u);
+        EXPECT_GE(s.x.size(), 50u);
+    }
+
+    // 4. Exact Hit-Test on 5,000,000-point curve finds sample #2500122 (MATLAB 1-based 2500123)
+    {
+        FigureHitTestRequest hreq;
+        hreq.fig_node_id = fig_id;
+        hreq.axes_node_id = ax_id;
+        hreq.query_x = 2500123.2;
+        hreq.query_y = 995.0;
+        hreq.x_lo = 1.0;
+        hreq.x_hi = 5000000.0;
+        hreq.y_lo = -800.0;
+        hreq.y_hi = 1000.0;
+        ASSERT_TRUE(client.send(encode_figure_hit_test_req(req_id, hreq).value()).is_ok());
+        auto msg = waitForResponse(client, req_id++, IdeMsgType::FigureHitTestResp);
+        auto hr = decode_figure_hit_test_resp(msg.reply.bytes());
+        ASSERT_TRUE(hr.is_ok());
+        EXPECT_TRUE(hr.value().found);
+        EXPECT_EQ(hr.value().point_index, 2500122u);
+        EXPECT_DOUBLE_EQ(hr.value().exact_x, 2500123.0);
+        EXPECT_DOUBLE_EQ(hr.value().exact_y, 999.5);
+    }
+
+    // 5. Interactive SetLimits, ToggleSeriesVisible, ResetView, and Export (SVG + PNG)
+    {
+        FigureInteractRequest ireq;
+        ireq.kind = FigureInteractKind::SetLimits;
+        ireq.fig_node_id = fig_id;
+        ireq.axes_node_id = ax_id;
+        ireq.has_xlim = true;
+        ireq.x_lo = 100.0;
+        ireq.x_hi = 500.0;
+        ASSERT_TRUE(client.send(encode_figure_interact_req(req_id, ireq).value()).is_ok());
+        auto imsg = waitForResponse(client, req_id++, IdeMsgType::FigureInteractResp);
+        ASSERT_TRUE(decode_figure_interact_resp(imsg.reply.bytes()).value().ok);
+
+        FigureInteractRequest treq;
+        treq.kind = FigureInteractKind::ToggleSeriesVisible;
+        treq.fig_node_id = fig_id;
+        treq.axes_node_id = ax_id;
+        treq.target_node_id = series_id;
+        ASSERT_TRUE(client.send(encode_figure_interact_req(req_id, treq).value()).is_ok());
+        (void)waitForResponse(client, req_id++, IdeMsgType::FigureInteractResp);
+
+        // Toggle back visible and reset view
+        ASSERT_TRUE(client.send(encode_figure_interact_req(req_id, treq).value()).is_ok());
+        (void)waitForResponse(client, req_id++, IdeMsgType::FigureInteractResp);
+
+        FigureInteractRequest rreq;
+        rreq.kind = FigureInteractKind::ResetView;
+        rreq.fig_node_id = fig_id;
+        rreq.axes_node_id = ax_id;
+        ASSERT_TRUE(client.send(encode_figure_interact_req(req_id, rreq).value()).is_ok());
+        (void)waitForResponse(client, req_id++, IdeMsgType::FigureInteractResp);
+
+        // Plot a crisp small curve and export to PNG and SVG bytes
+        EvalRequest ereq2;
+        ereq2.code = keel::String::from("figure(2); plot(1:20, (1:20).^2); title('Quad');");
+        ASSERT_TRUE(client.send(encode_eval_req(req_id, ereq2).value()).is_ok());
+        auto em2 = waitForResponse(client, req_id++, IdeMsgType::EvalResp);
+        ASSERT_TRUE(em2.figure_list.has_value());
+        ASSERT_EQ(em2.figure_list->figures.size(), 2u);
+        const keel::i32 fig2_id = em2.figure_list->current_figure_id;
+
+        FigureExportRequest xsvg;
+        xsvg.fig_node_id = fig2_id;
+        xsvg.format = FigureExportFormat::Svg;
+        xsvg.width_px = 640u;
+        xsvg.height_px = 480u;
+        xsvg.return_bytes = true;
+        ASSERT_TRUE(client.send(encode_figure_export_req(req_id, xsvg).value()).is_ok());
+        auto smsg = waitForResponse(client, req_id++, IdeMsgType::FigureExportResp);
+        auto sr = decode_figure_export_resp(smsg.reply.bytes());
+        ASSERT_TRUE(sr.is_ok());
+        EXPECT_TRUE(sr.value().ok);
+        EXPECT_GT(sr.value().bytes.size(), 100u);
+
+        FigureExportRequest xpng;
+        xpng.fig_node_id = fig2_id;
+        xpng.format = FigureExportFormat::Png;
+        xpng.width_px = 320u;
+        xpng.height_px = 240u;
+        xpng.return_bytes = true;
+        ASSERT_TRUE(client.send(encode_figure_export_req(req_id, xpng).value()).is_ok());
+        auto pmsg = waitForResponse(client, req_id++, IdeMsgType::FigureExportResp);
+        auto pr = decode_figure_export_resp(pmsg.reply.bytes());
+        ASSERT_TRUE(pr.is_ok());
+        ASSERT_TRUE(pr.value().ok);
+        ASSERT_GT(pr.value().bytes.size(), 8u);
+        EXPECT_EQ(pr.value().bytes[0u], 0x89u);
+        EXPECT_EQ(pr.value().bytes[1u], 'P');
+        EXPECT_EQ(pr.value().bytes[2u], 'N');
+        EXPECT_EQ(pr.value().bytes[3u], 'G');
+    }
+
+    ASSERT_TRUE(client.send(keel::to_underlying(IdeMsgType::ShutdownReq), req_id).is_ok());
+    (void)waitForResponse(client, req_id++, IdeMsgType::PongResp);
+    thr.value().join();
 }

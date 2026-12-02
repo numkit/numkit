@@ -1,5 +1,7 @@
 #include <numkit/ide/ide_session.hpp>
 
+#include "ide_figure_service.hpp"
+
 #include <keel/algo.h>
 #include <keel/format.h>
 #include <keel/math.h>
@@ -1084,7 +1086,8 @@ struct IdeSession::MultiClientHub {
 };
 
 IdeSession::IdeSession()
-    : debugSession_(engine_) {}
+    : debugSession_(engine_)
+    , lastSceneGen_(currentSceneGeneration(engine_)) {}
 
 IdeSession::~IdeSession() {
     stopDebugIfActive();
@@ -1177,6 +1180,45 @@ void IdeSession::pushWorkspaceSnap(
         if (bf.is_ok()) {
             broadcastFrame(bf.value(), &channel);
         }
+    }
+}
+
+void IdeSession::pushFigureList(
+    keel::u32 req_id,
+    keel::ipc::IpcChannel& channel,
+    bool broadcast_others
+) {
+    const FigureListResponse list = buildFigureListResponse(engine_);
+    lastSceneGen_ = list.scene_generation;
+
+    if (req_id == 0u) {
+        auto f = encode_figure_list_resp(0u, list);
+        if (f.is_ok()) {
+            if (activeHub_) {
+                broadcastFrame(f.value(), nullptr);
+            } else {
+                (void)channel.send(f.value());
+            }
+        }
+        return;
+    }
+
+    auto f = encode_figure_list_resp(req_id, list);
+    if (f.is_ok()) {
+        (void)channel.send(f.value());
+    }
+    if (broadcast_others && activeHub_) {
+        auto bf = encode_figure_list_resp(0u, list);
+        if (bf.is_ok()) {
+            broadcastFrame(bf.value(), &channel);
+        }
+    }
+}
+
+void IdeSession::pushFigureListIfChanged(keel::ipc::IpcChannel& channel) {
+    const keel::u64 cur_gen = currentSceneGeneration(engine_);
+    if (cur_gen != lastSceneGen_) {
+        pushFigureList(0u, channel);
     }
 }
 
@@ -1353,6 +1395,7 @@ void IdeSession::finishDebugTransition(
     }
 
     pushWorkspaceSnap(0u, channel);
+    pushFigureListIfChanged(channel);
 
     if (emit_resp) {
         auto rf = encode_debug_state_resp(req_id, resp);
@@ -1551,6 +1594,7 @@ void IdeSession::handleEval(const keel::ipc::Frame& req, keel::ipc::IpcChannel& 
     if (ereq.emit_workspace_snap) {
         pushWorkspaceSnap(0u, channel);
     }
+    pushFigureListIfChanged(channel);
     if (engine_.cwd() != prev_cwd) {
         CwdResponse cwdr;
         cwdr.ok = true;
@@ -1590,6 +1634,7 @@ bool IdeSession::processFrame(const keel::ipc::Frame& req, keel::ipc::IpcChannel
         stopDebugIfActive();
         (void)engine_.evalSafe("clear all");
         pushWorkspaceSnap(req.request_id, channel, true);
+        pushFigureListIfChanged(channel);
         return true;
     }
     case IdeMsgType::GetWorkspaceReq: {
@@ -1753,6 +1798,63 @@ bool IdeSession::processFrame(const keel::ipc::Frame& req, keel::ipc::IpcChannel
     }
     case IdeMsgType::OpenClientEndpointReq: {
         handleOpenClientEndpoint(req, channel);
+        return true;
+    }
+    case IdeMsgType::GetFigureListReq: {
+        pushFigureList(req.request_id, channel);
+        return true;
+    }
+    case IdeMsgType::QueryFigureViewReq: {
+        auto dec = decode_figure_view_req(req.bytes());
+        if (dec.is_err()) {
+            sendError(req.request_id, keel::as<keel::i32>(dec.error().code), "Malformed QueryFigureViewReq", channel);
+            return true;
+        }
+        const FigureViewResponse resp = buildFigureViewResponse(engine_, dec.value());
+        auto f = encode_figure_view_resp(req.request_id, resp);
+        if (f.is_ok()) {
+            (void)channel.send(f.value());
+        }
+        return true;
+    }
+    case IdeMsgType::FigureHitTestReq: {
+        auto dec = decode_figure_hit_test_req(req.bytes());
+        if (dec.is_err()) {
+            sendError(req.request_id, keel::as<keel::i32>(dec.error().code), "Malformed FigureHitTestReq", channel);
+            return true;
+        }
+        const FigureHitTestResponse resp = handleFigureHitTest(engine_, dec.value());
+        auto f = encode_figure_hit_test_resp(req.request_id, resp);
+        if (f.is_ok()) {
+            (void)channel.send(f.value());
+        }
+        return true;
+    }
+    case IdeMsgType::FigureInteractReq: {
+        auto dec = decode_figure_interact_req(req.bytes());
+        if (dec.is_err()) {
+            sendError(req.request_id, keel::as<keel::i32>(dec.error().code), "Malformed FigureInteractReq", channel);
+            return true;
+        }
+        const FigureInteractResponse resp = handleFigureInteract(engine_, dec.value());
+        pushFigureListIfChanged(channel);
+        auto f = encode_figure_interact_resp(req.request_id, resp);
+        if (f.is_ok()) {
+            (void)channel.send(f.value());
+        }
+        return true;
+    }
+    case IdeMsgType::FigureExportReq: {
+        auto dec = decode_figure_export_req(req.bytes());
+        if (dec.is_err()) {
+            sendError(req.request_id, keel::as<keel::i32>(dec.error().code), "Malformed FigureExportReq", channel);
+            return true;
+        }
+        const FigureExportResponse resp = handleFigureExport(engine_, dec.value());
+        auto f = encode_figure_export_resp(req.request_id, resp);
+        if (f.is_ok()) {
+            (void)channel.send(f.value());
+        }
         return true;
     }
     default:
