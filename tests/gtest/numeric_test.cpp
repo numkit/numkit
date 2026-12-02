@@ -264,10 +264,28 @@ TEST_P(NumericTest, VmathSingleComplexAndFusionParity)
     eval("fused_s = sin(2.5 .* xs + single(0.3));");
     EXPECT_DOUBLE_EQ(evalScalar("double(isequaln(fused_s, ref_s));"), 1.0);
 
-    // Complex SIMD batch (sin, cos, exp, sinh, cosh, abs, angle, conj)
+    // Complex SIMD batch (full suite: trig, inverse trig, hyperbolic, exp/log, sqrt, pow, real/imag)
     eval("xc = complex(x, 0.4 .* x + 0.1);");
     EXPECT_LT(evalScalar("max(abs(sin(xc).^2 + cos(xc).^2 - 1));"), 1e-13);
+    EXPECT_LT(evalScalar("max(abs(tan(xc) - sin(xc) ./ cos(xc)));"), 1e-13);
     EXPECT_LT(evalScalar("max(abs(cosh(xc).^2 - sinh(xc).^2 - 1));"), 1e-13);
+    EXPECT_LT(evalScalar("max(abs(tanh(xc) - sinh(xc) ./ cosh(xc)));"), 1e-13);
+    EXPECT_LT(evalScalar("max(abs(sin(asin(xc)) - xc));"), 1e-13);
+    EXPECT_LT(evalScalar("max(abs(cos(acos(xc)) - xc));"), 1e-13);
+    EXPECT_LT(evalScalar("max(abs(tan(atan(xc)) - xc));"), 1e-13);
+    EXPECT_LT(evalScalar("max(abs(sinh(asinh(xc)) - xc));"), 1e-13);
+    EXPECT_LT(evalScalar("max(abs(cosh(acosh(xc + 2)) - (xc + 2)));"), 1e-13);
+    EXPECT_LT(evalScalar("max(abs(tanh(atanh(0.5 .* xc)) - 0.5 .* xc));"), 1e-13);
+    EXPECT_LT(evalScalar("max(abs(expm1(1e-6 .* xc) - (exp(1e-6 .* xc) - 1)));"), 1e-15);
+    EXPECT_LT(evalScalar("max(abs(exp(log(xc)) - xc));"), 1e-13);
+    EXPECT_LT(evalScalar("max(abs(log2(xc) .* log(2) - log(xc)));"), 1e-13);
+    EXPECT_LT(evalScalar("max(abs(log10(xc) .* log(10) - log(xc)));"), 1e-13);
+    EXPECT_LT(evalScalar("max(abs(log1p(1e-6 .* xc) - log(1 + 1e-6 .* xc)));"), 1e-15);
+    EXPECT_LT(evalScalar("max(abs(sqrt(xc).^2 - xc));"), 1e-13);
+    EXPECT_LT(evalScalar("max(abs(xc.^0.5 - sqrt(xc)));"), 1e-13);
+    EXPECT_LT(evalScalar("max(abs((2 + 0.5i).^xc - exp(xc .* log(2 + 0.5i))));"), 1e-13);
+    EXPECT_LT(evalScalar("max(abs(xc.^(0.3 .* xc) - exp(0.3 .* xc .* log(xc))));"), 1e-13);
+    EXPECT_LT(evalScalar("max(abs(complex(real(xc), imag(xc)) - xc));"), 1e-15);
     EXPECT_LT(evalScalar("max(abs(abs(exp(1i .* x)) - 1));"), 1e-14);
     EXPECT_LT(evalScalar("max(abs(conj(conj(xc)) - xc));"), 1e-15);
 
