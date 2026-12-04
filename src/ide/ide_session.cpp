@@ -1361,6 +1361,7 @@ void IdeSession::finishDebugTransition(
         for (keel::usize i = 0u; i < n_frames; ++i) {
             const StackFrame& sf = pausedSnap_.callStack[n_frames - 1u - i];
             WireStackFrame wf;
+            wf.file = sf.file.clone();
             wf.function_name = sf.functionName.empty()
                 ? keel::String::from("<script>")
                 : sf.functionName.clone();
@@ -1590,6 +1591,17 @@ void IdeSession::handleEval(const keel::ipc::Frame& req, keel::ipc::IpcChannel& 
     resp.error_col = r.errorCol;
     resp.error_id = r.errorId.clone();
     resp.error_msg = r.errorMessage.clone();
+    resp.error_file = r.errorFile.clone();
+    resp.error_context = r.errorContext.clone();
+    resp.error_stack.reserve(r.errorStack.size());
+    for (keel::usize i = 0u; i < r.errorStack.size(); ++i) {
+        WireStackFrame wf;
+        wf.file = r.errorStack[i].file.clone();
+        wf.function_name = r.errorStack[i].name.clone();
+        wf.line = (r.errorStack[i].line > 0) ? keel::as<keel::u32>(r.errorStack[i].line) : 0u;
+        wf.col = (i == 0u && r.errorCol > 0) ? keel::as<keel::u32>(r.errorCol) : 0u;
+        resp.error_stack.push_back(keel::move(wf));
+    }
 
     if (ereq.emit_workspace_snap) {
         pushWorkspaceSnap(0u, channel);

@@ -220,6 +220,22 @@ struct EvalRequest {
     bool emit_workspace_snap = true;
 };
 
+struct WireStackFrame {
+    keel::String file{};
+    keel::String function_name{};
+    keel::u32 line = 0u;
+    keel::u32 col = 0u;
+
+    [[nodiscard]] WireStackFrame clone(keel::Allocator* alloc = nullptr) const {
+        WireStackFrame out;
+        out.file = file.clone(alloc);
+        out.function_name = function_name.clone(alloc);
+        out.line = line;
+        out.col = col;
+        return out;
+    }
+};
+
 struct EvalResponse {
     bool ok = true;
     bool cancelled = false;
@@ -227,6 +243,9 @@ struct EvalResponse {
     keel::i32 error_col = 0;
     keel::String error_id{};
     keel::String error_msg{};
+    keel::String error_file{};
+    keel::String error_context{};
+    keel::Array<WireStackFrame> error_stack{};
 };
 
 struct StdoutChunkEvent {
@@ -364,12 +383,6 @@ enum class WireDebugAction : keel::u8 {
     StepInto = 2u,
     StepOut = 3u,
     Stop = 4u,
-};
-
-struct WireStackFrame {
-    keel::String function_name{};
-    keel::u32 line = 0u;
-    keel::u32 col = 0u;
 };
 
 struct WireWatchEntry {
@@ -612,6 +625,15 @@ inline void write_var_entry(keel::ipc::WireWriter& w, const WorkspaceVarEntry& e
     w.write_i32(resp.error_col);
     w.write_str(resp.error_id.as_ref());
     w.write_str(resp.error_msg.as_ref());
+    w.write_str(resp.error_file.as_ref());
+    w.write_str(resp.error_context.as_ref());
+    w.write_u32(keel::as<keel::u32>(resp.error_stack.size()));
+    for (keel::usize i = 0u; i < resp.error_stack.size(); ++i) {
+        w.write_str(resp.error_stack[i].file.as_ref());
+        w.write_str(resp.error_stack[i].function_name.as_ref());
+        w.write_u32(resp.error_stack[i].line);
+        w.write_u32(resp.error_stack[i].col);
+    }
     return w.finish_frame(keel::to_underlying(IdeMsgType::EvalResp), req_id);
 }
 
@@ -627,8 +649,28 @@ inline void write_var_entry(keel::ipc::WireWriter& w, const WorkspaceVarEntry& e
     KEEL_TRY_ASSIGN(out.error_col, r.read_i32());
     KEEL_TRY_ASSIGN(const keel::StringRef eid, r.read_str());
     KEEL_TRY_ASSIGN(const keel::StringRef emsg, r.read_str());
+    KEEL_TRY_ASSIGN(const keel::StringRef efile, r.read_str());
+    KEEL_TRY_ASSIGN(const keel::StringRef ectx, r.read_str());
+    KEEL_TRY_ASSIGN(const keel::u32 nstack, r.read_u32());
+    if (nstack > 4096u) {
+        return keel::Error{keel::ErrorCode::InvalidData, 0};
+    }
     out.error_id = keel::String::from(eid, alloc);
     out.error_msg = keel::String::from(emsg, alloc);
+    out.error_file = keel::String::from(efile, alloc);
+    out.error_context = keel::String::from(ectx, alloc);
+    out.error_stack = keel::Array<WireStackFrame>(alloc);
+    out.error_stack.reserve(nstack);
+    for (keel::u32 i = 0u; i < nstack; ++i) {
+        WireStackFrame f;
+        KEEL_TRY_ASSIGN(const keel::StringRef ffile, r.read_str());
+        KEEL_TRY_ASSIGN(const keel::StringRef fname, r.read_str());
+        KEEL_TRY_ASSIGN(f.line, r.read_u32());
+        KEEL_TRY_ASSIGN(f.col, r.read_u32());
+        f.file = keel::String::from(ffile, alloc);
+        f.function_name = keel::String::from(fname, alloc);
+        out.error_stack.push_back(keel::move(f));
+    }
     return out;
 }
 
@@ -1357,6 +1399,7 @@ inline void write_str_array(keel::ipc::WireWriter& w, keel::ArrayRef<keel::Strin
     w.write_str(resp.script_file.as_ref());
     w.write_u32(keel::as<keel::u32>(resp.frames.size()));
     for (keel::usize i = 0u; i < resp.frames.size(); ++i) {
+        w.write_str(resp.frames[i].file.as_ref());
         w.write_str(resp.frames[i].function_name.as_ref());
         w.write_u32(resp.frames[i].line);
         w.write_u32(resp.frames[i].col);
@@ -1397,9 +1440,11 @@ inline void write_str_array(keel::ipc::WireWriter& w, keel::ArrayRef<keel::Strin
     resp.frames.reserve(nf);
     for (keel::u32 i = 0u; i < nf; ++i) {
         WireStackFrame f;
+        KEEL_TRY_ASSIGN(const keel::StringRef file_s, r.read_str());
         KEEL_TRY_ASSIGN(const keel::StringRef name_s, r.read_str());
         KEEL_TRY_ASSIGN(f.line, r.read_u32());
         KEEL_TRY_ASSIGN(f.col, r.read_u32());
+        f.file = keel::String::from(file_s, alloc);
         f.function_name = keel::String::from(name_s, alloc);
         resp.frames.push_back(keel::move(f));
     }

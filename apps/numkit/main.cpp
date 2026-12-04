@@ -115,13 +115,17 @@ bool isIncompleteInput(keel::StringRef src)
 
 void reportError(const Engine::EvalResult &r, keel::StringRef prefix)
 {
+    const keel::String ownedPrefix = !r.errorFile.empty()
+                                         ? keel::format("{}: ", r.errorFile)
+                                         : keel::String::from(prefix);
+    const keel::StringRef effPrefix = ownedPrefix.as_ref();
     keel::String ctx = r.errorContext.empty() ? keel::String{} : keel::format(" ({})", r.errorContext);
     keel::String id = r.errorId.empty() ? keel::String{} : keel::format(" [{}]", r.errorId);
     if (r.errorLine > 0)
         keel::eprint("{}line {}, column {}: {}{}{}\n",
-                     prefix, r.errorLine, r.errorCol, r.errorMessage, ctx, id);
+                     effPrefix, r.errorLine, r.errorCol, r.errorMessage, ctx, id);
     else
-        keel::eprint("{}{}{}{}\n", prefix, r.errorMessage, ctx, id);
+        keel::eprint("{}{}{}{}\n", effPrefix, r.errorMessage, ctx, id);
     if (r.errorStack.size() > 1 || (!r.errorStack.empty() && !r.errorStack[0].file.empty())) {
         for (const auto &fr : r.errorStack) {
             if (!fr.file.empty() && fr.line > 0)
@@ -193,6 +197,7 @@ int runScript(keel::StringRef path)
     keel::String errPrefix = keel::format("{}: ", path);
     auto r = engine.evalSafe(src);
     if (!r.ok) {
+        engine.popScriptOrigin();
         reportError(r, errPrefix);
         return 1;
     }

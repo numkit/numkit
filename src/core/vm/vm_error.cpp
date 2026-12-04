@@ -42,8 +42,8 @@ keel::Array<CallStackFrame> VM::captureCallStack() const
             keel::String file;
             if (ch.originKnown) {
                 file = ch.originFile.clone();
-            } else if (const keel::String *sf = engine_.currentScriptFile()) {
-                file = sf->clone();
+            } else {
+                file = f.scriptFile.clone();
             }
             out.push_back(CallStackFrame{keel::move(file), ch.name.clone(), line});
         }

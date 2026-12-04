@@ -452,6 +452,11 @@ ExecStatus VM::startExecution(const BytecodeChunk &chunk, const Value *args, kee
     cf.tryStackBase = 0;
     cf.isScriptFrame = true;
     cf.originDepth = engine_.scriptOriginDepth();
+    if (chunk.originKnown) {
+        cf.scriptFile = chunk.originFile.clone();
+    } else if (const keel::String *sf = engine_.currentScriptFile()) {
+        cf.scriptFile = sf->clone();
+    }
     // Scoped-eval read-side: caller's variable snapshot was attached
     // via setNextFrameDynVars before this startExecution call. Plug it
     // in so this top-level frame's ASSERT_DEF fallback resolves bare
@@ -466,6 +471,7 @@ ExecStatus VM::startExecution(const BytecodeChunk &chunk, const Value *args, kee
     if (auto *ctl = debugCtl()) {
         ctl->reset(initialAction);
         StackFrame sf;
+        sf.file = frames_.back().scriptFile.clone();
         sf.functionName = chunk.name.clone();
         sf.chunk = &chunk;
         sf.registers = R_;
@@ -1100,6 +1106,11 @@ void VM::pushCallFrame(const BytecodeChunk &funcChunk, const Value *args, keel::
     cf.ownerClass = keel::String::from(ownerClass);
     cf.isCtor = isCtor;
     cf.originDepth = originDepth;
+    if (funcChunk.originKnown) {
+        cf.scriptFile = funcChunk.originFile.clone();
+    } else if (const keel::String *sf = engine_.currentScriptFile()) {
+        cf.scriptFile = sf->clone();
+    }
     cf.callerArgNames = keel::move(callerArgNames);
     frames_.push_back(keel::move(cf));
 
@@ -1109,6 +1120,7 @@ void VM::pushCallFrame(const BytecodeChunk &funcChunk, const Value *args, keel::
     // Push debug frame
     if (auto *ctl = debugCtl()) {
         StackFrame sf;
+        sf.file = frames_.back().scriptFile.clone();
         sf.functionName = funcChunk.name.clone();
         sf.chunk = &funcChunk;
         sf.registers = newR;

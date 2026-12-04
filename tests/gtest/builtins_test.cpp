@@ -3775,3 +3775,95 @@ TEST_P(DisplayTest, FprintfFileSetsAnsStdoutDoesNot)
 }
 
 INSTANTIATE_DUAL(DisplayTest);
+
+class FreadCharAndStackTest : public DualEngineTest {};
+
+TEST_P(FreadCharAndStackTest, FreadTypedPrecisionAndBlockSkip)
+{
+    eval("p = [tempname '.bin']; "
+         "fid = fopen(p, 'wb'); "
+         "fwrite(fid, uint8([65 66 67 68 69 70]), 'uint8'); "
+         "fclose(fid);");
+
+    eval("fid = fopen(p, 'rb'); u = fread(fid, Inf, '*uint8'); fclose(fid);");
+    EXPECT_EQ(evalString("class(u)"), "uint8");
+    EXPECT_TRUE(evalBool("isequal(u, uint8([65; 66; 67; 68; 69; 70]))"));
+
+    eval("fid = fopen(p, 'rb'); c = fread(fid, [1 6], '*char'); fclose(fid);");
+    EXPECT_EQ(evalString("class(c)"), "char");
+    EXPECT_EQ(evalString("c"), "ABCDEF");
+
+    eval("fid = fopen(p, 'rb'); s = fread(fid, Inf, 'uint8=>single'); fclose(fid);");
+    EXPECT_EQ(evalString("class(s)"), "single");
+    EXPECT_TRUE(evalBool("isequal(s, single([65; 66; 67; 68; 69; 70]))"));
+
+    eval("fid = fopen(p, 'rb'); blk = fread(fid, Inf, '2*uint8=>uint8', 1); fclose(fid);");
+    EXPECT_EQ(evalString("class(blk)"), "uint8");
+    EXPECT_TRUE(evalBool("isequal(blk, uint8([65; 66; 68; 69]))"));
+
+    eval("delete(p);");
+}
+
+TEST_P(FreadCharAndStackTest, CharNumericTypesAndNdShapes)
+{
+    eval("u = uint8([72 105; 79 75]); cu = char(u);");
+    EXPECT_EQ(evalString("class(cu)"), "char");
+    EXPECT_TRUE(evalBool("isequal(size(cu), [2 2])"));
+    EXPECT_EQ(evalString("cu(1,:)"), "Hi");
+    EXPECT_EQ(evalString("cu(2,:)"), "OK");
+
+    eval("i16 = int16([-5 65 300]); ci = char(i16);");
+    EXPECT_TRUE(evalBool("isequal(double(ci), [0 65 255])"));
+
+    eval("s3 = reshape(single(65:72), [2 2 2]); cs3 = char(s3);");
+    EXPECT_EQ(evalString("class(cs3)"), "char");
+    EXPECT_TRUE(evalBool("isequal(size(cs3), [2 2 2])"));
+    EXPECT_EQ(evalString("reshape(cs3, [1 8])"), "ABCDEFGH");
+
+    eval("db = deblank(char(uint8([77 79 78 79 32 0])));");
+    EXPECT_EQ(evalString("db"), "MONO");
+
+    EXPECT_THROW(eval("char(1 + 2i);"), numkit::Error);
+}
+
+TEST_P(FreadCharAndStackTest, UndefinedFunctionAndScriptCallStackOrigin)
+{
+    auto tmpRes = keel::fs_create_temp_dir("nk_stack_orig_");
+    ASSERT_TRUE(tmpRes.is_ok());
+    const keel::String tmpDir = tmpRes.value().clone();
+    const keel::String calleePath = keel::path_join(tmpDir.as_ref(), "callee_fn_xyz.m");
+    const keel::String callerPath = keel::path_join(tmpDir.as_ref(), "caller_script_xyz.m");
+
+    const char *calleeSrc =
+        "function y = callee_fn_xyz(x)\n"
+        "a = x + 1;\n"
+        "y = missing_undef_fn_xyz(a);\n"
+        "end\n";
+    const char *callerSrc =
+        "v = 10;\n"
+        "res = callee_fn_xyz(v);\n";
+
+    ASSERT_TRUE(keel::fs_write_text(calleePath.as_ref(), calleeSrc).is_ok());
+    ASSERT_TRUE(keel::fs_write_text(callerPath.as_ref(), callerSrc).is_ok());
+
+    engine.pushScriptOrigin("native", tmpDir.as_ref(), callerPath.as_ref());
+    const auto r = engine.evalSafe(callerSrc);
+    engine.popScriptOrigin();
+
+    EXPECT_FALSE(r.ok);
+    EXPECT_EQ(r.errorId, "numkit:UndefinedFunction");
+    EXPECT_EQ(r.errorMessage.as_ref().find("VM:"), keel::kInvalidIndex);
+    EXPECT_NE(r.errorMessage.as_ref().find("missing_undef_fn_xyz"), keel::kInvalidIndex);
+    EXPECT_EQ(keel::path_normalize(r.errorFile.as_ref()), keel::path_normalize(calleePath.as_ref()));
+    ASSERT_GE(r.errorStack.size(), 2u);
+    EXPECT_EQ(r.errorStack[0].name, "callee_fn_xyz");
+    EXPECT_EQ(r.errorStack[0].line, 3);
+    EXPECT_EQ(keel::path_normalize(r.errorStack[0].file.as_ref()), keel::path_normalize(calleePath.as_ref()));
+    EXPECT_EQ(r.errorStack[1].name, "<script>");
+    EXPECT_EQ(r.errorStack[1].line, 2);
+    EXPECT_EQ(keel::path_normalize(r.errorStack[1].file.as_ref()), keel::path_normalize(callerPath.as_ref()));
+
+    (void)keel::fs_remove_all(tmpDir.as_ref());
+}
+
+INSTANTIATE_DUAL(FreadCharAndStackTest);

@@ -47,6 +47,7 @@ enum class ExecStatus : keel::u8 { Completed, Paused };
 // ============================================================
 struct StackFrame
 {
+    keel::String file;         // source file path when known
     keel::String functionName; // "<script>" for top-level
     keel::u16 line = 0;
     keel::u16 col = 0;
@@ -69,6 +70,7 @@ struct StackFrame
     StackFrame clone(keel::Allocator *alloc = nullptr) const
     {
         StackFrame cp;
+        cp.file = file.clone(alloc);
         cp.functionName = functionName.clone(alloc);
         cp.line = line;
         cp.col = col;

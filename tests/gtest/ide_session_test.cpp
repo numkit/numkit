@@ -985,3 +985,63 @@ TEST(IdeSessionTest, FigureLodHitTestInteractAndExport)
     (void)waitForResponse(client, req_id++, IdeMsgType::PongResp);
     thr.value().join();
 }
+
+TEST(IdeSessionTest, EvalErrorPropagatesCrossFileStackTrace)
+{
+    auto tmp_res = keel::fs_create_temp_dir("nk_ide_err_stack_");
+    ASSERT_TRUE(tmp_res.is_ok());
+    const keel::String tmp_dir = tmp_res.value().clone();
+    const keel::String callee_path = keel::path_join(tmp_dir.as_ref(), "ide_callee_err.m");
+    const keel::String caller_path = keel::path_join(tmp_dir.as_ref(), "ide_caller_script.m");
+
+    const char* callee_src =
+        "function z = ide_callee_err(a)\n"
+        "t = a * 2;\n"
+        "z = ide_nonexistent_builtin_xyz(t);\n"
+        "end\n";
+    const char* caller_src =
+        "x = 5;\n"
+        "y = x + 1;\n"
+        "w = ide_callee_err(y);\n";
+
+    ASSERT_TRUE(keel::fs_write_text(callee_path.as_ref(), callee_src).is_ok());
+    ASSERT_TRUE(keel::fs_write_text(caller_path.as_ref(), caller_src).is_ok());
+
+    keel::ipc::ChannelOptions opts{};
+    opts.magic = kIdeMagic;
+    auto pair = keel::ipc::IpcChannel::create_pair(opts);
+    ASSERT_TRUE(pair.is_ok());
+    keel::ipc::IpcChannel client = keel::move(pair.value().first);
+    keel::ipc::IpcChannel server_ch = keel::move(pair.value().second);
+
+    IdeSession session;
+    auto thr = keel::Thread::spawn([&]() { (void)session.runBlocking(server_ch); });
+    ASSERT_TRUE(thr.is_ok());
+
+    keel::u32 req_id = 1u;
+    EvalRequest ereq;
+    ereq.code = keel::String::from(caller_src);
+    ereq.script_dir = tmp_dir.clone();
+    ereq.script_file = caller_path.clone();
+    ASSERT_TRUE(client.send(encode_eval_req(req_id, ereq).value()).is_ok());
+    auto em = waitForResponse(client, req_id++, IdeMsgType::EvalResp);
+    auto er = decode_eval_resp(em.reply.bytes());
+    ASSERT_TRUE(er.is_ok());
+    const EvalResponse& resp = er.value();
+    EXPECT_FALSE(resp.ok);
+    EXPECT_EQ(resp.error_id, "numkit:UndefinedFunction");
+    EXPECT_EQ(resp.error_line, 3);
+    EXPECT_EQ(keel::path_normalize(resp.error_file.as_ref()), keel::path_normalize(callee_path.as_ref()));
+    ASSERT_GE(resp.error_stack.size(), 2u);
+    EXPECT_EQ(resp.error_stack[0u].function_name, "ide_callee_err");
+    EXPECT_EQ(resp.error_stack[0u].line, 3u);
+    EXPECT_EQ(keel::path_normalize(resp.error_stack[0u].file.as_ref()), keel::path_normalize(callee_path.as_ref()));
+    EXPECT_EQ(resp.error_stack[1u].function_name, "<script>");
+    EXPECT_EQ(resp.error_stack[1u].line, 3u);
+    EXPECT_EQ(keel::path_normalize(resp.error_stack[1u].file.as_ref()), keel::path_normalize(caller_path.as_ref()));
+
+    ASSERT_TRUE(client.send(keel::to_underlying(IdeMsgType::ShutdownReq), req_id).is_ok());
+    (void)waitForResponse(client, req_id++, IdeMsgType::PongResp);
+    thr.value().join();
+    (void)keel::fs_remove_all(tmp_dir.as_ref());
+}

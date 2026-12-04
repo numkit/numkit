@@ -415,6 +415,7 @@ public:
         keel::i32 errorLine = 0;
         keel::i32 errorCol = 0;
         keel::String errorFunc;
+        keel::String errorFile;
         keel::String errorContext;  // e.g. "in call to 'sin'"
         keel::Array<CallStackFrame> errorStack;
     };

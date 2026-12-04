@@ -1168,7 +1168,8 @@ bool VM::execCallNamedSingleSpan(keel::u16 dstReg, keel::i32 funcIdx, keel::u16 
 
     throw numkit::Error(
         engine_.formatUndefinedFunctionError(
-            funcName, keel::format("VM: undefined function '{}'", funcName)).c_str());
+            funcName, keel::format("Undefined function or variable '{}'.", funcName)),
+        0, 0, "", "", "numkit:UndefinedFunction");
 }
 
 bool VM::execCallNamedMultiSpan(keel::u16 outBase, keel::i32 funcIdx, keel::u16 nout,
@@ -1320,7 +1321,8 @@ bool VM::execCallNamedMultiSpan(keel::u16 outBase, keel::i32 funcIdx, keel::u16 
 
     throw numkit::Error(
         engine_.formatUndefinedFunctionError(
-            funcName, keel::format("VM: undefined function '{}'", funcName)).c_str());
+            funcName, keel::format("Undefined function or variable '{}'.", funcName)),
+        0, 0, "", "", "numkit:UndefinedFunction");
 }
 
 bool VM::execCallIndirect(const Instruction &I, Value *R,
@@ -1475,7 +1477,8 @@ bool VM::dispatchFuncHandle_(const Value &fh, const Value *userArgs, keel::usize
         break;
     }
     throw numkit::Error(
-        keel::format("VM: undefined function in handle '@{}'", funcName).c_str());
+        keel::format("Undefined function in handle '@{}'.", funcName),
+        0, 0, "", "", "numkit:UndefinedFunction");
 }
 
 bool VM::execCallIndirectMulti(const Instruction &I, Value *R,

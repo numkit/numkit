@@ -93,6 +93,7 @@ Value TreeWalker::execute(const ASTNode *ast, Environment *env)
     if (auto *ctl = debugCtl()) {
         ctl->reset();
         StackFrame frame;
+        if (sf) frame.file = sf->clone();
         frame.functionName = topLevelName_.clone();
         frame.env = env;
         dbgFrame.emplace(*ctl, keel::move(frame));
@@ -1458,8 +1459,8 @@ keel::Array<Value> TreeWalker::execCallMulti(const ASTNode *node, Environment *e
     }
 
     auto msg = engine_.formatUndefinedFunctionError(
-        funcName, keel::format("Undefined function: {}", funcName));
-    throw numkit::Error(msg.c_str());
+        funcName, keel::format("Undefined function or variable '{}'.", funcName));
+    throw numkit::Error(msg, 0, 0, "", "", "numkit:UndefinedFunction");
 }
 
 // ============================================================

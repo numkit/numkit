@@ -1150,14 +1150,29 @@ Engine::EvalResult Engine::evalSafe(keel::StringRef code)
         r.errorFunc = keel::String::from(e.funcName().as_ref());
         r.errorContext = keel::String::from(e.context().as_ref());
         r.errorStack = takeLastErrorStack();
+        if (!r.errorStack.empty() && !r.errorStack[0].file.empty()) {
+            r.errorFile = r.errorStack[0].file.clone();
+        } else if (const keel::String *sf = currentScriptFile(); sf && !sf->empty()) {
+            r.errorFile = sf->clone();
+        }
     } catch (const std::exception &e) {
         r.ok = false;
         r.errorMessage.assign(e.what());
         r.errorStack = takeLastErrorStack();
+        if (!r.errorStack.empty() && !r.errorStack[0].file.empty()) {
+            r.errorFile = r.errorStack[0].file.clone();
+        } else if (const keel::String *sf = currentScriptFile(); sf && !sf->empty()) {
+            r.errorFile = sf->clone();
+        }
     } catch (...) {
         r.ok = false;
         r.errorMessage.assign("Unknown exception");
         r.errorStack = takeLastErrorStack();
+        if (!r.errorStack.empty() && !r.errorStack[0].file.empty()) {
+            r.errorFile = r.errorStack[0].file.clone();
+        } else if (const keel::String *sf = currentScriptFile(); sf && !sf->empty()) {
+            r.errorFile = sf->clone();
+        }
     }
     return r;
 }

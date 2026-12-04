@@ -565,8 +565,8 @@ Value TreeWalker::execCall(const ASTNode *node, Environment *env, keel::usize na
         throw numkit::Error(msg.c_str());
     }
     auto msg = engine_.formatUndefinedFunctionError(
-        name, keel::format("Undefined function or variable: {}", name));
-    throw numkit::Error(msg.c_str());
+        name, keel::format("Undefined function or variable '{}'.", name));
+    throw numkit::Error(msg, 0, 0, "", "", "numkit:UndefinedFunction");
 }
 
 Value TreeWalker::execIndexAccess(const Value &var, const ASTNode *callNode, Environment *env)

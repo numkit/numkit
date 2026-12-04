@@ -243,6 +243,7 @@ private:
         keel::UniquePtr<Environment> env;
         keel::Array<keel::String> callerArgNames;
         keel::usize originDepth = 0;
+        keel::String scriptFile;
         keel::Arc<VmContinuation> cont;
     };
     keel::Array<CallFrame> frames_;

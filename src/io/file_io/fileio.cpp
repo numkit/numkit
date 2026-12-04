@@ -284,6 +284,9 @@ void fread(FsContext &fs, keel::ArrayRef<Value> args, keel::usize nargout, keel:
         throw Error(keel::format("fread: unsupported precision '{}'", precStr));
     keel::i32 kind = precOpt->first;
     keel::usize bsize = precOpt->second;
+    const ValueType srcType = precOpt->srcType;
+    const ValueType outType = precOpt->outType;
+    const keel::usize blockCount = keel::max<keel::usize>(1, precOpt->blockCount);
 
     keel::usize skip = 0;
     bool be = (f->mode.find(";be") != keel::kInvalidIndex);
@@ -303,47 +306,195 @@ void fread(FsContext &fs, keel::ArrayRef<Value> args, keel::usize nargout, keel:
         be = numkit::ops::parseEndian(args[4].toString().as_ref(), "fread");
     }
 
-    keel::usize available = f->buffer.size() - f->cursor;
-    keel::usize stride = bsize + skip;
-    keel::usize maxElems = (available < bsize) ? 0 : (1 + (available - bsize) / stride);
-    keel::usize n = keel::min(sz.limit, maxElems);
+    const keel::usize available = f->buffer.size() - f->cursor;
+    const keel::usize blockDataBytes = blockCount * bsize;
+    const keel::usize blockStride = blockDataBytes + skip;
+    keel::usize maxElems = 0;
+    if (available >= bsize) {
+        if (skip == 0) {
+            maxElems = available / bsize;
+        } else {
+            const keel::usize fullBlocks = available / blockStride;
+            const keel::usize remBytes = available % blockStride;
+            const keel::usize tailElems = keel::min(blockCount, remBytes / bsize);
+            maxElems = fullBlocks * blockCount + tailElems;
+        }
+    }
+    const keel::usize n = keel::min(sz.limit, maxElems);
     if (sz.limit != keel::Limits<keel::usize>::kMax && n < sz.limit)
         f->lastError = keel::String::from("End of file reached.");
 
-    keel::ArenaTemp scratch = keel::get_scratch(mr);
-    auto values = keel::Array<keel::f64>(n, scratch.allocator());
-    for (keel::usize i = 0; i < n; ++i) {
-        // Local copy lets us byte-swap safely without mutating f->buffer.
-        char tmp[8];
-        keel::mem_copy(tmp, f->buffer.data() + f->cursor + i * stride, bsize);
-        if (be && bsize > 1) numkit::ops::byteSwap(tmp, bsize);
+    keel::usize outRows = 0;
+    keel::usize outCols = 0;
+    if (!sz.matrix()) {
+        outRows = (n == 0) ? 0 : n;
+        outCols = (n == 0) ? 0 : 1;
+    } else {
+        outRows = sz.rows;
+        outCols = (sz.cols == keel::Limits<keel::usize>::kMax)
+                      ? (sz.rows == 0 ? 0 : (n + sz.rows - 1) / sz.rows)
+                      : sz.cols;
+    }
+    const keel::usize totalSlots = outRows * outCols;
+    Value out = (n == totalSlots)
+                    ? Value::matrixUninit(outRows, outCols, outType, mr)
+                    : Value::matrix(outRows, outCols, outType, mr);
 
-        keel::f64 v = 0.0;
-        if (kind == 0) {
-            switch (bsize) {
-            case 1: { keel::u8  x; keel::mem_copy(&x, tmp, 1); v = x; break; }
-            case 2: { keel::u16 x; keel::mem_copy(&x, tmp, 2); v = x; break; }
-            case 4: { keel::u32 x; keel::mem_copy(&x, tmp, 4); v = x; break; }
-            case 8: { keel::u64 x; keel::mem_copy(&x, tmp, 8); v = keel::as<keel::f64>(x); break; }
-            }
-        } else if (kind == 1) {
-            switch (bsize) {
-            case 1: { keel::i8  x; keel::mem_copy(&x, tmp, 1); v = x; break; }
-            case 2: { keel::i16 x; keel::mem_copy(&x, tmp, 2); v = x; break; }
-            case 4: { keel::i32 x; keel::mem_copy(&x, tmp, 4); v = x; break; }
-            case 8: { keel::i64 x; keel::mem_copy(&x, tmp, 8); v = keel::as<keel::f64>(x); break; }
-            }
-        } else {
-            if (bsize == 4) { keel::f32 x; keel::mem_copy(&x, tmp, 4); v = x; }
-            else            {                     keel::mem_copy(&v, tmp, 8); }
-        }
-        values[i] = v;
-    }
     if (n > 0) {
-        keel::usize adv = (n - 1) * stride + bsize;
-        f->cursor = keel::min(f->buffer.size(), f->cursor + adv);
+        const char *bufBase = f->buffer.data() + f->cursor;
+        // Fast bulk copy when disk layout and target Value layout are identical.
+        if (skip == 0 && (!be || bsize == 1) && outType == srcType) {
+            keel::mem_copy(out.rawDataMut(), bufBase, n * bsize);
+        } else {
+            auto byteOffsetOf = [&](keel::usize i) noexcept -> keel::usize {
+                if (skip == 0) return i * bsize;
+                const keel::usize blk = i / blockCount;
+                const keel::usize rem = i % blockCount;
+                return blk * blockStride + rem * bsize;
+            };
+            auto readRawSample = [&](keel::usize i, keel::u64 &uOut, keel::i64 &sOut, keel::f64 &fOut) noexcept {
+                char tmp[8];
+                keel::mem_copy(tmp, bufBase + byteOffsetOf(i), bsize);
+                if (be && bsize > 1) numkit::ops::byteSwap(tmp, bsize);
+                if (kind == 0) {
+                    switch (bsize) {
+                    case 1: { keel::u8  x; keel::mem_copy(&x, tmp, 1); uOut = x; fOut = keel::as<keel::f64>(x); break; }
+                    case 2: { keel::u16 x; keel::mem_copy(&x, tmp, 2); uOut = x; fOut = keel::as<keel::f64>(x); break; }
+                    case 4: { keel::u32 x; keel::mem_copy(&x, tmp, 4); uOut = x; fOut = keel::as<keel::f64>(x); break; }
+                    case 8: { keel::u64 x; keel::mem_copy(&x, tmp, 8); uOut = x; fOut = keel::as<keel::f64>(x); break; }
+                    }
+                    sOut = keel::as<keel::i64>(uOut);
+                } else if (kind == 1) {
+                    switch (bsize) {
+                    case 1: { keel::i8  x; keel::mem_copy(&x, tmp, 1); sOut = x; fOut = keel::as<keel::f64>(x); break; }
+                    case 2: { keel::i16 x; keel::mem_copy(&x, tmp, 2); sOut = x; fOut = keel::as<keel::f64>(x); break; }
+                    case 4: { keel::i32 x; keel::mem_copy(&x, tmp, 4); sOut = x; fOut = keel::as<keel::f64>(x); break; }
+                    case 8: { keel::i64 x; keel::mem_copy(&x, tmp, 8); sOut = x; fOut = keel::as<keel::f64>(x); break; }
+                    }
+                    uOut = keel::as<keel::u64>(sOut);
+                } else {
+                    if (bsize == 4) { keel::f32 x; keel::mem_copy(&x, tmp, 4); fOut = x; }
+                    else            {                     keel::mem_copy(&fOut, tmp, 8); }
+                    sOut = keel::round_sat<keel::i64>(fOut);
+                    uOut = keel::round_sat<keel::u64>(fOut);
+                }
+            };
+
+            switch (outType) {
+            case ValueType::DOUBLE: {
+                keel::f64 *dst = out.doubleDataMut();
+                for (keel::usize i = 0; i < n; ++i) {
+                    keel::u64 u = 0; keel::i64 s = 0; keel::f64 d = 0.0;
+                    readRawSample(i, u, s, d);
+                    dst[i] = d;
+                }
+                break;
+            }
+            case ValueType::SINGLE: {
+                keel::f32 *dst = out.singleDataMut();
+                for (keel::usize i = 0; i < n; ++i) {
+                    keel::u64 u = 0; keel::i64 s = 0; keel::f64 d = 0.0;
+                    readRawSample(i, u, s, d);
+                    dst[i] = keel::as<keel::f32>(d);
+                }
+                break;
+            }
+            case ValueType::CHAR: {
+                char *dst = out.charDataMut();
+                for (keel::usize i = 0; i < n; ++i) {
+                    keel::u64 u = 0; keel::i64 s = 0; keel::f64 d = 0.0;
+                    readRawSample(i, u, s, d);
+                    dst[i] = keel::as<char>(keel::round_sat<keel::u8>(d));
+                }
+                break;
+            }
+            case ValueType::UINT8: {
+                keel::u8 *dst = out.uint8DataMut();
+                for (keel::usize i = 0; i < n; ++i) {
+                    keel::u64 u = 0; keel::i64 s = 0; keel::f64 d = 0.0;
+                    readRawSample(i, u, s, d);
+                    dst[i] = keel::round_sat<keel::u8>(d);
+                }
+                break;
+            }
+            case ValueType::INT8: {
+                keel::i8 *dst = out.int8DataMut();
+                for (keel::usize i = 0; i < n; ++i) {
+                    keel::u64 u = 0; keel::i64 s = 0; keel::f64 d = 0.0;
+                    readRawSample(i, u, s, d);
+                    dst[i] = keel::round_sat<keel::i8>(d);
+                }
+                break;
+            }
+            case ValueType::UINT16: {
+                keel::u16 *dst = out.uint16DataMut();
+                for (keel::usize i = 0; i < n; ++i) {
+                    keel::u64 u = 0; keel::i64 s = 0; keel::f64 d = 0.0;
+                    readRawSample(i, u, s, d);
+                    dst[i] = keel::round_sat<keel::u16>(d);
+                }
+                break;
+            }
+            case ValueType::INT16: {
+                keel::i16 *dst = out.int16DataMut();
+                for (keel::usize i = 0; i < n; ++i) {
+                    keel::u64 u = 0; keel::i64 s = 0; keel::f64 d = 0.0;
+                    readRawSample(i, u, s, d);
+                    dst[i] = keel::round_sat<keel::i16>(d);
+                }
+                break;
+            }
+            case ValueType::UINT32: {
+                keel::u32 *dst = out.uint32DataMut();
+                for (keel::usize i = 0; i < n; ++i) {
+                    keel::u64 u = 0; keel::i64 s = 0; keel::f64 d = 0.0;
+                    readRawSample(i, u, s, d);
+                    dst[i] = keel::round_sat<keel::u32>(d);
+                }
+                break;
+            }
+            case ValueType::INT32: {
+                keel::i32 *dst = out.int32DataMut();
+                for (keel::usize i = 0; i < n; ++i) {
+                    keel::u64 u = 0; keel::i64 s = 0; keel::f64 d = 0.0;
+                    readRawSample(i, u, s, d);
+                    dst[i] = keel::round_sat<keel::i32>(d);
+                }
+                break;
+            }
+            case ValueType::UINT64: {
+                keel::u64 *dst = out.uint64DataMut();
+                for (keel::usize i = 0; i < n; ++i) {
+                    keel::u64 u = 0; keel::i64 s = 0; keel::f64 d = 0.0;
+                    readRawSample(i, u, s, d);
+                    dst[i] = (kind == 0) ? u : ((kind == 1) ? (s < 0 ? keel::u64{0} : keel::as<keel::u64>(s))
+                                                            : keel::round_sat<keel::u64>(d));
+                }
+                break;
+            }
+            case ValueType::INT64: {
+                keel::i64 *dst = out.int64DataMut();
+                for (keel::usize i = 0; i < n; ++i) {
+                    keel::u64 u = 0; keel::i64 s = 0; keel::f64 d = 0.0;
+                    readRawSample(i, u, s, d);
+                    dst[i] = (kind == 1) ? s : ((kind == 0) ? (u > keel::as<keel::u64>(keel::Limits<keel::i64>::kMax)
+                                                                   ? keel::Limits<keel::i64>::kMax
+                                                                   : keel::as<keel::i64>(u))
+                                                            : keel::round_sat<keel::i64>(d));
+                }
+                break;
+            }
+            default:
+                break;
+            }
+        }
+
+        const keel::usize lastOff = (skip == 0)
+                                        ? ((n - 1) * bsize)
+                                        : (((n - 1) / blockCount) * blockStride + ((n - 1) % blockCount) * bsize);
+        f->cursor = keel::min(f->buffer.size(), f->cursor + lastOff + bsize);
     }
-    outs[0] = numkit::ops::shapeFreadOutput(values.data(), values.size(), sz, mr);
+    outs[0] = keel::move(out);
     if (nargout > 1)
         outs[1] = Value::scalar(keel::as<keel::f64>(n), mr);
 }
