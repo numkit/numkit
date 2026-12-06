@@ -212,3 +212,34 @@ TEST_F(OpsTest, StageC1ComplexSimdAndMixedBroadcast) {
     EXPECT_TRUE(edgeDiv.elemAsDouble(1) == 1.0);
     EXPECT_TRUE(edgeDiv.elemAsDouble(2) == 1.0);
 }
+
+TEST_F(OpsTest, StageC2VmathBroadcastAndFastPowers) {
+    // 1. hypot / atan2 / atan2d / mod / rem with 2D & 3D broadcast and scalar expansion (double & single)
+    Value hypBcast = engine->eval(
+        "X = randn(400, 32); y = randn(400, 1); "
+        "H = hypot(X, y); Href = sqrt(X.^2 + y.^2); "
+        "A = atan2(X, y); Ad = atan2d(X, y); "
+        "max([max(abs(H(:) - Href(:))), max(abs(Ad(:) - A(:) * (180 / pi)))])");
+    EXPECT_LT(hypBcast.toScalar(), 1e-12);
+
+    Value hypSng = engine->eval(
+        "Xs = single(randn(128, 16, 4)); ys = single(randn(1, 16, 1)); "
+        "Hs = hypot(Xs, ys); H0 = hypot(Xs, 3.0); "
+        "isa(Hs, 'single') && isa(H0, 'single') && max(abs(Hs(:) - sqrt(Xs(:).^2 + repmat(ys, [128, 1, 4])(:).^2))) < 1e-5");
+    EXPECT_TRUE(hypSng.toBool());
+
+    Value modRemBcast = engine->eval(
+        "A = reshape(-50:69, [12, 10]); b = (1:10) + 0.5; "
+        "M = mod(A, b); R = rem(A, b); "
+        "Ms = mod(single(A), single(2.5)); Rs = rem(single(A), single(2.5)); "
+        "isa(Ms, 'single') && isa(Rs, 'single') && max(abs(M(:,3) - mod(A(:,3), b(3)))) < 1e-13 && max(abs(R(:,3) - rem(A(:,3), b(3)))) < 1e-13");
+    EXPECT_TRUE(modRemBcast.toBool());
+
+    // 2. Fast powers (.^3, .^4, .^(-1), .^(-2), .^0.5, .^-0.5) & pow2(F, E)
+    Value pFast = engine->eval(
+        "x = linspace(0.5, 5.0, 500); "
+        "e = max([max(abs(x.^3 - x.*x.*x)), max(abs(x.^4 - (x.*x).^2)), "
+        "         max(abs(x.^(-2) - 1./(x.*x))), max(abs(x.^0.5 - sqrt(x))), "
+        "         max(abs(x.^(-0.5) - 1./sqrt(x))), max(abs(pow2(x, 3) - x * 8))]); e");
+    EXPECT_LT(pFast.toScalar(), 1e-13);
+}
