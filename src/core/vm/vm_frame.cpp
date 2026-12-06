@@ -774,31 +774,26 @@ void VM::writeToFrameMatchingEnv(Environment *env, keel::StringRef name,
 void VM::syncFrameToEnv(Environment *env)
 {
     if (!env) return;
-    if (env == &engine_.workspaceEnv()) {
-        flushWorkspaceFrame();
-        return;
-    }
-    for (keel::usize fi = frames_.size(); fi-- > 0;) {
-        auto &f = frames_[fi];
-        if (!f.isScriptFrame && f.env.get() == env) {
-            materializeFrameEnv(f, f.R);
-            return;
-        }
-    }
-    for (keel::usize psi = activePausedStates_.size(); psi-- > 0;) {
+    for (keel::usize psi = 0; psi < activePausedStates_.size(); ++psi) {
         PausedState *ps = activePausedStates_[psi];
         if (!ps) continue;
-        for (keel::usize fi = ps->frames.size(); fi-- > 0;) {
+        for (keel::usize fi = 0; fi < ps->frames.size(); ++fi) {
             auto &f = ps->frames[fi];
             if (!f.isScriptFrame && f.env.get() == env) {
                 const Value *psR = (f.regBase + f.nregs <= ps->regSnapshot.size())
                                        ? &ps->regSnapshot[f.regBase]
                                        : nullptr;
                 materializeFrameEnv(f, psR);
-                return;
             }
         }
     }
+    for (keel::usize fi = 0; fi < frames_.size(); ++fi) {
+        auto &f = frames_[fi];
+        if (!f.isScriptFrame && f.env.get() == env)
+            materializeFrameEnv(f, f.R);
+    }
+    if (env == &engine_.workspaceEnv() || env == inheritedScope_)
+        flushWorkspaceFrame();
 }
 
 void VM::syncEnvRemovalsToFrame(Environment *env)

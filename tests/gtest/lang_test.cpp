@@ -249,4 +249,41 @@ TEST_F(LangTest, TextbookBatch3Builtins) {
     EXPECT_DOUBLE_EQ(hvVal.elemAsDouble(2), 1.0);
 }
 
+TEST_F(LangTest, FmcCompatibilityFixes) {
+    for (Engine::Backend mode : {Engine::Backend::TreeWalker, Engine::Backend::VM}) {
+        auto eng = makeStandardEngine();
+        eng->setBackend(mode);
+
+        // 1. Elementwise CHAR == CHAR comparison (e.g. dec2bin(0:3, 2) == '1') + switch char match
+        Value charCmp = eng->eval("B = dec2bin(0:3, 2) == '1'; [size(B), sum(B(:))]");
+        EXPECT_DOUBLE_EQ(charCmp.elemAsDouble(0), 4.0);
+        EXPECT_DOUBLE_EQ(charCmp.elemAsDouble(1), 2.0);
+        EXPECT_DOUBLE_EQ(charCmp.elemAsDouble(2), 4.0);
+
+        Value swRes = eng->eval(
+            "mode_str = 'linear'; "
+            "switch mode_str "
+            "  case 'nearest', out = 1; "
+            "  case {'linear', 'cubic'}, out = 2; "
+            "  otherwise, out = 3; "
+            "end; out");
+        EXPECT_DOUBLE_EQ(swRes.toScalar(), 2.0);
+
+        // 2. Logical indexing orientation: Kx1 for matrices/3D, 1xK for row vectors; empty in-place op
+        Value matMask = eng->eval("A = [1 5; 2 6; 7 3]; v = A(A > 4); size(v)");
+        EXPECT_DOUBLE_EQ(matMask.elemAsDouble(0), 3.0);
+        EXPECT_DOUBLE_EQ(matMask.elemAsDouble(1), 1.0);
+
+        Value rowMask = eng->eval("r = [1 5 2 6 7]; vr = r(r > 4); size(vr)");
+        EXPECT_DOUBLE_EQ(rowMask.elemAsDouble(0), 1.0);
+        EXPECT_DOUBLE_EQ(rowMask.elemAsDouble(1), 3.0);
+
+        Value emptyInPlace = eng->eval(
+            "A = [1 2; 3 4]; m = A > 10; v = A(m); w = A(m); v = v + w .* 2; size(v)");
+        EXPECT_DOUBLE_EQ(emptyInPlace.elemAsDouble(0), 0.0);
+        EXPECT_DOUBLE_EQ(emptyInPlace.elemAsDouble(1), 1.0);
+    }
+}
+
+
 

@@ -147,13 +147,25 @@ keel::u16 Compiler::compileSwitch(const ASTNode *node)
 
             for (keel::usize ei = 0; ei < elements->size(); ++ei) {
                 keel::u16 elReg = compileNode((*elements)[ei].get());
-                emitABC(OpCode::EQ, tmpCmp, switchReg, elReg);
+                Instruction swEq{};
+                swEq.op = OpCode::EQ;
+                swEq.a  = tmpCmp;
+                swEq.b  = switchReg;
+                swEq.c  = elReg;
+                swEq.e  = 1u;
+                emit(swEq);
                 emitABC(OpCode::OR, cmpReg, cmpReg, tmpCmp);
             }
         } else {
-            // Simple case: scalar comparison
+            // Simple case: switch case value comparison (e=1 -> char/string strcmp, else ==)
             keel::u16 caseReg = compileNode(caseExpr.get());
-            emitABC(OpCode::EQ, cmpReg, switchReg, caseReg);
+            Instruction swEq{};
+            swEq.op = OpCode::EQ;
+            swEq.a  = cmpReg;
+            swEq.b  = switchReg;
+            swEq.c  = caseReg;
+            swEq.e  = 1u;
+            emit(swEq);
         }
 
         // JMP_FALSE to next case

@@ -2720,7 +2720,8 @@ void registerFusionRules(Engine &engine) {
                                           : cVal.toScalar();
 
                 const bool colResult =
-                    (xVal.dims().cols() == 1 && xVal.dims().rows() > 1);
+                    !(!xVal.dims().is3D() && xVal.dims().ndim() <= 2
+                      && xVal.dims().rows() == 1 && xVal.dims().cols() != 1);
 
                 auto runFilterTyped = [&](const auto *src, ValueType outVt) -> bool {
                     using Elem = keel::RemoveConst<keel::RemovePointer<decltype(src)>>;

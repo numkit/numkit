@@ -59,7 +59,7 @@ static bool mapDoubleBinOp(OpCode op, bool hasScalarOperand, bool rhsIsScalar,
 static bool tryInPlaceBinaryOp(Value &dst, OpCode op,
                                const Value &lhs, const Value &rhs)
 {
-    if (!dst.isHeapDouble() || dst.heapRefCount() != 1)
+    if (!dst.isHeapDouble() || dst.heapRefCount() != 1 || dst.heapDims().numel() == 0)
         return false;
 
     const bool lhsScalar = isArithScalar(lhs);
@@ -547,6 +547,34 @@ enter_frame:
 
             // ── Comparison ───────────────────────────────────────
             case OpCode::EQ:
+                if (I.e == 1u) {
+                    const Value &va = R[I.b];
+                    const Value &vb = R[I.c];
+                    bool matched    = false;
+                    if (va.isChar() && vb.isChar()) {
+                        matched = (va.asStringRef() == vb.asStringRef());
+                    } else if ((va.isString() || va.isChar()) && (vb.isString() || vb.isChar())) {
+                        matched = (va.asStringRef() == vb.asStringRef());
+                    } else {
+                        const bool an = va.isNumeric() || va.isLogical() || va.isChar();
+                        const bool bn = vb.isNumeric() || vb.isLogical() || vb.isChar();
+                        if (an && bn && va.numel() == vb.numel()) {
+                            if (va.isScalar() && vb.isScalar()) {
+                                matched = (va.elemAsDouble(0u) == vb.elemAsDouble(0u));
+                            } else if (va.dims() == vb.dims()) {
+                                matched = true;
+                                for (keel::usize k = 0u; k < va.numel(); ++k) {
+                                    if (va.elemAsDouble(k) != vb.elemAsDouble(k)) {
+                                        matched = false;
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    R[I.a].setLogicalFast(matched);
+                    break;
+                }
                 if (isArithScalar(R[I.b]) && isArithScalar(R[I.c])) {
                     R[I.a].setLogicalFast(asScalar(R[I.b]) == asScalar(R[I.c]));
                 } else
