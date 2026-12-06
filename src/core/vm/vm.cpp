@@ -877,6 +877,12 @@ enter_frame:
                     ip += I.d;
                     continue;
                 }
+                if (!dbgCtl && count >= 8 && engine_.fusionEnabled()
+                    && tryExecTiledSliceLoop(chunk, ip, I, start, step, count, R)) {
+                    engine_.noteFusionHit();
+                    ip += I.d;
+                    continue;
+                }
                 ForState fs;
                 fs.index = 0;
                 fs.count = count;

@@ -925,6 +925,99 @@ TEST_P(Wave4PerfTest, Stage4VmSliceSuperinstructionsBufferReuseAndCowReshapePari
     EXPECT_DOUBLE_EQ(getVar("s4_ok"), 1.0);
 }
 
+TEST_P(Wave4PerfTest, Stage5ColumnAndRowTiledRecurrenceLoopParity) {
+    const char *script = R"(
+        function [outR, outC, cowB, xp_out, yB_out, oob_caught] = run_s5(X, C)
+            [H, W] = size(X);
+
+            % 1. Row-tiled forward + backward recurrence with builtins & post-loop live Vecs
+            yF = zeros(H, W);
+            xp = X(1, :);
+            yb = 0.25 .* xp;
+            yp = yb;
+            for i = 1:H
+                xc = X(i, :);
+                yc = 0.35 .* xc + 0.15 .* xp - (-0.3) .* yp - 0.1 .* yb;
+                yc = min(max(yc, -1e6), 1e6);
+                yF(i, :) = yc;
+                xp = xc;
+                yb = yp;
+                yp = yc;
+            end
+            xp_out = xp + yp - yb;
+
+            outR = zeros(H, W);
+            outR(H, :) = X(H, :);
+            yB = X(H, :);
+            for r = H-1:-1:1
+                cr = C(r, :);
+                yB = (cr .* yB + abs(X(r, :))) ./ (cr + 1);
+                outR(r, :) = 0.5 .* (yF(r, :) + yB);
+            end
+            yB_out = yB;
+
+            % 2. Column-tiled forward + backward recurrence (COL_GET / COL_SET)
+            outC = zeros(H, W);
+            outC(:, 1) = X(:, 1);
+            for c = 2:W
+                outC(:, c) = (0.6 .* outC(:, c-1) + X(:, c)) ./ 1.6;
+            end
+            cB = X(:, W);
+            for c = W-1:-1:1
+                cB = 0.5 .* cB + 0.5 .* X(:, c);
+                outC(:, c) = outC(:, c) + 0.25 .* cB;
+            end
+
+            % 3. COW safety when destination starts as a copy of input X
+            cowB = X;
+            for r = 2:H
+                cowB(r, :) = 0.5 .* cowB(r-1, :) + 0.5 .* X(r, :);
+            end
+
+            % 4. OOB index on last iteration must decline tiled path and throw cleanly
+            oob_caught = 0;
+            try
+                Z = zeros(H, W);
+                for r = 1:(H + 1)
+                    Z(r, :) = X(r, :);
+                end
+            catch
+                oob_caught = 1;
+            end
+        end
+
+        idx = reshape(1:(137*199), 137, 199);
+        X = (mod(idx * 23 + 7, 800) - 200) * 0.25;
+        X_orig = X;
+        C = mod(idx * 13 + 3, 40) * 0.1 + 0.5;
+        [outR, outC, cowB, xp_out, yB_out, oob_caught] = run_s5(X, C);
+    )";
+
+    engine.setFusion(true);
+    engine.resetFusionHits();
+    eval(script);
+    if (GetParam() == m_test::BackendParam::VM) {
+        EXPECT_GE(engine.fusionHits(), static_cast<keel::usize>(5));
+    }
+    eval(R"(
+        f_outR = outR; f_outC = outC; f_cowB = cowB;
+        f_xp = xp_out; f_yB = yB_out; f_oob = oob_caught;
+        f_x_untouched = isequal(X, X_orig);
+        clear run_s5;
+    )");
+
+    engine.setFusion(false);
+    eval(script);
+    engine.setFusion(true);
+
+    eval(R"(
+        s5_ok = isequal(f_outR, outR) && isequal(f_outC, outC) && ...
+                isequal(f_cowB, cowB) && isequal(f_xp, xp_out) && ...
+                isequal(f_yB, yB_out) && (f_oob == 1) && (oob_caught == 1) && f_x_untouched;
+    )");
+    EXPECT_DOUBLE_EQ(getVar("s5_ok"), 1.0);
+}
+
 INSTANTIATE_DUAL(Wave4PerfTest);
 
 } // namespace

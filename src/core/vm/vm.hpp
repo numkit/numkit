@@ -381,6 +381,11 @@ private:
     bool execIndexSet2DValues(keel::u16 dstReg, const Value &ri, const Value &ci,
                               const Value &val, Value *R,
                               CallFrame &frame, const Instruction *ip);
+    bool tryExecTiledSliceLoop(const BytecodeChunk &chunk,
+                               const Instruction *forInitIp,
+                               const Instruction &forInitInstr,
+                               keel::f64 start, keel::f64 step, keel::usize count,
+                               Value *R);
     bool execIndexSetND(const Instruction &I, Value *R,
                         CallFrame &frame, const Instruction *ip);
     bool execFieldGet(keel::u16 dstReg, keel::u16 objReg, keel::StringRef fname,
