@@ -561,6 +561,53 @@ keel::u16 Compiler::compileCall(const ASTNode *node)
             return dst;
         }
 
+        auto isColonAllArg = [](const ASTNode *n) noexcept -> bool {
+            return n && n->type == NodeType::COLON_EXPR && n->children.empty();
+        };
+
+        if (nargoutContext_ <= 1 && nargs == 1) {
+            IndexContextGuard guard(*this, fhReg, 1);
+            keel::u16 idxReg = compileNode(node->children[1].get());
+            keel::u16 dst = tempReg();
+            keel::usize callIdx = chunk_.code.size();
+            emitABC(OpCode::INDEX_GET, dst, fhReg, idxReg);
+            recordCallArgNames(node, callIdx);
+            return dst;
+        }
+
+        if (nargoutContext_ <= 1 && nargs == 2) {
+            const ASTNode *arg0 = node->children[1].get();
+            const ASTNode *arg1 = node->children[2].get();
+            const bool c0 = isColonAllArg(arg0);
+            const bool c1 = isColonAllArg(arg1);
+            IndexContextGuard guard(*this, fhReg, 2);
+            if (!c0 && c1) {
+                keel::u16 rowReg = compileNode(arg0);
+                keel::u16 dst = tempReg();
+                keel::usize callIdx = chunk_.code.size();
+                emitABC(OpCode::ROW_GET, dst, fhReg, rowReg);
+                recordCallArgNames(node, callIdx);
+                return dst;
+            }
+            if (c0 && !c1) {
+                guard.setDim(1);
+                keel::u16 colReg = compileNode(arg1);
+                keel::u16 dst = tempReg();
+                keel::usize callIdx = chunk_.code.size();
+                emitABC(OpCode::COL_GET, dst, fhReg, colReg);
+                recordCallArgNames(node, callIdx);
+                return dst;
+            }
+            keel::u16 rowReg = compileNode(arg0);
+            guard.setDim(1);
+            keel::u16 colReg = compileNode(arg1);
+            keel::u16 dst = tempReg();
+            keel::usize callIdx = chunk_.code.size();
+            emit(Instruction::make_abcde(OpCode::INDEX_GET_2D, dst, fhReg, rowReg, 0, colReg));
+            recordCallArgNames(node, callIdx);
+            return dst;
+        }
+
         IndexContextGuard guard(*this, fhReg, keel::as<keel::u16>(nargs));
 
         keel::Array<keel::u16> argRegs;

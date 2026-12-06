@@ -848,6 +848,83 @@ TEST_P(Wave4PerfTest, Stage3Parallel2DReductionsBroadcastAndFusionParity) {
     EXPECT_DOUBLE_EQ(getVar("exact_ok"), 1.0);
 }
 
+TEST_P(Wave4PerfTest, Stage4VmSliceSuperinstructionsBufferReuseAndCowReshapeParity) {
+    const char *script = R"(
+        function [gx, gy, yF, od, cow_ok, fh_ok] = run_s4(X, C)
+            [H, W] = size(X);
+            gx = zeros(H, W);
+            gy = zeros(H, W);
+            gx(:, 2:end-1) = X(:, 1:end-2) - X(:, 3:end);
+            gy(2:end-1, :) = X(1:end-2, :) - X(3:end, :);
+            gx(1, :) = 0; gx(end, :) = 0;
+            gy(:, 1) = 0; gy(:, end) = 0;
+
+            yF = zeros(H, W);
+            xp = X(1, :);
+            yb = 0.25 .* xp;
+            yp = yb;
+            for i = 1:H
+                xc = X(i, :);
+                yc = 0.3 .* xc + 0.2 .* xp - (-0.4) .* yp - 0.1 .* yb;
+                yF(i, :) = yc;
+                xp = xc;
+                yb = yp;
+                yp = yc;
+            end
+
+            od = zeros(H, W);
+            od(:, W) = X(:, W);
+            yB = X(H, :);
+            for r = H-1:-1:1
+                cr = C(r, :);
+                yB = (cr .* yB + X(r, :)) ./ (cr + 1);
+                od(r, :) = 0.5 .* (yF(r, :) + yB);
+            end
+
+            % COW DataBuffer sharing test for reshape and x(:)
+            x1 = X(1);
+            x2 = X(2);
+            R = reshape(X, H * W, 1);
+            V = X(:);
+            R(1) = -999;
+            V(2) = -888;
+            cow_ok = (X(1) == x1) && (X(2) == x2) && (R(1) == -999) && (V(2) == -888) && ...
+                     isequal(size(V), [H * W, 1]);
+
+            % Local function handles with 1 and 2 args must still dispatch properly
+            fh1 = @(z) z + 7;
+            fh2 = @(a, b) a * b + 3;
+            fh_ok = (fh1(5) == 12) && (fh2(4, 6) == 27);
+        end
+
+        idx = reshape(1:(197*257), 197, 257);
+        X = mod(idx * 19 + 3, 700) * 0.5;
+        C = mod(idx * 11 + 1, 50) * 0.1 + 0.2;
+        [gx, gy, yF, od, cow_ok, fh_ok] = run_s4(X, C);
+    )";
+
+    engine.setFusion(true);
+    engine.resetFusionHits();
+    eval(script);
+    if (GetParam() == m_test::BackendParam::VM) {
+        EXPECT_GE(engine.fusionHits(), static_cast<keel::usize>(2));
+    }
+    eval(R"(
+        f_gx = gx; f_gy = gy; f_yF = yF; f_od = od;
+        clear run_s4;
+    )");
+
+    engine.setFusion(false);
+    eval(script);
+    engine.setFusion(true);
+
+    eval(R"(
+        s4_ok = isequal(f_gx, gx) && isequal(f_gy, gy) && ...
+                isequal(f_yF, yF) && isequal(f_od, od) && cow_ok && fh_ok;
+    )");
+    EXPECT_DOUBLE_EQ(getVar("s4_ok"), 1.0);
+}
+
 INSTANTIATE_DUAL(Wave4PerfTest);
 
 } // namespace

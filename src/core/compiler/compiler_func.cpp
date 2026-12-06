@@ -932,10 +932,20 @@ keel::String Compiler::disassemble(const BytecodeChunk &chunk)
             return "INDEX_GET";
         case OpCode::INDEX_GET_2D:
             return "INDEX_GET_2D";
+        case OpCode::ROW_GET:
+            return "ROW_GET";
+        case OpCode::COL_GET:
+            return "COL_GET";
         case OpCode::INDEX_SET:
             return "INDEX_SET";
         case OpCode::INDEX_SET_2D:
             return "INDEX_SET_2D";
+        case OpCode::ROW_SET:
+            return "ROW_SET";
+        case OpCode::COL_SET:
+            return "COL_SET";
+        case OpCode::SLICE2D_BINOP_SET:
+            return "SLICE2D_BINOP_SET";
         case OpCode::INDEX_GET_ND:
             return "INDEX_GET_ND";
         case OpCode::INDEX_SET_ND:

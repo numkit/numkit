@@ -728,10 +728,27 @@ keel::u16 Compiler::compileIndexExpr(const ASTNode *node)
     }
 
     if (nargs == 2) {
+        const ASTNode *arg0 = node->children[argOffset].get();
+        const ASTNode *arg1 = node->children[argOffset + 1].get();
+        const bool c0 = arg0 && arg0->type == NodeType::COLON_EXPR && arg0->children.empty();
+        const bool c1 = arg1 && arg1->type == NodeType::COLON_EXPR && arg1->children.empty();
         IndexContextGuard guard(*this, arr, 2);
-        keel::u16 row = compileNode(node->children[argOffset].get());
+        if (!c0 && c1) {
+            keel::u16 row = compileNode(arg0);
+            keel::u16 dst = tempReg();
+            emitABC(OpCode::ROW_GET, dst, arr, row);
+            return dst;
+        }
+        if (c0 && !c1) {
+            guard.setDim(1);
+            keel::u16 col = compileNode(arg1);
+            keel::u16 dst = tempReg();
+            emitABC(OpCode::COL_GET, dst, arr, col);
+            return dst;
+        }
+        keel::u16 row = compileNode(arg0);
         guard.setDim(1);
-        keel::u16 col = compileNode(node->children[argOffset + 1].get());
+        keel::u16 col = compileNode(arg1);
         keel::u16 dst = tempReg();
         emit(Instruction::make_abcde(OpCode::INDEX_GET_2D, dst, arr, row, 0, col));
         return dst;
@@ -792,6 +809,126 @@ keel::u16 Compiler::compileIndexStore(const ASTNode *lhs, const ASTNode *rhs,
 
     keel::u16 arr = varRegWrite(name);
     emitUpvalLoadRawIfShared(name, arr);
+
+    // ── Fused 2D stencil/slice binary store: dst(rd, cd) = A(ra, ca) op B(rb, cb) ──
+    // Eliminates all 3 intermediate submatrix allocations + index-vector allocations
+    // when all 6 subscripts are ':' or pure 2-arg 'lo:hi' ranges. Falls through to
+    // the exact per-op sequence if any runtime guard declines.
+    keel::usize sliceFusePos = keel::Limits<keel::usize>::kMax;
+    if (inValReg < 0 && nargs == 2 && rhs && rhs->type == NodeType::BINARY_OP
+        && rhs->children.size() == 2 && engine_.fusionEnabled()) {
+        keel::i32 binOpKind = -1;
+        if (rhs->strValue == "+")       binOpKind = 0;
+        else if (rhs->strValue == "-")  binOpKind = 1;
+        else if (rhs->strValue == ".*") binOpKind = 2;
+        else if (rhs->strValue == "./") binOpKind = 3;
+
+        auto isPureBoundExpr = [](const auto &self, const ASTNode *e) -> bool {
+            if (!e) return false;
+            switch (e->type) {
+            case NodeType::NUMBER_LITERAL:
+            case NodeType::BOOL_LITERAL:
+            case NodeType::END_VAL:
+                return true;
+            case NodeType::IDENTIFIER:
+                return true;
+            case NodeType::UNARY_OP:
+                return (e->strValue == "-" || e->strValue == "+")
+                       && e->children.size() == 1 && self(self, e->children[0].get());
+            case NodeType::BINARY_OP:
+                return (e->strValue == "+" || e->strValue == "-" || e->strValue == "*")
+                       && e->children.size() == 2
+                       && self(self, e->children[0].get())
+                       && self(self, e->children[1].get());
+            default:
+                return false;
+            }
+        };
+
+        auto isPureUnitRange = [&](const ASTNode *sub) -> bool {
+            if (!sub || sub->type != NodeType::COLON_EXPR)
+                return false;
+            if (sub->children.empty())
+                return true;
+            if (sub->children.size() == 2)
+                return isPureBoundExpr(isPureBoundExpr, sub->children[0].get())
+                       && isPureBoundExpr(isPureBoundExpr, sub->children[1].get());
+            return false;
+        };
+
+        auto unpack2DRead = [&](const ASTNode *n, keel::StringRef &arrName,
+                                const ASTNode *&rSub, const ASTNode *&cSub) -> bool {
+            if (!n) return false;
+            if (n->type == NodeType::CALL && n->children.size() == 3
+                && n->children[0]->type == NodeType::IDENTIFIER) {
+                arrName = n->children[0]->strValue.as_ref();
+                rSub = n->children[1].get();
+                cSub = n->children[2].get();
+                return varRegisters_.contains(arrName);
+            }
+            if (n->type == NodeType::INDEX && n->children.size() == 2) {
+                arrName = n->strValue.as_ref();
+                rSub = n->children[0].get();
+                cSub = n->children[1].get();
+                return varRegisters_.contains(arrName);
+            }
+            return false;
+        };
+
+        keel::StringRef nameA, nameB;
+        const ASTNode *ra = nullptr, *ca = nullptr, *rb = nullptr, *cb = nullptr;
+        const ASTNode *rd = lhs->children[argOffset].get();
+        const ASTNode *cd = lhs->children[argOffset + 1].get();
+        if (binOpKind >= 0
+            && unpack2DRead(rhs->children[0].get(), nameA, ra, ca)
+            && unpack2DRead(rhs->children[1].get(), nameB, rb, cb)
+            && isPureUnitRange(rd) && isPureUnitRange(cd)
+            && isPureUnitRange(ra) && isPureUnitRange(ca)
+            && isPureUnitRange(rb) && isPureUnitRange(cb)) {
+            keel::u16 regA = varRegRead(nameA);
+            keel::u16 regB = varRegRead(nameB);
+            const ASTNode *subs[6] = {rd, cd, ra, ca, rb, cb};
+            const keel::u16 subArrs[6] = {arr, arr, regA, regA, regB, regB};
+            const keel::u16 subDims[6] = {0, 1, 0, 1, 0, 1};
+            keel::u16 loRegs[6] = {};
+            keel::u16 hiRegs[6] = {};
+            keel::i32 colonMask = 0;
+
+            for (keel::usize k = 0; k < 6; ++k) {
+                if (subs[k]->children.empty()) {
+                    colonMask |= (1 << k);
+                } else {
+                    IndexContextGuard g(*this, subArrs[k], 2);
+                    g.setDim(subDims[k]);
+                    loRegs[k] = compileNode(subs[k]->children[0].get());
+                    hiRegs[k] = compileNode(subs[k]->children[1].get());
+                }
+            }
+
+            keel::u16 opBase = nextReg_;
+            for (keel::usize k = 0; k < 14; ++k)
+                (void)tempReg();
+            if (regA != opBase)
+                emitAB(OpCode::MOVE, opBase, regA);
+            if (regB != opBase + 1)
+                emitAB(OpCode::MOVE, keel::as<keel::u16>(opBase + 1), regB);
+            for (keel::usize k = 0; k < 6; ++k) {
+                if ((colonMask & (1 << k)) == 0) {
+                    const keel::u16 slotLo = keel::as<keel::u16>(opBase + 2 + 2 * k);
+                    const keel::u16 slotHi = keel::as<keel::u16>(opBase + 2 + 2 * k + 1);
+                    if (loRegs[k] != slotLo)
+                        emitAB(OpCode::MOVE, slotLo, loRegs[k]);
+                    if (hiRegs[k] != slotHi)
+                        emitAB(OpCode::MOVE, slotHi, hiRegs[k]);
+                }
+            }
+            sliceFusePos = currentPos();
+            emit(Instruction::make_abcde(OpCode::SLICE2D_BINOP_SET,
+                                         arr, opBase, keel::as<keel::u16>(binOpKind),
+                                         colonMask, 0));
+        }
+    }
+
     keel::u16 val = (inValReg >= 0) ? keel::as<keel::u16>(inValReg) : compileNode(rhs);
 
     {
@@ -801,10 +938,23 @@ keel::u16 Compiler::compileIndexStore(const ASTNode *lhs, const ASTNode *rhs,
             keel::u16 idx = compileNode(lhs->children[argOffset].get());
             emitABC(OpCode::INDEX_SET, arr, idx, val);
         } else if (nargs == 2) {
-            keel::u16 row = compileNode(lhs->children[argOffset].get());
-            guard.setDim(1);
-            keel::u16 col = compileNode(lhs->children[argOffset + 1].get());
-            emit(Instruction::make_abcde(OpCode::INDEX_SET_2D, arr, row, col, 0, val));
+            const ASTNode *arg0 = lhs->children[argOffset].get();
+            const ASTNode *arg1 = lhs->children[argOffset + 1].get();
+            const bool c0 = arg0 && arg0->type == NodeType::COLON_EXPR && arg0->children.empty();
+            const bool c1 = arg1 && arg1->type == NodeType::COLON_EXPR && arg1->children.empty();
+            if (!c0 && c1) {
+                keel::u16 row = compileNode(arg0);
+                emitABC(OpCode::ROW_SET, arr, row, val);
+            } else if (c0 && !c1) {
+                guard.setDim(1);
+                keel::u16 col = compileNode(arg1);
+                emitABC(OpCode::COL_SET, arr, col, val);
+            } else {
+                keel::u16 row = compileNode(arg0);
+                guard.setDim(1);
+                keel::u16 col = compileNode(arg1);
+                emit(Instruction::make_abcde(OpCode::INDEX_SET_2D, arr, row, col, 0, val));
+            }
         } else {
             // ND indexed assign (3D+)
             keel::Array<keel::u16> idxRegs;
@@ -830,6 +980,15 @@ keel::u16 Compiler::compileIndexStore(const ASTNode *lhs, const ASTNode *rhs,
                                          safeVal));
         }
     } // guard restores index context
+
+    if (sliceFusePos != keel::Limits<keel::usize>::kMax) {
+        const keel::usize skip = currentPos() - sliceFusePos - 1;
+        if (skip <= 0xFFFFu) {
+            chunk_.code[sliceFusePos].e = keel::as<keel::u16>(skip);
+        } else {
+            chunk_.code[sliceFusePos].op = OpCode::NOP;
+        }
+    }
 
     emitUpvalStoreIfShared(name, arr);
     if (!mayClear_)

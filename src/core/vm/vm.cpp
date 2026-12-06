@@ -1,6 +1,8 @@
 // src/vm.cpp
+#include <keel/algo.h>
 #include <keel/array.h>
 #include <keel/math.h>
+#include <keel/memory.h>
 #include <keel/complex.h>
 #include <keel/core.h>
 #include <keel/format.h>
@@ -10,63 +12,17 @@
 #include <keel/ref.h>
 #include <keel/smart_ptr.h>
 #include <keel/string.h>
+#include <keel/thread_pool.h>
 #include <keel/utf8.h>
 #include "core/vm/vm.hpp"
 #include <numkit/value/error.hpp>
 #include <numkit/core/engine.hpp>
 #include <numkit/value/index.hpp>
-
-
-// Forward-declarations from toolboxes/builtin/src/backends/binary_ops_loops.hpp.
-// Linked from the same nk library; lets the VM bypass the public
-// builtin::plus()/etc. wrappers (which always allocate a fresh result
-// Value) when it can write straight into a uniquely-owned destination
-// buffer of the right shape.
-namespace numkit::ops::detail {
-void plusLoop   (const keel::f64 *a, const keel::f64 *b, keel::f64 *out, keel::usize n);
-void minusLoop  (const keel::f64 *a, const keel::f64 *b, keel::f64 *out, keel::usize n);
-void timesLoop  (const keel::f64 *a, const keel::f64 *b, keel::f64 *out, keel::usize n);
-void rdivideLoop(const keel::f64 *a, const keel::f64 *b, keel::f64 *out, keel::usize n);
-} // namespace numkit::ops::detail
+#include <numkit/ops/binary_ops.hpp>
 
 #include "core/vm/vm_internal.hpp"
 
 namespace numkit {
-
-// Output-reuse fast path for `dst = lhs op rhs` where both inputs and
-// the destination are real heap doubles of the same shape and dst has
-// unique ownership. Skips the N-element alloc + free that the public
-// builtin::plus()/etc. wrappers would otherwise do per call — at
-// N ≥ 256k that allocation hits Windows VirtualAlloc / page-commit
-// and starts costing 3× more than the SIMD kernel itself
-// (see benchmarks BM_PlusAlloc / BM_PlusKernel for the breakdown).
-//
-// Aliasing notes: the four supported ops (+ − .* ./) are independent
-// per element — output may safely alias either input (e.g. `z = z + z`
-// or `z = x + z`) because plusLoop reads (a[i], b[i]) before writing
-// out[i]. Cross-output sharing is the dangerous case; the
-// heapRefCount() == 1 guard rules it out (any other variable holding
-// dst's buffer would bump it to ≥2).
-static bool tryInPlaceBinaryOp(Value &dst, OpCode op,
-                               const Value &lhs, const Value &rhs)
-{
-    if (!dst.isHeapDouble() || dst.heapRefCount() != 1) return false;
-    if (!lhs.isHeapDouble() || !rhs.isHeapDouble())     return false;
-    if (!(dst.dims() == lhs.dims()) || !(dst.dims() == rhs.dims())) return false;
-
-    const keel::usize n = dst.numel();
-    const keel::f64 *a = lhs.doubleData();
-    const keel::f64 *b = rhs.doubleData();
-    keel::f64       *o = dst.doubleDataMut();   // refCount==1 → no detach copy
-    switch (op) {
-    case OpCode::ADD:   ops::detail::plusLoop   (a, b, o, n); return true;
-    case OpCode::SUB:   ops::detail::minusLoop  (a, b, o, n); return true;
-    case OpCode::EMUL:  ops::detail::timesLoop  (a, b, o, n); return true;
-    case OpCode::ERDIV: ops::detail::rdivideLoop(a, b, o, n); return true;
-    default: return false;
-    }
-}
-
 
 // Fast scalar check for VM arithmetic — accepts double scalars AND logical scalar tags
 static inline bool isArithScalar(const Value &v)
@@ -77,6 +33,201 @@ static inline bool isArithScalar(const Value &v)
 static inline keel::f64 asScalar(const Value &v)
 {
     return v.fastScalarVal();
+}
+
+static bool mapDoubleBinOp(OpCode op, bool hasScalarOperand, bool rhsIsScalar,
+                           ops::detail::DoubleBinOp &out) noexcept
+{
+    switch (op) {
+    case OpCode::ADD:   out = ops::detail::DoubleBinOp::Plus;    return true;
+    case OpCode::SUB:   out = ops::detail::DoubleBinOp::Minus;   return true;
+    case OpCode::EMUL:  out = ops::detail::DoubleBinOp::Times;   return true;
+    case OpCode::ERDIV: out = ops::detail::DoubleBinOp::Rdivide; return true;
+    case OpCode::MUL:
+        if (!hasScalarOperand) return false;
+        out = ops::detail::DoubleBinOp::Times;
+        return true;
+    case OpCode::RDIV:
+        if (!rhsIsScalar) return false;
+        out = ops::detail::DoubleBinOp::Rdivide;
+        return true;
+    default:
+        return false;
+    }
+}
+
+static bool tryInPlaceBinaryOp(Value &dst, OpCode op,
+                               const Value &lhs, const Value &rhs)
+{
+    if (!dst.isHeapDouble() || dst.heapRefCount() != 1)
+        return false;
+
+    const bool lhsScalar = isArithScalar(lhs);
+    const bool rhsScalar = isArithScalar(rhs);
+    ops::detail::DoubleBinOp bop{};
+    if (!mapDoubleBinOp(op, lhsScalar || rhsScalar, rhsScalar, bop))
+        return false;
+
+    if (lhs.isHeapDouble() && rhs.isHeapDouble()) {
+        if (dst.heapDims() == lhs.heapDims() && dst.heapDims() == rhs.heapDims()) {
+            const keel::usize n = dst.heapDims().numel();
+            const keel::f64 *a = lhs.doubleDataFast();
+            const keel::f64 *b = rhs.doubleDataFast();
+            keel::f64 *o = dst.doubleDataMutFast();
+            switch (bop) {
+            case ops::detail::DoubleBinOp::Plus:    ops::detail::plusLoop(a, b, o, n);    return true;
+            case ops::detail::DoubleBinOp::Minus:   ops::detail::minusLoop(a, b, o, n);   return true;
+            case ops::detail::DoubleBinOp::Times:   ops::detail::timesLoop(a, b, o, n);   return true;
+            case ops::detail::DoubleBinOp::Rdivide: ops::detail::rdivideLoop(a, b, o, n); return true;
+            }
+        }
+        // 2D implicit-expansion broadcast into pre-allocated matching dst buffer
+        if (dst.heapDims().ndim() <= 2 && lhs.heapDims().ndim() <= 2 && rhs.heapDims().ndim() <= 2
+            && dst.doubleDataFast() != lhs.doubleDataFast()
+            && dst.doubleDataFast() != rhs.doubleDataFast()) {
+            const keel::usize ar = lhs.heapDims().rows(), ac = lhs.heapDims().cols();
+            const keel::usize br = rhs.heapDims().rows(), bc = rhs.heapDims().cols();
+            if ((ar == br || ar == 1 || br == 1) && (ac == bc || ac == 1 || bc == 1)) {
+                const keel::usize outR = (ar == 0 || br == 0) ? 0 : keel::max(ar, br);
+                const keel::usize outC = (ac == 0 || bc == 0) ? 0 : keel::max(ac, bc);
+                if (outR > 0 && outC > 0
+                    && dst.heapDims().rows() == outR && dst.heapDims().cols() == outC) {
+                    ops::detail::broadcastDoubleLoop(bop,
+                                                     lhs.doubleDataFast(), ar, ac,
+                                                     rhs.doubleDataFast(), br, bc,
+                                                     dst.doubleDataMutFast(), outR, outC);
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    if (lhsScalar && rhs.isHeapDouble() && dst.heapDims() == rhs.heapDims()) {
+        const keel::usize n = dst.heapDims().numel();
+        const keel::f64 sv = asScalar(lhs);
+        ops::detail::broadcastDoubleLoop(bop, &sv, 1, 1,
+                                         rhs.doubleDataFast(), n, 1,
+                                         dst.doubleDataMutFast(), n, 1);
+        return true;
+    }
+
+    if (lhs.isHeapDouble() && rhsScalar && dst.heapDims() == lhs.heapDims()) {
+        const keel::usize n = dst.heapDims().numel();
+        const keel::f64 sv = asScalar(rhs);
+        ops::detail::broadcastDoubleLoop(bop, lhs.doubleDataFast(), n, 1,
+                                         &sv, 1, 1,
+                                         dst.doubleDataMutFast(), n, 1);
+        return true;
+    }
+
+    return false;
+}
+
+static Value allocOrReuseLikeDouble(Value &dst, const Dims &targetDims, keel::Allocator *mr)
+{
+    if (dst.isHeapDouble() && dst.heapRefCount() == 1 && dst.heapDims() == targetDims)
+        return keel::move(dst);
+    if (targetDims.ndim() <= 2)
+        return Value::matrixUninit(targetDims.rows(), targetDims.cols(), ValueType::DOUBLE, mr);
+    if (targetDims.ndim() == 3)
+        return Value::matrix3dUninit(targetDims.rows(), targetDims.cols(), targetDims.pages(),
+                                     ValueType::DOUBLE, mr);
+    keel::usize buf[Dims::kMaxRank];
+    const keel::i32 nd = targetDims.ndim();
+    for (keel::i32 i = 0; i < nd; ++i)
+        buf[i] = targetDims.dim(i);
+    return Value::matrixNDUninit(buf, nd, ValueType::DOUBLE, mr);
+}
+
+// Single-pass IEEE-exact two-step MAC (`out = acc ± mulA * mulB`, no FMA) with dst reuse.
+static bool tryVectorMulAddSub(Value &dst, bool isPlus, bool isElemwise,
+                               const Value &acc, const Value &mulA, const Value &mulB,
+                               keel::Allocator *mr)
+{
+    const bool accS = isArithScalar(acc);
+    const bool aS   = isArithScalar(mulA);
+    const bool bS   = isArithScalar(mulB);
+
+    const bool accH = acc.isHeapDouble();
+    const bool aH   = mulA.isHeapDouble();
+    const bool bH   = mulB.isHeapDouble();
+
+    if (!(accS || accH) || !(aS || aH) || !(bS || bH))
+        return false;
+    // Matrix '*' requires at least one of (mulA, mulB) to be scalar
+    if (!isElemwise && !aS && !bS)
+        return false;
+
+    const Dims *shape = nullptr;
+    if (accH) shape = &acc.heapDims();
+    if (aH) {
+        if (shape && !(*shape == mulA.heapDims())) return false;
+        shape = &mulA.heapDims();
+    }
+    if (bH) {
+        if (shape && !(*shape == mulB.heapDims())) return false;
+        shape = &mulB.heapDims();
+    }
+    if (!shape || shape->numel() <= 1)
+        return false;
+
+    const keel::usize n = shape->numel();
+    const keel::f64 accVal = accS ? asScalar(acc) : 0.0;
+    const keel::f64 aVal   = aS   ? asScalar(mulA) : 0.0;
+    const keel::f64 bVal   = bS   ? asScalar(mulB) : 0.0;
+    const keel::f64 *accPtr = accH ? acc.doubleDataFast()  : nullptr;
+    const keel::f64 *aPtr   = aH   ? mulA.doubleDataFast() : nullptr;
+    const keel::f64 *bPtr   = bH   ? mulB.doubleDataFast() : nullptr;
+
+    Value outVal = allocOrReuseLikeDouble(dst, *shape, mr);
+    keel::f64 *out = outVal.doubleDataMutFast();
+
+    auto runRange = [=](keel::usize s, keel::usize e) noexcept {
+        if (accPtr && aS && bPtr) {
+            if (isPlus) {
+                for (keel::usize i = s; i < e; ++i)
+                    out[i] = accPtr[i] + (aVal * bPtr[i]);
+            } else {
+                for (keel::usize i = s; i < e; ++i)
+                    out[i] = accPtr[i] - (aVal * bPtr[i]);
+            }
+        } else if (accPtr && aPtr && bS) {
+            if (isPlus) {
+                for (keel::usize i = s; i < e; ++i)
+                    out[i] = accPtr[i] + (aPtr[i] * bVal);
+            } else {
+                for (keel::usize i = s; i < e; ++i)
+                    out[i] = accPtr[i] - (aPtr[i] * bVal);
+            }
+        } else if (accPtr && aPtr && bPtr) {
+            if (isPlus) {
+                for (keel::usize i = s; i < e; ++i)
+                    out[i] = accPtr[i] + (aPtr[i] * bPtr[i]);
+            } else {
+                for (keel::usize i = s; i < e; ++i)
+                    out[i] = accPtr[i] - (aPtr[i] * bPtr[i]);
+            }
+        } else {
+            const keel::f64 prodConst = aVal * bVal;
+            for (keel::usize i = s; i < e; ++i) {
+                const keel::f64 av = accPtr ? accPtr[i] : accVal;
+                const keel::f64 pr = (aPtr && bPtr) ? (aPtr[i] * bPtr[i])
+                                   : (aPtr ? (aPtr[i] * bVal)
+                                   : (bPtr ? (aVal * bPtr[i]) : prodConst));
+                out[i] = isPlus ? (av + pr) : (av - pr);
+            }
+        }
+    };
+
+    if (n >= 262144) {
+        keel::parallel_for(n, keel::usize{65536}, runRange);
+    } else {
+        runRange(0, n);
+    }
+
+    dst = keel::move(outVal);
+    return true;
 }
 
 
@@ -244,12 +395,13 @@ enter_frame:
                           R[I.a] = binarySlowPath(I.op, R[I.b], R[I.c]); }
                 }
                 break;
-            case OpCode::MUL:  // matrix multiply — output reuse skipped (different shape rules)
+            case OpCode::MUL:
                 if (isArithScalar(R[I.b]) && isArithScalar(R[I.c])) {
                     R[I.a].setScalarFast(asScalar(R[I.b]) * asScalar(R[I.c]));
-                } else
+                } else if (!tryInPlaceBinaryOp(R[I.a], OpCode::MUL, R[I.b], R[I.c])) {
                     { if (tryBinaryOpFrame(I.a, I.op, I.b, I.c, frame, ip)) goto enter_frame;
                           R[I.a] = binarySlowPath(I.op, R[I.b], R[I.c]); }
+                }
                 break;
             case OpCode::EMUL:
                 if (isArithScalar(R[I.b]) && isArithScalar(R[I.c])) {
@@ -259,12 +411,13 @@ enter_frame:
                           R[I.a] = binarySlowPath(I.op, R[I.b], R[I.c]); }
                 }
                 break;
-            case OpCode::RDIV:  // matrix right divide — output reuse skipped
+            case OpCode::RDIV:
                 if (isArithScalar(R[I.b]) && isArithScalar(R[I.c])) {
                     R[I.a].setScalarFast(asScalar(R[I.b]) / asScalar(R[I.c]));
-                } else
+                } else if (!tryInPlaceBinaryOp(R[I.a], OpCode::RDIV, R[I.b], R[I.c])) {
                     { if (tryBinaryOpFrame(I.a, I.op, I.b, I.c, frame, ip)) goto enter_frame;
                           R[I.a] = binarySlowPath(I.op, R[I.b], R[I.c]); }
+                }
                 break;
             case OpCode::ERDIV:
                 if (isArithScalar(R[I.b]) && isArithScalar(R[I.c])) {
@@ -359,7 +512,7 @@ enter_frame:
                 if (isArithScalar(R[I.b]) && isArithScalar(R[I.c]) && isArithScalar(R[I.e])) {
                     keel::f64 prod = asScalar(R[I.c]) * asScalar(R[I.e]);
                     R[I.a].setScalarFast(asScalar(R[I.b]) + prod);
-                } else {
+                } else if (!tryVectorMulAddSub(R[I.a], true, false, R[I.b], R[I.c], R[I.e], engine_.mr_)) {
                     Value prod = binarySlowPath(OpCode::MUL, R[I.c], R[I.e]);
                     R[I.a] = binarySlowPath(OpCode::ADD, R[I.b], prod);
                 }
@@ -368,7 +521,7 @@ enter_frame:
                 if (isArithScalar(R[I.b]) && isArithScalar(R[I.c]) && isArithScalar(R[I.e])) {
                     keel::f64 prod = asScalar(R[I.c]) * asScalar(R[I.e]);
                     R[I.a].setScalarFast(asScalar(R[I.b]) - prod);
-                } else {
+                } else if (!tryVectorMulAddSub(R[I.a], false, false, R[I.b], R[I.c], R[I.e], engine_.mr_)) {
                     Value prod = binarySlowPath(OpCode::MUL, R[I.c], R[I.e]);
                     R[I.a] = binarySlowPath(OpCode::SUB, R[I.b], prod);
                 }
@@ -377,7 +530,7 @@ enter_frame:
                 if (isArithScalar(R[I.b]) && isArithScalar(R[I.c]) && isArithScalar(R[I.e])) {
                     keel::f64 prod = asScalar(R[I.c]) * asScalar(R[I.e]);
                     R[I.a].setScalarFast(asScalar(R[I.b]) + prod);
-                } else {
+                } else if (!tryVectorMulAddSub(R[I.a], true, true, R[I.b], R[I.c], R[I.e], engine_.mr_)) {
                     Value prod = binarySlowPath(OpCode::EMUL, R[I.c], R[I.e]);
                     R[I.a] = binarySlowPath(OpCode::ADD, R[I.b], prod);
                 }
@@ -386,7 +539,7 @@ enter_frame:
                 if (isArithScalar(R[I.b]) && isArithScalar(R[I.c]) && isArithScalar(R[I.e])) {
                     keel::f64 prod = asScalar(R[I.c]) * asScalar(R[I.e]);
                     R[I.a].setScalarFast(asScalar(R[I.b]) - prod);
-                } else {
+                } else if (!tryVectorMulAddSub(R[I.a], false, true, R[I.b], R[I.c], R[I.e], engine_.mr_)) {
                     Value prod = binarySlowPath(OpCode::EMUL, R[I.c], R[I.e]);
                     R[I.a] = binarySlowPath(OpCode::SUB, R[I.b], prod);
                 }
@@ -1034,6 +1187,12 @@ enter_frame:
                     R[I.a].setScalarFast(mv.scalarVal());
                     break;
                 }
+                if (mv.isFuncHandle()) {
+                    frame.ip = ip;
+                    if (execCallIndirectSpan(mv, I.a, &R[I.c], 1, R, frame, ip))
+                        goto enter_frame;
+                    break;
+                }
                 // OBJECT: obj(i) dispatches to the class subsref overload.
                 if (mv.isObject()) {
                     Value idxArgs[1] = {ix};
@@ -1056,6 +1215,14 @@ enter_frame:
                     auto indices = Value::resolveIndices(ix, mv.numel(), engine_.mr_);
                     R[I.a] = mv.indexGet(indices.data(), indices.size(),
                                          engine_.mr_);
+                } else if (ix.isChar() && ix.numel() == 1 && ix.charData()[0] == ':') {
+                    if (mv.isScalar()) {
+                        R[I.a] = mv;
+                    } else if (mv.numel() == 0) {
+                        R[I.a] = Value::matrix(0, 1, mv.type(), engine_.mr_);
+                    } else {
+                        R[I.a] = numkit::narrowComplex(mv.reshape(mv.numel(), 1, engine_.mr_), engine_.mr_);
+                    }
                 } else if (mv.isScalar() && ix.isDoubleScalar()) {
                     checkedIndex(ix.scalarVal(), 1); // validate bounds
                     R[I.a] = mv;
@@ -1086,6 +1253,13 @@ enter_frame:
             }
             case OpCode::INDEX_GET_2D: {
                 const Value &mv = R[I.b];
+                if (mv.isFuncHandle()) {
+                    frame.ip = ip;
+                    Value args[2] = {R[I.c], R[I.e]};
+                    if (execCallIndirectSpan(mv, I.a, args, 2, R, frame, ip))
+                        goto enter_frame;
+                    break;
+                }
                 // OBJECT: a custom subsref controls indexing; otherwise the
                 // builtin 2-D path below (indexGet2D) handles object arrays.
                 if (mv.isObject()) {
@@ -1119,6 +1293,128 @@ enter_frame:
                 R[I.a] = mv.indexGet2D(rowIds.data(), rowIds.count,
                                         colIds.data(), colIds.count,
                                         engine_.mr_);
+                break;
+            }
+            case OpCode::ROW_GET: {
+                const Value &mv = R[I.b];
+                if (mv.isHeapDouble() && mv.heapDims().ndim() <= 2 && R[I.c].isDoubleScalar()) {
+                    const auto &hd = mv.heapDims();
+                    const keel::usize rows = hd.rows();
+                    const keel::usize cols = hd.cols();
+                    const keel::usize r = Value::checkedScalarIndex(R[I.c].scalarVal());
+                    if (r >= rows)
+                        throw numkit::Error("Index exceeds array dimensions");
+                    if (cols == 1) {
+                        R[I.a].setScalarFast(mv.doubleDataFast()[r]);
+                        break;
+                    }
+                    if (cols == 0) {
+                        R[I.a] = Value::matrixUninit(1, 0, ValueType::DOUBLE, engine_.mr_);
+                        break;
+                    }
+                    Value &dstVal = R[I.a];
+                    if (dstVal.isHeapDouble() && dstVal.heapRefCount() == 1
+                        && dstVal.heapDims().ndim() == 2
+                        && dstVal.heapDims().rows() == 1
+                        && dstVal.heapDims().cols() == cols
+                        && dstVal.doubleDataFast() != mv.doubleDataFast()) {
+                        keel::f64 *out = dstVal.doubleDataMutFast();
+                        const keel::f64 *sr = mv.doubleDataFast() + r;
+                        for (keel::usize c = 0; c < cols; ++c)
+                            out[c] = sr[c * rows];
+                        break;
+                    }
+                    Value res = Value::matrixUninit(1, cols, ValueType::DOUBLE, engine_.mr_);
+                    keel::f64 *out = res.doubleDataMutFast();
+                    const keel::f64 *sr = mv.doubleDataFast() + r;
+                    for (keel::usize c = 0; c < cols; ++c)
+                        out[c] = sr[c * rows];
+                    R[I.a] = keel::move(res);
+                    break;
+                }
+                if (mv.isFuncHandle()) {
+                    frame.ip = ip;
+                    Value args[2] = {R[I.c], Value::fromString(":", engine_.mr_)};
+                    if (execCallIndirectSpan(mv, I.a, args, 2, R, frame, ip))
+                        goto enter_frame;
+                    break;
+                }
+                if (mv.isObject()) {
+                    Value idxArgs[2] = {R[I.c], Value::fromString(":", engine_.mr_)};
+                    if (tryObjectSubsrefFrame(I.a, I.b, keel::ArrayRef<Value>(idxArgs, 2), frame, ip))
+                        goto enter_frame;
+                    Value out;
+                    if (engine_.tryObjectSubsref(R[I.b], keel::ArrayRef<Value>(idxArgs, 2), 1,
+                                                 out, currentCallEnv())) {
+                        R[I.a] = keel::move(out);
+                        break;
+                    }
+                }
+                auto rowIds = ResolvedSubscript::resolve(R[I.c], mv.dims().rows(), engine_.mr_);
+                keel::usize colDim = mv.dims().ndim() > 2
+                    ? (mv.dims().rows() > 0 ? mv.dims().numel() / mv.dims().rows() : mv.dims().cols())
+                    : mv.dims().cols();
+                R[I.a] = mv.indexGet2D(rowIds.data(), rowIds.count, nullptr, colDim, engine_.mr_);
+                break;
+            }
+            case OpCode::COL_GET: {
+                const Value &mv = R[I.b];
+                if (mv.isHeapDouble() && mv.heapDims().ndim() <= 2 && R[I.c].isDoubleScalar()) {
+                    const auto &hd = mv.heapDims();
+                    const keel::usize rows = hd.rows();
+                    const keel::usize cols = hd.cols();
+                    const keel::usize col = Value::checkedScalarIndex(R[I.c].scalarVal());
+                    if (col >= cols)
+                        throw numkit::Error("Index exceeds array dimensions");
+                    if (rows == 1) {
+                        R[I.a].setScalarFast(mv.doubleDataFast()[col]);
+                        break;
+                    }
+                    if (rows == 0) {
+                        R[I.a] = Value::matrixUninit(0, 1, ValueType::DOUBLE, engine_.mr_);
+                        break;
+                    }
+                    Value &dstVal = R[I.a];
+                    if (dstVal.isHeapDouble() && dstVal.heapRefCount() == 1
+                        && dstVal.heapDims().ndim() == 2
+                        && dstVal.heapDims().rows() == rows
+                        && dstVal.heapDims().cols() == 1
+                        && dstVal.doubleDataFast() != mv.doubleDataFast()) {
+                        keel::mem_copy(dstVal.doubleDataMutFast(),
+                                       mv.doubleDataFast() + col * rows,
+                                       rows * sizeof(keel::f64));
+                        break;
+                    }
+                    Value res = Value::matrixUninit(rows, 1, ValueType::DOUBLE, engine_.mr_);
+                    keel::mem_copy(res.doubleDataMutFast(),
+                                   mv.doubleDataFast() + col * rows,
+                                   rows * sizeof(keel::f64));
+                    R[I.a] = keel::move(res);
+                    break;
+                }
+                if (mv.isFuncHandle()) {
+                    frame.ip = ip;
+                    Value args[2] = {Value::fromString(":", engine_.mr_), R[I.c]};
+                    if (execCallIndirectSpan(mv, I.a, args, 2, R, frame, ip))
+                        goto enter_frame;
+                    break;
+                }
+                if (mv.isObject()) {
+                    Value idxArgs[2] = {Value::fromString(":", engine_.mr_), R[I.c]};
+                    if (tryObjectSubsrefFrame(I.a, I.b, keel::ArrayRef<Value>(idxArgs, 2), frame, ip))
+                        goto enter_frame;
+                    Value out;
+                    if (engine_.tryObjectSubsref(R[I.b], keel::ArrayRef<Value>(idxArgs, 2), 1,
+                                                 out, currentCallEnv())) {
+                        R[I.a] = keel::move(out);
+                        break;
+                    }
+                }
+                keel::usize colDim = mv.dims().ndim() > 2
+                    ? (mv.dims().rows() > 0 ? mv.dims().numel() / mv.dims().rows() : mv.dims().cols())
+                    : mv.dims().cols();
+                auto colIds = ResolvedSubscript::resolve(R[I.c], colDim, engine_.mr_);
+                R[I.a] = mv.indexGet2D(nullptr, mv.dims().rows(), colIds.data(), colIds.count, engine_.mr_);
                 break;
             }
             case OpCode::INDEX_SET: {
@@ -1157,6 +1453,147 @@ enter_frame:
                 }
                 if (execIndexSet2DSlow(I, R, frame, ip))
                     goto enter_frame;
+                break;
+            }
+            case OpCode::ROW_SET: {
+                if (R[I.a].isHeapDouble() && R[I.a].heapDims().ndim() <= 2
+                    && R[I.b].isDoubleScalar()) {
+                    const keel::usize r = Value::checkedScalarIndex(R[I.b].scalarVal());
+                    const auto &d = R[I.a].heapDims();
+                    const keel::usize rows = d.rows();
+                    const keel::usize cols = d.cols();
+                    if (r < rows && cols > 0) {
+                        if (R[I.c].isDoubleScalar()) {
+                            const keel::f64 sv = R[I.c].scalarVal();
+                            keel::f64 *dst = R[I.a].doubleDataMutFast() + r;
+                            for (keel::usize c = 0; c < cols; ++c)
+                                dst[c * rows] = sv;
+                            break;
+                        }
+                        if (I.a != I.c && R[I.c].isHeapDouble() && R[I.c].heapDims().numel() == cols) {
+                            keel::f64 *dst = R[I.a].doubleDataMutFast() + r;
+                            const keel::f64 *src = R[I.c].doubleDataFast();
+                            for (keel::usize c = 0; c < cols; ++c)
+                                dst[c * rows] = src[c];
+                            break;
+                        }
+                    }
+                }
+                Value colonVal = Value::fromString(":", engine_.mr_);
+                if (execIndexSet2DValues(I.a, R[I.b], colonVal, R[I.c], R, frame, ip))
+                    goto enter_frame;
+                break;
+            }
+            case OpCode::COL_SET: {
+                if (R[I.a].isHeapDouble() && R[I.a].heapDims().ndim() <= 2
+                    && R[I.b].isDoubleScalar()) {
+                    const keel::usize col = Value::checkedScalarIndex(R[I.b].scalarVal());
+                    const auto &d = R[I.a].heapDims();
+                    const keel::usize rows = d.rows();
+                    const keel::usize cols = d.cols();
+                    if (col < cols && rows > 0) {
+                        if (R[I.c].isDoubleScalar()) {
+                            keel::fill_n(R[I.a].doubleDataMutFast() + col * rows,
+                                         rows, R[I.c].scalarVal());
+                            break;
+                        }
+                        if (I.a != I.c && R[I.c].isHeapDouble() && R[I.c].heapDims().numel() == rows) {
+                            keel::mem_copy(R[I.a].doubleDataMutFast() + col * rows,
+                                           R[I.c].doubleDataFast(),
+                                           rows * sizeof(keel::f64));
+                            break;
+                        }
+                    }
+                }
+                Value colonVal = Value::fromString(":", engine_.mr_);
+                if (execIndexSet2DValues(I.a, colonVal, R[I.b], R[I.c], R, frame, ip))
+                    goto enter_frame;
+                break;
+            }
+            case OpCode::SLICE2D_BINOP_SET: {
+                if (engine_.fusionEnabled()) {
+                    Value &dst = R[I.a];
+                    const Value &va = R[I.b];
+                    const Value &vb = R[I.b + 1];
+                    if (dst.isHeapDouble() && va.isHeapDouble() && vb.isHeapDouble()
+                        && dst.heapDims().ndim() == 2
+                        && va.heapDims().ndim() == 2
+                        && vb.heapDims().ndim() == 2
+                        && dst.doubleDataFast() != va.doubleDataFast()
+                        && dst.doubleDataFast() != vb.doubleDataFast()) {
+                        const keel::usize dimLimits[6] = {
+                            dst.heapDims().rows(), dst.heapDims().cols(),
+                            va.heapDims().rows(),  va.heapDims().cols(),
+                            vb.heapDims().rows(),  vb.heapDims().cols()
+                        };
+                        keel::usize start0[6] = {};
+                        keel::usize spanLen[6] = {};
+                        bool boundsOk = true;
+                        for (keel::usize k = 0; k < 6; ++k) {
+                            if ((I.d & (1 << k)) != 0) {
+                                start0[k] = 0;
+                                spanLen[k] = dimLimits[k];
+                            } else {
+                                const Value &vLo = R[I.b + 2 + 2 * k];
+                                const Value &vHi = R[I.b + 2 + 2 * k + 1];
+                                if (!isArithScalar(vLo) || !isArithScalar(vHi)) { boundsOk = false; break; }
+                                const keel::f64 dLo = asScalar(vLo);
+                                const keel::f64 dHi = asScalar(vHi);
+                                if (!keel::is_finite(dLo) || !keel::is_finite(dHi) || dLo < 1.0 || dHi < dLo) {
+                                    boundsOk = false;
+                                    break;
+                                }
+                                const keel::usize uLo = keel::as<keel::usize>(dLo);
+                                const keel::usize uHi = keel::as<keel::usize>(dHi);
+                                if (keel::as<keel::f64>(uLo) != dLo || keel::as<keel::f64>(uHi) != dHi
+                                    || uHi > dimLimits[k]) {
+                                    boundsOk = false;
+                                    break;
+                                }
+                                start0[k] = uLo - 1;
+                                spanLen[k] = uHi - uLo + 1;
+                            }
+                        }
+                        if (boundsOk && spanLen[0] > 0 && spanLen[1] > 0
+                            && spanLen[0] == spanLen[2] && spanLen[0] == spanLen[4]
+                            && spanLen[1] == spanLen[3] && spanLen[1] == spanLen[5]) {
+                            const keel::usize nrows = spanLen[0];
+                            const keel::usize ncols = spanLen[1];
+                            const keel::usize dstRows = dst.heapDims().rows();
+                            const keel::usize aRows = va.heapDims().rows();
+                            const keel::usize bRows = vb.heapDims().rows();
+                            keel::f64 *dstPtr = dst.doubleDataMutFast();
+                            const keel::f64 *aPtr = va.doubleDataFast();
+                            const keel::f64 *bPtr = vb.doubleDataFast();
+                            const keel::u16 opKind = I.c;
+
+                            auto execCols = [=](keel::usize cs, keel::usize ce) noexcept {
+                                for (keel::usize c = cs; c < ce; ++c) {
+                                    keel::f64 *outCol = dstPtr + (start0[1] + c) * dstRows + start0[0];
+                                    const keel::f64 *aCol = aPtr + (start0[3] + c) * aRows + start0[2];
+                                    const keel::f64 *bCol = bPtr + (start0[5] + c) * bRows + start0[4];
+                                    switch (opKind) {
+                                    case 0: ops::detail::plusLoop(aCol, bCol, outCol, nrows);    break;
+                                    case 1: ops::detail::minusLoop(aCol, bCol, outCol, nrows);   break;
+                                    case 2: ops::detail::timesLoop(aCol, bCol, outCol, nrows);   break;
+                                    case 3: ops::detail::rdivideLoop(aCol, bCol, outCol, nrows); break;
+                                    }
+                                }
+                            };
+
+                            if (nrows < 65536 && nrows * ncols >= 65536 && ncols >= 4) {
+                                const keel::usize grain = keel::max<keel::usize>(1, 32768 / nrows);
+                                keel::parallel_for(ncols, grain, execCols);
+                            } else {
+                                execCols(0, ncols);
+                            }
+
+                            engine_.noteFusionHit();
+                            ip += keel::as<keel::i32>(I.e) + 1;
+                            continue;
+                        }
+                    }
+                }
                 break;
             }
 

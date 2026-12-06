@@ -378,6 +378,9 @@ private:
                             CallFrame &frame, const Instruction *ip);
     bool execIndexSet2DSlow(const Instruction &I, Value *R,
                             CallFrame &frame, const Instruction *ip);
+    bool execIndexSet2DValues(keel::u16 dstReg, const Value &ri, const Value &ci,
+                              const Value &val, Value *R,
+                              CallFrame &frame, const Instruction *ip);
     bool execIndexSetND(const Instruction &I, Value *R,
                         CallFrame &frame, const Instruction *ip);
     bool execFieldGet(keel::u16 dstReg, keel::u16 objReg, keel::StringRef fname,

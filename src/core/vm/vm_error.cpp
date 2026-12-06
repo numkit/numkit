@@ -221,9 +221,14 @@ keel::String VM::describeInstruction(const Instruction &instr,
     // Indexing
     case OpCode::INDEX_GET:
     case OpCode::INDEX_GET_2D:
+    case OpCode::ROW_GET:
+    case OpCode::COL_GET:
     case OpCode::INDEX_GET_ND:
     case OpCode::INDEX_SET:
     case OpCode::INDEX_SET_2D:
+    case OpCode::ROW_SET:
+    case OpCode::COL_SET:
+    case OpCode::SLICE2D_BINOP_SET:
     case OpCode::INDEX_SET_ND:
     case OpCode::INDEX_DELETE:
     case OpCode::INDEX_DELETE_2D:

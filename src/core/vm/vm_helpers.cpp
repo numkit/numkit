@@ -303,28 +303,31 @@ bool VM::execIndexSet1DSlow(const Instruction &I, Value *R,
 bool VM::execIndexSet2DSlow(const Instruction &I, Value *R,
                             CallFrame &frame, const Instruction *ip)
 {
-    const Value &ri = R[I.b];
-    const Value &ci = R[I.c];
-    const Value &val = R[I.e];
+    return execIndexSet2DValues(I.a, R[I.b], R[I.c], R[I.e], R, frame, ip);
+}
 
+bool VM::execIndexSet2DValues(keel::u16 dstReg, const Value &ri, const Value &ci,
+                              const Value &val, Value *R,
+                              CallFrame &frame, const Instruction *ip)
+{
     if (ri.isObject() || ci.isObject()) {
         Value idxArgs[2] = {ri, ci};
         Value out;
         if (engine_.tryObjectSubscriptAssign(keel::ArrayRef<Value>(idxArgs, 2),
                                              val, currentCallEnv(), out)) {
-            R[I.a] = keel::move(out);
+            R[dstReg] = keel::move(out);
             return false;
         }
     }
-    if (R[I.a].isObject()) {
+    if (R[dstReg].isObject()) {
         Value sargs[3] = {ri, ci, val};
-        if (tryObjectSubsasgnFrame(I.a, keel::ArrayRef<Value>(sargs, 3), frame, ip))
+        if (tryObjectSubsasgnFrame(dstReg, keel::ArrayRef<Value>(sargs, 3), frame, ip))
             return true;
-        if (engine_.tryObjectSubsasgn(R[I.a], keel::ArrayRef<Value>(sargs, 3), currentCallEnv()))
+        if (engine_.tryObjectSubsasgn(R[dstReg], keel::ArrayRef<Value>(sargs, 3), currentCallEnv()))
             return false;
     }
-    if (engine_.prepareObjectArrayStore(R[I.a], val)) {
-        Value &dst = R[I.a];
+    if (engine_.prepareObjectArrayStore(R[dstReg], val)) {
+        Value &dst = R[dstReg];
         const keel::usize rDim = (dst.isObject() && dst.objectCount() > 0)
                                 ? dst.dims().rows() : val.dims().rows();
         const keel::usize cDim = (dst.isObject() && dst.objectCount() > 0)
@@ -337,10 +340,10 @@ bool VM::execIndexSet2DSlow(const Instruction &I, Value *R,
             val, currentCallEnv());
         return false;
     }
-    if (R[I.a].isObject())
+    if (R[dstReg].isObject())
         throw numkit::Error(
             keel::format("'()' assignment is not defined for class '{}'",
-                         R[I.a].objectClassNameRef())
+                         R[dstReg].objectClassNameRef())
                 .c_str());
 
     auto rowIds = ResolvedSubscript::resolveUnchecked(ri, engine_.mr_);
@@ -348,14 +351,14 @@ bool VM::execIndexSet2DSlow(const Instruction &I, Value *R,
     bool riIsColon = rowIds.isColon;
     bool ciIsColon = colIds.isColon;
 
-    const keel::usize curRows = R[I.a].dims().rows();
-    const keel::usize curColDim = R[I.a].dims().ndim() > 2
-        ? (curRows > 0 ? R[I.a].dims().numel() / curRows : R[I.a].dims().cols())
-        : R[I.a].dims().cols();
+    const keel::usize curRows = R[dstReg].dims().rows();
+    const keel::usize curColDim = R[dstReg].dims().ndim() > 2
+        ? (curRows > 0 ? R[dstReg].dims().numel() / curRows : R[dstReg].dims().cols())
+        : R[dstReg].dims().cols();
 
     keel::usize maxR = rowIds.maxPlusOne(curRows);
     keel::usize maxC = colIds.maxPlusOne(curColDim);
-    if (R[I.a].isEmpty()) {
+    if (R[dstReg].isEmpty()) {
         if (riIsColon && ciIsColon) {
             maxR = val.dims().rows();
             maxC = val.dims().cols();
@@ -371,18 +374,18 @@ bool VM::execIndexSet2DSlow(const Instruction &I, Value *R,
         const keel::usize targetCnt =
             (riIsColon ? propR : rowIds.count) * (ciIsColon ? propC : colIds.count);
         if (val.isScalar() || val.numel() == targetCnt)
-            R[I.a].resize(maxR, maxC, engine_.mr_);
+            R[dstReg].resize(maxR, maxC, engine_.mr_);
     }
 
-    const keel::usize finalRows = R[I.a].dims().rows();
-    const keel::usize finalColDim = R[I.a].dims().ndim() > 2
-        ? (finalRows > 0 ? R[I.a].dims().numel() / finalRows : R[I.a].dims().cols())
-        : R[I.a].dims().cols();
+    const keel::usize finalRows = R[dstReg].dims().rows();
+    const keel::usize finalColDim = R[dstReg].dims().ndim() > 2
+        ? (finalRows > 0 ? R[dstReg].dims().numel() / finalRows : R[dstReg].dims().cols())
+        : R[dstReg].dims().cols();
 
-    R[I.a].indexSet2D(rowIds.data(),
-                      riIsColon ? finalRows : rowIds.count,
-                      colIds.data(),
-                      ciIsColon ? finalColDim : colIds.count, val);
+    R[dstReg].indexSet2D(rowIds.data(),
+                         riIsColon ? finalRows : rowIds.count,
+                         colIds.data(),
+                         ciIsColon ? finalColDim : colIds.count, val);
     return false;
 }
 
@@ -1549,15 +1552,10 @@ void VM::execIndirectIndexSpan(const Value &mv, keel::u16 dstReg, const Value *A
             // raw byte representation.
             if (mv.isScalar()) {
                 R[dstReg] = mv;
+            } else if (mv.numel() == 0) {
+                R[dstReg] = Value::matrix(0, 1, mv.type(), engine_.mr_);
             } else {
-                keel::usize n = mv.numel();
-                ValueType t = mv.type();
-                auto res = Value::matrix(n, 1, t, engine_.mr_);
-                if (n > 0) {
-                    keel::usize es = elementSize(t);
-                    keel::mem_copy(res.rawDataMut(), mv.rawData(), n * es);
-                }
-                R[dstReg] = numkit::narrowComplex(keel::move(res), engine_.mr_);  // z(:) all-real -> real
+                R[dstReg] = numkit::narrowComplex(mv.reshape(mv.numel(), 1, engine_.mr_), engine_.mr_);
             }
         } else if (mv.isScalar() && ix.isDoubleScalar()) {
             checkedIndex(ix.scalarVal(), 1);

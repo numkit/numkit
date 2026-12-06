@@ -108,12 +108,17 @@ enum class OpCode : keel::u8 {
     FUSE_EWISE,
 
     // ── Array indexing ───────────────────────────────────────
-    INDEX_GET,       // dst, arr, idx          R[dst] = R[arr](R[idx])         1D
-    INDEX_GET_2D,    // dst, arr, row, col     R[dst] = R[arr](R[row], R[col]) 2D
-    INDEX_GET_ND,    // dst, arr, base, ndims  R[dst] = R[arr](R[base]..R[base+ndims-1])
-    INDEX_SET,       // arr, idx, val          R[arr](R[idx]) = R[val]         1D
-    INDEX_SET_2D,    // arr, row, col, val     R[arr](R[row], R[col]) = R[val] 2D
-    INDEX_SET_ND,    // arr, base, ndims, val  R[arr](R[base]..R[base+ndims-1]) = R[val]
+    INDEX_GET,          // dst, arr, idx          R[dst] = R[arr](R[idx])         1D
+    INDEX_GET_2D,       // dst, arr, row, col     R[dst] = R[arr](R[row], R[col]) 2D
+    ROW_GET,            // dst, arr, row          R[dst] = R[arr](R[row], :)      2D row slice
+    COL_GET,            // dst, arr, col          R[dst] = R[arr](:, R[col])      2D col slice
+    INDEX_GET_ND,       // dst, arr, base, ndims  R[dst] = R[arr](R[base]..R[base+ndims-1])
+    INDEX_SET,          // arr, idx, val          R[arr](R[idx]) = R[val]         1D
+    INDEX_SET_2D,       // arr, row, col, val     R[arr](R[row], R[col]) = R[val] 2D
+    ROW_SET,            // arr, row, val          R[arr](R[row], :) = R[val]      2D row slice store
+    COL_SET,            // arr, col, val          R[arr](:, R[col]) = R[val]      2D col slice store
+    SLICE2D_BINOP_SET,  // a=dstArr, b=opBase, c=binOpKind, d=colonMask, e=skipCount
+    INDEX_SET_ND,       // arr, base, ndims, val  R[arr](R[base]..R[base+ndims-1]) = R[val]
     INDEX_DELETE,    // arr, idx               R[arr](R[idx]) = []             1D
     INDEX_DELETE_2D, // arr, row, col          R[arr](R[row], R[col]) = []     2D
     INDEX_DELETE_ND, // arr, base, ndims       R[arr](R[base]..R[base+ndims-1]) = []

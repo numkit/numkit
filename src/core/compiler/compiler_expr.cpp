@@ -146,7 +146,9 @@ keel::u16 Compiler::compileAssign(const ASTNode *node)
                            || (lastOp >= OpCode::EMUL && lastOp <= OpCode::EPOW)
                            || (lastOp >= OpCode::ADD_SS && lastOp <= OpCode::NEG_S)
                            || (lastOp >= OpCode::MULADD && lastOp <= OpCode::EMULSUB)
-                           || lastOp == OpCode::CALL_BUILTIN;
+                           || lastOp == OpCode::CALL_BUILTIN
+                           || lastOp == OpCode::ROW_GET
+                           || lastOp == OpCode::COL_GET;
         }
 
         // This node produces a write to lhs — track it for DebugWorkspace
@@ -777,6 +779,24 @@ keel::u16 Compiler::compileBinaryOp(const ASTNode *node)
             const ASTNode *lv = levels[li - 1];
             const keel::String &lOp = lv->strValue;
             const ASTNode *rhs = lv->children[1].get();
+            if ((lOp == "*" || lOp == ".*") && li >= 2) {
+                const ASTNode *nextLv = levels[li - 2];
+                const ASTNode *nextRhs = nextLv->children[1].get();
+                const bool nextRhsIsProd = nextRhs->type == NodeType::BINARY_OP
+                                           && (nextRhs->strValue == "*" || nextRhs->strValue == ".*");
+                if (nextLv->strValue == "+" && !nextRhsIsProd) {
+                    keel::u16 mulB = compileNode(rhs);
+                    keel::u16 addend = compileNode(nextRhs);
+                    keel::u16 dst = tempReg();
+                    OpCode fop = (lOp == ".*") ? OpCode::EMULADD : OpCode::MULADD;
+                    emit(Instruction::make_abcde(fop, dst, addend, acc, 0, mulB));
+                    if (scalarRegs_.test(addend) && scalarRegs_.test(acc) && scalarRegs_.test(mulB))
+                        scalarRegs_.set(dst);
+                    acc = dst;
+                    --li;
+                    continue;
+                }
+            }
             if ((lOp == "+" || lOp == "-") && rhs->type == NodeType::BINARY_OP
                 && (rhs->strValue == "*" || rhs->strValue == ".*")
                 && !fusedOperandRegs_.contains(rhs)) {
@@ -801,6 +821,24 @@ keel::u16 Compiler::compileBinaryOp(const ASTNode *node)
             && (rhs->strValue == "*" || rhs->strValue == ".*")
             && !fusedOperandRegs_.contains(rhs))
             return emitFusedMulAdd(op == "+", rhs, compileNode(node->children[0].get()));
+        if (op == "+") {
+            const ASTNode *lhsChild = node->children[0].get();
+            if (lhsChild->type == NodeType::BINARY_OP
+                && (lhsChild->strValue == "*" || lhsChild->strValue == ".*")
+                && !fusedOperandRegs_.contains(lhsChild)) {
+                // Preserve strict left-to-right operand evaluation order: mulA, mulB, then acc.
+                keel::u16 mulA = compileNode(lhsChild->children[0].get());
+                keel::u16 mulB = compileNode(lhsChild->children[1].get());
+                keel::u16 acc  = compileNode(rhs);
+                keel::u16 dst  = tempReg();
+                const bool ewise = (lhsChild->strValue == ".*");
+                OpCode fop = ewise ? OpCode::EMULADD : OpCode::MULADD;
+                emit(Instruction::make_abcde(fop, dst, acc, mulA, 0, mulB));
+                if (scalarRegs_.test(acc) && scalarRegs_.test(mulA) && scalarRegs_.test(mulB))
+                    scalarRegs_.set(dst);
+                return dst;
+            }
+        }
     }
 
     keel::u16 left = compileNode(node->children[0].get());
