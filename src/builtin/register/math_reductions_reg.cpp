@@ -174,25 +174,49 @@ void typedReduceAlongDim(const Value &x, keel::i32 redDim, T *dst,
     for (keel::i32 i = 0; i < redAxis; ++i) B *= d.dim(i);
     keel::usize O = 1;
     for (keel::i32 i = redAxis + 1; i < d.ndim(); ++i) O *= d.dim(i);
-
-    auto reduceSlice = [&](keel::usize baseOff, keel::usize stride) -> T {
-        keel::f64 acc = init;
-        for (keel::usize k = 0; k < sliceLen; ++k)
-            acc = accumOp(acc, x.elemAsDouble(baseOff + k * stride));
-        return finalize(acc, sliceLen);
-    };
+    const keel::usize total = B * sliceLen * O;
 
     if (B == 1) {
-        for (keel::usize o = 0; o < O; ++o) dst[o] = reduceSlice(o * sliceLen, 1);
+        const keel::usize thresh = (total >= 65536u && O >= 2u) ? 2u : (O + 1u);
+        numkit::detail::parallel_for(O, thresh,
+            [&](keel::usize o0, keel::usize o1) {
+                for (keel::usize o = o0; o < o1; ++o) {
+                    const keel::usize baseOff = o * sliceLen;
+                    keel::f64 acc = init;
+                    for (keel::usize k = 0; k < sliceLen; ++k)
+                        acc = accumOp(acc, x.elemAsDouble(baseOff + k));
+                    dst[o] = finalize(acc, sliceLen);
+                }
+            },
+            numkit::detail::kElementwiseMaxWorkers);
         return;
     }
-    for (keel::usize o = 0; o < O; ++o) {
-        for (keel::usize b = 0; b < B; ++b) {
-            const keel::usize base = o * sliceLen * B + b;
-            const keel::usize outIdx = o * B + b;
-            dst[outIdx] = reduceSlice(base, B);
-        }
-    }
+
+    constexpr keel::usize kStrip = 128u;
+    const keel::usize nStrips = (B + kStrip - 1u) / kStrip;
+    const keel::usize nTasks  = O * nStrips;
+    const keel::usize thresh  = (total >= 65536u && nTasks >= 2u) ? 2u : (nTasks + 1u);
+    numkit::detail::parallel_for(nTasks, thresh,
+        [&](keel::usize t0, keel::usize t1) {
+            keel::f64 accBuf[kStrip];
+            for (keel::usize t = t0; t < t1; ++t) {
+                const keel::usize o   = t / nStrips;
+                const keel::usize s   = t % nStrips;
+                const keel::usize b0  = s * kStrip;
+                const keel::usize len = keel::min(kStrip, B - b0);
+                for (keel::usize i = 0u; i < len; ++i) accBuf[i] = init;
+                const keel::usize oBase = o * sliceLen * B + b0;
+                for (keel::usize k = 0u; k < sliceLen; ++k) {
+                    const keel::usize rowOff = oBase + k * B;
+                    for (keel::usize i = 0u; i < len; ++i)
+                        accBuf[i] = accumOp(accBuf[i], x.elemAsDouble(rowOff + i));
+                }
+                T *outPtr = dst + o * B + b0;
+                for (keel::usize i = 0u; i < len; ++i)
+                    outPtr[i] = finalize(accBuf[i], sliceLen);
+            }
+        },
+        numkit::detail::kElementwiseMaxWorkers);
 }
 
 inline Value allocReduceOutput(const Value &x, keel::i32 redDim, ValueType outType, keel::Allocator *mr)
@@ -339,6 +363,7 @@ void complexReduceAlongDim(const Value &x, keel::i32 redDim, keel::c64 *dst,
                            keel::c64 init, AccumOp accumOp, Finalize finalize)
 {
     const bool typeMatches = (x.type() == ValueType::COMPLEX);
+    const keel::c64 *rawCx = typeMatches ? x.complexData() : nullptr;
     const auto &d = x.dims();
     const keel::i32 redAxis = redDim - 1;
     const keel::usize sliceLen = d.dim(redAxis);
@@ -346,25 +371,64 @@ void complexReduceAlongDim(const Value &x, keel::i32 redDim, keel::c64 *dst,
     for (keel::i32 i = 0; i < redAxis; ++i) B *= d.dim(i);
     keel::usize O = 1;
     for (keel::i32 i = redAxis + 1; i < d.ndim(); ++i) O *= d.dim(i);
-
-    auto reduceSlice = [&](keel::usize baseOff, keel::usize stride) -> keel::c64 {
-        keel::c64 acc = init;
-        for (keel::usize k = 0; k < sliceLen; ++k)
-            acc = accumOp(acc, readElemAsComplex(x, baseOff + k * stride, typeMatches));
-        return finalize(acc, sliceLen);
-    };
+    const keel::usize total = B * sliceLen * O;
 
     if (B == 1) {
-        for (keel::usize o = 0; o < O; ++o) dst[o] = reduceSlice(o * sliceLen, 1);
+        const keel::usize thresh = (total >= 32768u && O >= 2u) ? 2u : (O + 1u);
+        numkit::detail::parallel_for(O, thresh,
+            [&](keel::usize o0, keel::usize o1) {
+                for (keel::usize o = o0; o < o1; ++o) {
+                    const keel::usize baseOff = o * sliceLen;
+                    keel::c64 acc = init;
+                    if (rawCx) {
+                        const keel::c64 *col = rawCx + baseOff;
+                        for (keel::usize k = 0; k < sliceLen; ++k)
+                            acc = accumOp(acc, col[k]);
+                    } else {
+                        for (keel::usize k = 0; k < sliceLen; ++k)
+                            acc = accumOp(acc, readElemAsComplex(x, baseOff + k, false));
+                    }
+                    dst[o] = finalize(acc, sliceLen);
+                }
+            },
+            numkit::detail::kElementwiseMaxWorkers);
         return;
     }
-    for (keel::usize o = 0; o < O; ++o) {
-        for (keel::usize b = 0; b < B; ++b) {
-            const keel::usize base = o * sliceLen * B + b;
-            const keel::usize outIdx = o * B + b;
-            dst[outIdx] = reduceSlice(base, B);
-        }
-    }
+
+    constexpr keel::usize kStrip = 128u;
+    const keel::usize nStrips = (B + kStrip - 1u) / kStrip;
+    const keel::usize nTasks  = O * nStrips;
+    const keel::usize thresh  = (total >= 32768u && nTasks >= 2u) ? 2u : (nTasks + 1u);
+    numkit::detail::parallel_for(nTasks, thresh,
+        [&](keel::usize t0, keel::usize t1) {
+            keel::c64 accBuf[kStrip];
+            for (keel::usize t = t0; t < t1; ++t) {
+                const keel::usize o   = t / nStrips;
+                const keel::usize s   = t % nStrips;
+                const keel::usize b0  = s * kStrip;
+                const keel::usize len = keel::min(kStrip, B - b0);
+                for (keel::usize i = 0u; i < len; ++i) accBuf[i] = init;
+                const keel::usize oBase = o * sliceLen * B + b0;
+                if (rawCx) {
+                    const keel::c64 *pBase = rawCx + oBase;
+                    for (keel::usize k = 0u; k < sliceLen; ++k) {
+                        const keel::c64 *row = pBase + k * B;
+                        for (keel::usize i = 0u; i < len; ++i)
+                            accBuf[i] = accumOp(accBuf[i], row[i]);
+                    }
+                } else {
+                    for (keel::usize k = 0u; k < sliceLen; ++k) {
+                        const keel::usize rowOff = oBase + k * B;
+                        for (keel::usize i = 0u; i < len; ++i)
+                            accBuf[i] = accumOp(accBuf[i], readElemAsComplex(x, rowOff + i, false));
+                    }
+                }
+                keel::c64 *outPtr = dst + o * B + b0;
+                for (keel::usize i = 0u; i < len; ++i)
+                    outPtr[i] = finalize(accBuf[i], sliceLen);
+            }
+        },
+        numkit::detail::kElementwiseMaxWorkers);
 }
 
 template <typename AccumOp, typename Finalize>

@@ -539,6 +539,8 @@ bool VM::tryExecTiledSliceLoop(const BytecodeChunk &chunk,
             case OpCode::ERDIV:
             case OpCode::MUL:
             case OpCode::RDIV: {
+                if (ins.op == OpCode::MUL && ins.e != 0u)
+                    return false;
                 RegKind lk = ensureReadKind(ins.b);
                 RegKind rk = ensureReadKind(ins.c);
                 if ((lk != RegKind::Scalar && lk != RegKind::Vec)
@@ -577,6 +579,8 @@ bool VM::tryExecTiledSliceLoop(const BytecodeChunk &chunk,
             case OpCode::MULSUB:
             case OpCode::EMULADD:
             case OpCode::EMULSUB: {
+                if ((ins.op == OpCode::MULADD || ins.op == OpCode::MULSUB) && ins.d != 0)
+                    return false;
                 RegKind ak = ensureReadKind(ins.b);
                 RegKind mk1 = ensureReadKind(ins.c);
                 RegKind mk2 = ensureReadKind(ins.e);

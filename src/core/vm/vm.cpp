@@ -18,6 +18,7 @@
 #include <numkit/value/error.hpp>
 #include <numkit/core/engine.hpp>
 #include <numkit/value/index.hpp>
+#include <numkit/builtin/ops.hpp>
 #include <numkit/ops/binary_ops.hpp>
 
 #include "core/vm/vm_internal.hpp"
@@ -396,6 +397,26 @@ enter_frame:
                 }
                 break;
             case OpCode::MUL:
+                if (I.e != 0u) {
+                    const keel::u8 trA = keel::as<keel::u8>(I.e & 3u);
+                    const keel::u8 trB = keel::as<keel::u8>((I.e >> 2u) & 3u);
+                    const Value &va = R[I.b];
+                    const Value &vb = R[I.c];
+                    const bool plainA = va.isNumeric() || va.isLogical() || va.isChar();
+                    const bool plainB = vb.isNumeric() || vb.isLogical() || vb.isChar();
+                    if (plainA && plainB) {
+                        R[I.a] = builtin::mtimesTransposed(va, trA, vb, trB, engine_.mr_);
+                    } else {
+                        Value lhs = (trA == 1u) ? unarySlowPath(OpCode::TRANSPOSE, va)
+                                  : (trA == 2u) ? unarySlowPath(OpCode::CTRANSPOSE, va)
+                                                : va;
+                        Value rhs = (trB == 1u) ? unarySlowPath(OpCode::TRANSPOSE, vb)
+                                  : (trB == 2u) ? unarySlowPath(OpCode::CTRANSPOSE, vb)
+                                                : vb;
+                        R[I.a] = binarySlowPath(OpCode::MUL, lhs, rhs);
+                    }
+                    break;
+                }
                 if (isArithScalar(R[I.b]) && isArithScalar(R[I.c])) {
                     R[I.a].setScalarFast(asScalar(R[I.b]) * asScalar(R[I.c]));
                 } else if (!tryInPlaceBinaryOp(R[I.a], OpCode::MUL, R[I.b], R[I.c])) {
@@ -509,23 +530,40 @@ enter_frame:
             // product double is read before the dst write, so dst==src aliasing
             // is safe.
             case OpCode::MULADD:
-                if (isArithScalar(R[I.b]) && isArithScalar(R[I.c]) && isArithScalar(R[I.e])) {
+            case OpCode::MULSUB: {
+                const bool isAdd = (I.op == OpCode::MULADD);
+                if (I.d == 0 && isArithScalar(R[I.b]) && isArithScalar(R[I.c]) && isArithScalar(R[I.e])) {
                     keel::f64 prod = asScalar(R[I.c]) * asScalar(R[I.e]);
-                    R[I.a].setScalarFast(asScalar(R[I.b]) + prod);
-                } else if (!tryVectorMulAddSub(R[I.a], true, false, R[I.b], R[I.c], R[I.e], engine_.mr_)) {
-                    Value prod = binarySlowPath(OpCode::MUL, R[I.c], R[I.e]);
-                    R[I.a] = binarySlowPath(OpCode::ADD, R[I.b], prod);
+                    R[I.a].setScalarFast(isAdd ? (asScalar(R[I.b]) + prod) : (asScalar(R[I.b]) - prod));
+                } else if (I.d == 0 && tryVectorMulAddSub(R[I.a], isAdd, false, R[I.b], R[I.c], R[I.e], engine_.mr_)) {
+                    // Handled by vector MulAdd fast path
+                } else {
+                    const keel::u8 trA = keel::as<keel::u8>(keel::as<keel::u32>(I.d) & 3u);
+                    const keel::u8 trB = keel::as<keel::u8>((keel::as<keel::u32>(I.d) >> 2u) & 3u);
+                    const bool plainAcc = R[I.b].isNumeric() || R[I.b].isLogical() || R[I.b].isChar();
+                    const bool plainA   = R[I.c].isNumeric() || R[I.c].isLogical() || R[I.c].isChar();
+                    const bool plainB   = R[I.e].isNumeric() || R[I.e].isLogical() || R[I.e].isChar();
+                    if (plainAcc && plainA && plainB) {
+                        if (I.a == I.b) {
+                            R[I.a] = builtin::mtimesAccumulate(R[I.a], isAdd, R[I.c], trA, R[I.e], trB, engine_.mr_);
+                        } else {
+                            Value prod = builtin::mtimesTransposed(R[I.c], trA, R[I.e], trB, engine_.mr_);
+                            R[I.a] = isAdd ? builtin::plus(R[I.b], prod, engine_.mr_)
+                                           : builtin::minus(R[I.b], prod, engine_.mr_);
+                        }
+                    } else {
+                        Value lhs = (trA == 1u) ? unarySlowPath(OpCode::TRANSPOSE, R[I.c])
+                                  : (trA == 2u) ? unarySlowPath(OpCode::CTRANSPOSE, R[I.c])
+                                                : R[I.c];
+                        Value rhs = (trB == 1u) ? unarySlowPath(OpCode::TRANSPOSE, R[I.e])
+                                  : (trB == 2u) ? unarySlowPath(OpCode::CTRANSPOSE, R[I.e])
+                                                : R[I.e];
+                        Value prod = binarySlowPath(OpCode::MUL, lhs, rhs);
+                        R[I.a] = binarySlowPath(isAdd ? OpCode::ADD : OpCode::SUB, R[I.b], prod);
+                    }
                 }
                 break;
-            case OpCode::MULSUB:
-                if (isArithScalar(R[I.b]) && isArithScalar(R[I.c]) && isArithScalar(R[I.e])) {
-                    keel::f64 prod = asScalar(R[I.c]) * asScalar(R[I.e]);
-                    R[I.a].setScalarFast(asScalar(R[I.b]) - prod);
-                } else if (!tryVectorMulAddSub(R[I.a], false, false, R[I.b], R[I.c], R[I.e], engine_.mr_)) {
-                    Value prod = binarySlowPath(OpCode::MUL, R[I.c], R[I.e]);
-                    R[I.a] = binarySlowPath(OpCode::SUB, R[I.b], prod);
-                }
-                break;
+            }
             case OpCode::EMULADD:
                 if (isArithScalar(R[I.b]) && isArithScalar(R[I.c]) && isArithScalar(R[I.e])) {
                     keel::f64 prod = asScalar(R[I.c]) * asScalar(R[I.e]);

@@ -243,3 +243,48 @@ TEST_F(OpsTest, StageC2VmathBroadcastAndFastPowers) {
         "         max(abs(x.^(-0.5) - 1./sqrt(x))), max(abs(pow2(x, 3) - x * 8))]); e");
     EXPECT_LT(pFast.toScalar(), 1e-13);
 }
+
+TEST_F(OpsTest, StageC3TransposeGemmSingleBlasPagemtimesAndComplexReduce) {
+    // 1. Transpose-fused GEMM & in-place MULADD across double, single, and complex
+    Value trGemm = engine->eval(
+        "rng(7); A = complex(randn(96, 48), randn(96, 48)); B = complex(randn(96, 32), randn(96, 32)); "
+        "At = transpose(A); Ac = ctranspose(A); Bt = transpose(B); Bc = ctranspose(B); "
+        "e1 = max(abs(reshape(A.' * B - At * B, [], 1))); "
+        "e2 = max(abs(reshape(A' * B - Ac * B, [], 1))); "
+        "e3 = max(abs(reshape(At * Bt.' - At * B, [], 1))); "
+        "e4 = max(abs(reshape(Ac * Bc' - Ac * B, [], 1))); "
+        "C = complex(ones(48, 32), ones(48, 32)); Cref = C + At * B; C = C + A.' * B; "
+        "e5 = max(abs(C(:) - Cref(:))); "
+        "max([e1, e2, e3, e4, e5])");
+    EXPECT_LT(trGemm.toScalar(), 1e-12);
+
+    // 2. Native SINGLE mtimes + transpose-fused GEMM
+    Value sngGemm = engine->eval(
+        "As = single(randn(64, 40)); Bs = single(randn(64, 24)); "
+        "Cs = As' * Bs; Cref = single(double(As)' * double(Bs)); "
+        "isa(Cs, 'single') && max(abs(Cs(:) - Cref(:))) < 1e-4");
+    EXPECT_TRUE(sngGemm.toBool());
+
+    // 3. Complex & Single pagemtimes (including [1xK]*[KxK] and 'transpose'/'ctranspose')
+    Value pgChk = engine->eval(
+        "E = complex(randn(1, 32, 40), randn(1, 32, 40)); "
+        "Xp = complex(randn(32, 32, 40), randn(32, 32, 40)); "
+        "Ec = pagectranspose(E); "
+        "P = pagemtimes(pagemtimes(E, Xp), 'none', E, 'transpose'); "
+        "Pc = pagemtimes(pagemtimes(Ec, 'ctranspose', Xp, 'none'), 'none', E, 'ctranspose'); "
+        "err = 0; "
+        "for k = 1:40, "
+        "  err = max(err, abs(P(1,1,k) - E(:,:,k) * Xp(:,:,k) * (E(:,:,k).'))); "
+        "  err = max(err, abs(Pc(1,1,k) - E(:,:,k) * Xp(:,:,k) * (E(:,:,k)'))); "
+        "end; err");
+    EXPECT_LT(pgChk.toScalar(), 1e-11);
+
+    // 4. Complex reductions along dim 1, 2, 3 (L1-strip B > 1 path) & dot
+    Value cxRed = engine->eval(
+        "Z = complex(randn(300, 32, 4), randn(300, 32, 4)); "
+        "S2 = sum(Z, 2); M2 = mean(Z, 2); "
+        "Sref = sum(real(Z), 2) + 1i * sum(imag(Z), 2); "
+        "D = dot(Z(:,:,1), Z(:,:,2)); Dref = sum(conj(Z(:,:,1)) .* Z(:,:,2), 1); "
+        "max([max(abs(S2(:) - Sref(:))), max(abs(M2(:) - Sref(:)/32)), max(abs(D(:) - Dref(:)))])");
+    EXPECT_LT(cxRed.toScalar(), 1e-12);
+}

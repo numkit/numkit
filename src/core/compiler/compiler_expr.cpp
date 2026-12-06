@@ -1096,6 +1096,22 @@ keel::u16 Compiler::compileBinaryOp(const ASTNode *node)
     // nothing today (and fusion is an optimization, never semantics);
     // MULADD fires per level with the accumulated left.
     // (bugs/closed/core/debug-compiler-overflow-crash.md)
+    auto unwrapMulTrans = [&](const ASTNode *sub, keel::u8 &outTr) -> const ASTNode * {
+        outTr = 0u;
+        if (sub && sub->type == NodeType::UNARY_OP && sub->children.size() == 1
+            && sub->children[0] && !fusedOperandRegs_.contains(sub)) {
+            if (sub->strValue == ".'") {
+                outTr = 1u;
+                return sub->children[0].get();
+            }
+            if (sub->strValue == "'") {
+                outTr = 2u;
+                return sub->children[0].get();
+            }
+        }
+        return sub;
+    };
+
     if (node->children[0]->type == NodeType::BINARY_OP) {
         keel::Array<const ASTNode *> levels;
         const ASTNode *n = node;
@@ -1105,23 +1121,32 @@ keel::u16 Compiler::compileBinaryOp(const ASTNode *node)
             levels.push_back(n);
             n = n->children[0].get();
         }
-        keel::u16 acc = compileNode(n);
+        keel::u8 pendingTransA = 0u;
+        const ASTNode *leafNode = (!levels.empty() && levels.back()->strValue == "*")
+            ? unwrapMulTrans(n, pendingTransA)
+            : n;
+        keel::u16 acc = compileNode(leafNode);
         for (keel::usize li = levels.size(); li > 0; --li) {
             const ASTNode *lv = levels[li - 1];
             const keel::String &lOp = lv->strValue;
             const ASTNode *rhs = lv->children[1].get();
+            const keel::u8 curTransA = pendingTransA;
+            pendingTransA = 0u;
             if ((lOp == "*" || lOp == ".*") && li >= 2) {
                 const ASTNode *nextLv = levels[li - 2];
                 const ASTNode *nextRhs = nextLv->children[1].get();
                 const bool nextRhsIsProd = nextRhs->type == NodeType::BINARY_OP
                                            && (nextRhs->strValue == "*" || nextRhs->strValue == ".*");
                 if (nextLv->strValue == "+" && !nextRhsIsProd) {
-                    keel::u16 mulB = compileNode(rhs);
+                    keel::u8 transB = 0u;
+                    const ASTNode *rhsMul = (lOp == "*") ? unwrapMulTrans(rhs, transB) : rhs;
+                    keel::u16 mulB = compileNode(rhsMul);
                     keel::u16 addend = compileNode(nextRhs);
                     keel::u16 dst = tempReg();
                     OpCode fop = (lOp == ".*") ? OpCode::EMULADD : OpCode::MULADD;
-                    emit(Instruction::make_abcde(fop, dst, addend, acc, 0, mulB));
-                    if (scalarRegs_.test(addend) && scalarRegs_.test(acc) && scalarRegs_.test(mulB))
+                    const keel::i32 trFlags = (lOp == "*") ? keel::as<keel::i32>(curTransA | (transB << 2u)) : 0;
+                    emit(Instruction::make_abcde(fop, dst, addend, acc, trFlags, mulB));
+                    if (trFlags == 0 && scalarRegs_.test(addend) && scalarRegs_.test(acc) && scalarRegs_.test(mulB))
                         scalarRegs_.set(dst);
                     acc = dst;
                     --li;
@@ -1132,6 +1157,20 @@ keel::u16 Compiler::compileBinaryOp(const ASTNode *node)
                 && (rhs->strValue == "*" || rhs->strValue == ".*")
                 && !fusedOperandRegs_.contains(rhs)) {
                 acc = emitFusedMulAdd(lOp == "+", rhs, acc);
+                continue;
+            }
+            if (lOp == "*") {
+                keel::u8 transB = 0u;
+                const ASTNode *rhsUnwrapped = unwrapMulTrans(rhs, transB);
+                keel::u16 right = compileNode(rhsUnwrapped);
+                if (curTransA != 0u || transB != 0u) {
+                    keel::u16 dst = tempReg();
+                    emit(Instruction::make_abcde(OpCode::MUL, dst, acc, right, 0,
+                                                 keel::as<keel::u16>(curTransA | (transB << 2u))));
+                    acc = dst;
+                    continue;
+                }
+                acc = emitPlainBinary(lOp, acc, right);
                 continue;
             }
             keel::u16 right = compileNode(rhs);
@@ -1158,17 +1197,37 @@ keel::u16 Compiler::compileBinaryOp(const ASTNode *node)
                 && (lhsChild->strValue == "*" || lhsChild->strValue == ".*")
                 && !fusedOperandRegs_.contains(lhsChild)) {
                 // Preserve strict left-to-right operand evaluation order: mulA, mulB, then acc.
-                keel::u16 mulA = compileNode(lhsChild->children[0].get());
-                keel::u16 mulB = compileNode(lhsChild->children[1].get());
+                const bool ewise = (lhsChild->strValue == ".*");
+                keel::u8 transA = 0u, transB = 0u;
+                const ASTNode *aNode = ewise ? lhsChild->children[0].get()
+                                             : unwrapMulTrans(lhsChild->children[0].get(), transA);
+                const ASTNode *bNode = ewise ? lhsChild->children[1].get()
+                                             : unwrapMulTrans(lhsChild->children[1].get(), transB);
+                keel::u16 mulA = compileNode(aNode);
+                keel::u16 mulB = compileNode(bNode);
                 keel::u16 acc  = compileNode(rhs);
                 keel::u16 dst  = tempReg();
-                const bool ewise = (lhsChild->strValue == ".*");
                 OpCode fop = ewise ? OpCode::EMULADD : OpCode::MULADD;
-                emit(Instruction::make_abcde(fop, dst, acc, mulA, 0, mulB));
-                if (scalarRegs_.test(acc) && scalarRegs_.test(mulA) && scalarRegs_.test(mulB))
+                const keel::i32 trFlags = ewise ? 0 : keel::as<keel::i32>(transA | (transB << 2u));
+                emit(Instruction::make_abcde(fop, dst, acc, mulA, trFlags, mulB));
+                if (trFlags == 0 && scalarRegs_.test(acc) && scalarRegs_.test(mulA) && scalarRegs_.test(mulB))
                     scalarRegs_.set(dst);
                 return dst;
             }
+        }
+    }
+
+    if (op == "*") {
+        keel::u8 transA = 0u, transB = 0u;
+        const ASTNode *lhsUnwrapped = unwrapMulTrans(node->children[0].get(), transA);
+        const ASTNode *rhsUnwrapped = unwrapMulTrans(node->children[1].get(), transB);
+        if (transA != 0u || transB != 0u) {
+            keel::u16 left = compileNode(lhsUnwrapped);
+            keel::u16 right = compileNode(rhsUnwrapped);
+            keel::u16 dst = tempReg();
+            emit(Instruction::make_abcde(OpCode::MUL, dst, left, right, 0,
+                                         keel::as<keel::u16>(transA | (transB << 2u))));
+            return dst;
         }
     }
 
@@ -1181,14 +1240,27 @@ keel::u16 Compiler::compileBinaryOp(const ASTNode *node)
 // node — compiles its operands and emits one MULADD/MULSUB opcode.
 keel::u16 Compiler::emitFusedMulAdd(bool isPlus, const ASTNode *rhs, keel::u16 acc)
 {
-    keel::u16 mulA = compileNode(rhs->children[0].get());
-    keel::u16 mulB = compileNode(rhs->children[1].get());
-    keel::u16 dst  = tempReg();
     const bool ewise = (rhs->strValue == ".*");
+    keel::u8 transA = 0u, transB = 0u;
+    auto unwrapSub = [&](const ASTNode *sub, keel::u8 &outTr) -> const ASTNode * {
+        outTr = 0u;
+        if (!ewise && sub && sub->type == NodeType::UNARY_OP && sub->children.size() == 1
+            && sub->children[0] && !fusedOperandRegs_.contains(sub)) {
+            if (sub->strValue == ".'") { outTr = 1u; return sub->children[0].get(); }
+            if (sub->strValue == "'")  { outTr = 2u; return sub->children[0].get(); }
+        }
+        return sub;
+    };
+    const ASTNode *aNode = unwrapSub(rhs->children[0].get(), transA);
+    const ASTNode *bNode = unwrapSub(rhs->children[1].get(), transB);
+    keel::u16 mulA = compileNode(aNode);
+    keel::u16 mulB = compileNode(bNode);
+    keel::u16 dst  = tempReg();
     OpCode fop = isPlus ? (ewise ? OpCode::EMULADD : OpCode::MULADD)
                         : (ewise ? OpCode::EMULSUB : OpCode::MULSUB);
-    emit(Instruction::make_abcde(fop, dst, acc, mulA, 0, mulB));
-    if (scalarRegs_.test(acc) && scalarRegs_.test(mulA) && scalarRegs_.test(mulB))
+    const keel::i32 trFlags = ewise ? 0 : keel::as<keel::i32>(transA | (transB << 2u));
+    emit(Instruction::make_abcde(fop, dst, acc, mulA, trFlags, mulB));
+    if (trFlags == 0 && scalarRegs_.test(acc) && scalarRegs_.test(mulA) && scalarRegs_.test(mulB))
         scalarRegs_.set(dst);
     return dst;
 }
