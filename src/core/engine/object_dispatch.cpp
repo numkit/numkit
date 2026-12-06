@@ -18,7 +18,6 @@
 #include <numkit/value/error.hpp>
 #include "core/compiler/compiler.hpp"
 #include "core/engine/engine_internal.hpp"
-#include "core/tree_walker/tree_walker.hpp"
 #include "core/vm/vm.hpp"
 
 namespace numkit {
@@ -453,24 +452,6 @@ void Engine::objectStoreSlice(Value &dst, keel::ArrayRef<keel::Array<keel::usize
         dst.objectAssignND(perDim, coercedVal, fill, allocator());
 }
 
-namespace {
-// Push the running class onto the access-context stack for the duration of a
-// method/constructor body; pops on scope exit (incl. exceptions). The class
-// is `uf.ownerClass`, set when the classdef body was registered.
-struct ClassCtxGuard
-{
-    Engine *engine;
-    ClassCtxGuard(Engine *e, keel::StringRef className, bool isCtor)
-        : engine(e)
-    {
-        engine->pushClassCtx(className, isCtor);
-    }
-    ~ClassCtxGuard() { engine->popClassCtx(); }
-    ClassCtxGuard(const ClassCtxGuard &) = delete;
-    ClassCtxGuard &operator=(const ClassCtxGuard &) = delete;
-};
-} // namespace
-
 keel::Array<Value> Engine::invokeUserFunction_(const UserFunction &uf,
                                                  keel::ArrayRef<Value> args,
                                                  keel::usize nout,
@@ -478,28 +459,14 @@ keel::Array<Value> Engine::invokeUserFunction_(const UserFunction &uf,
                                                  const Value *ctorSeed)
 {
     const keel::usize effNout = keel::max<keel::usize>(nout, 1);
-    if (backend_ == Backend::VM) {
-        if (!vm_)
-            throw numkit::Error("VM backend is unavailable");
-        const BytecodeChunk *cc = ensureClassMethodChunk(uf);
-        if (!cc) {
-            auto msg = keel::format("Failed to compile function '{}'", uf.name);
-            throw numkit::Error(msg.c_str());
-        }
-        return vm_->callReentrant(*cc, args, effNout, uf.ownerClass, isCtor, ctorSeed);
+    if (!vm_)
+        throw numkit::Error("VM backend is unavailable");
+    const BytecodeChunk *cc = ensureClassMethodChunk(uf);
+    if (!cc) {
+        auto msg = keel::format("Failed to compile function '{}'", uf.name);
+        throw numkit::Error(msg.c_str());
     }
-    if (!treeWalker_)
-        throw numkit::Error("TreeWalker backend is unavailable");
-    if (!uf.ownerClass.empty()) {
-        ClassCtxGuard ctx(this, uf.ownerClass, isCtor);
-        if (isCtor) {
-            keel::Array<Value> out;
-            out.push_back(treeWalker_->runClassCtor(uf, ctorSeed ? *ctorSeed : Value(), args));
-            return out;
-        }
-        return treeWalker_->runClassMethod(uf, args, effNout);
-    }
-    return treeWalker_->callUserFunctionMulti(uf, args, workspaceEnv_.get(), effNout);
+    return vm_->callReentrant(*cc, args, effNout, uf.ownerClass, isCtor, ctorSeed);
 }
 
 keel::Array<Value> Engine::invokeClassMethod(const UserFunction &uf, keel::ArrayRef<Value> args,
@@ -519,30 +486,25 @@ Value Engine::evalConstExpr(const ASTNode *expr)
 {
     if (!expr)
         return Value::Empty;
-    if (backend_ == Backend::VM) {
-        if (!compiler_ || !vm_)
-            throw numkit::Error("evalConstExpr: VM backend is unavailable");
-        ASTNode fn(NodeType::FUNCTION_DEF);
-        fn.strValue.assign("__const_expr__");
-        fn.returnNames.push_back(keel::String::from("__result__"));
-        auto bodyBlock = keel::make_unique<ASTNode>(NodeType::BLOCK);
-        auto assignNode = keel::make_unique<ASTNode>(NodeType::ASSIGN);
-        assignNode->suppressOutput = true;
-        auto resultId = keel::make_unique<ASTNode>(NodeType::IDENTIFIER);
-        resultId->strValue.assign("__result__");
-        assignNode->children.push_back(keel::move(resultId));
-        assignNode->children.push_back(cloneNode(expr));
-        bodyBlock->children.push_back(keel::move(assignNode));
-        fn.children.push_back(keel::move(bodyBlock));
-        BytecodeChunk chunk = compiler_->compileFunction(&fn);
-        vm_->setCompiledFuncs(&compiler_->compiledFuncs(),
-                              &compiler_->scriptLocalCompiledFuncs());
-        auto r = vm_->callReentrant(chunk, keel::ArrayRef<Value>{}, 1);
-        return r.empty() ? Value::Empty : keel::move(r[0]);
-    }
-    if (treeWalker_)
-        return treeWalker_->evalExpressionPublic(expr, &constantsEnv());
-    throw numkit::Error("evalConstExpr: interpreter backend is unavailable");
+    if (!compiler_ || !vm_)
+        throw numkit::Error("evalConstExpr: VM backend is unavailable");
+    ASTNode fn(NodeType::FUNCTION_DEF);
+    fn.strValue.assign("__const_expr__");
+    fn.returnNames.push_back(keel::String::from("__result__"));
+    auto bodyBlock = keel::make_unique<ASTNode>(NodeType::BLOCK);
+    auto assignNode = keel::make_unique<ASTNode>(NodeType::ASSIGN);
+    assignNode->suppressOutput = true;
+    auto resultId = keel::make_unique<ASTNode>(NodeType::IDENTIFIER);
+    resultId->strValue.assign("__result__");
+    assignNode->children.push_back(keel::move(resultId));
+    assignNode->children.push_back(cloneNode(expr));
+    bodyBlock->children.push_back(keel::move(assignNode));
+    fn.children.push_back(keel::move(bodyBlock));
+    BytecodeChunk chunk = compiler_->compileFunction(&fn);
+    vm_->setCompiledFuncs(&compiler_->compiledFuncs(),
+                          &compiler_->scriptLocalCompiledFuncs());
+    auto r = vm_->callReentrant(chunk, keel::ArrayRef<Value>{}, 1);
+    return r.empty() ? Value::Empty : keel::move(r[0]);
 }
 
 const BytecodeChunk *Engine::ensureClassMethodChunk(const UserFunction &uf)
@@ -667,28 +629,11 @@ keel::Array<Value> Engine::superMethod(keel::StringRef base, keel::StringRef met
     return invokeClassMethod(**mp, args, nout);
 }
 
-void Engine::pushClassCtx(keel::StringRef className, bool isCtor)
-{
-    classReg_->classCtx.push_back({keel::String::from(className), isCtor});
-}
-
-void Engine::popClassCtx()
-{
-    if (!classReg_->classCtx.empty())
-        classReg_->classCtx.pop_back();
-}
-
-// The class whose method/constructor is currently executing. A TW callback's
-// ClassCtxGuard (classCtx_) is innermost when present; otherwise, under the VM
-// backend, the running class is the VM's top method frame. Empty == script
-// scope. (No separate VM stack — read on demand, so it stays exception-safe.)
+// The class whose method/constructor is currently executing on the VM's top
+// method frame (empty == script scope).
 keel::StringRef Engine::currentClassCtx_() const
 {
-    if (!classReg_->classCtx.empty())
-        return classReg_->classCtx.back().className.as_ref();
-    if (useVM_())
-        return vm_->currentMethodClass();
-    return {};
+    return vm_ ? vm_->currentMethodClass() : keel::StringRef{};
 }
 
 bool Engine::classCtxAllows(keel::StringRef declClass, bool privateOnly) const
@@ -710,11 +655,7 @@ bool Engine::classCtxAllows(keel::StringRef declClass, bool privateOnly) const
 
 bool Engine::classCtxInCtorOf(keel::StringRef declClass) const
 {
-    if (!classReg_->classCtx.empty())
-        return classReg_->classCtx.back().isCtor && classReg_->classCtx.back().className == declClass;
-    if (useVM_())
-        return vm_->currentMethodIsCtor() && vm_->currentMethodClass() == declClass;
-    return false;
+    return vm_ && vm_->currentMethodIsCtor() && vm_->currentMethodClass() == declClass;
 }
 
 void Engine::enforceCtorAccess(keel::StringRef className)

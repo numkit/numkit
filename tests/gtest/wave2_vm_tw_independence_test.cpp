@@ -316,22 +316,17 @@ TEST(Wave2BackendSwitchAndRegGrowthTest, SwitchBackendsAndGrowRegStackMidCallbac
 {
     StandardEngine eng;
 
-    // Define function & closure in TreeWalker, then switch to VM and execute
-    eng.setBackend(Engine::Backend::TreeWalker);
     eng.eval("function y = tw_defined(x); y = x * 3 + 1; end");
     eng.eval("cap = 50; fh_tw = @(z) tw_defined(z) + cap;");
     EXPECT_DOUBLE_EQ(eng.eval("fh_tw(4)").toScalar(), 63.0);
 
-    eng.setBackend(Engine::Backend::VM);
     EXPECT_DOUBLE_EQ(eng.eval("tw_defined(10)").toScalar(), 31.0);
     EXPECT_DOUBLE_EQ(eng.eval("fh_tw(4)").toScalar(), 63.0);
     EXPECT_DOUBLE_EQ(eng.eval("sum(cellfun(fh_tw, {1, 2, 3}))").toScalar(),
                      (4.0 + 50.0) + (7.0 + 50.0) + (10.0 + 50.0));
 
-    // Redefine tw_defined in TreeWalker and verify VM picks up the new definition
-    eng.setBackend(Engine::Backend::TreeWalker);
+    // Redefine tw_defined and verify VM picks up the new definition
     eng.eval("function y = tw_defined(x); y = x * 10; end");
-    eng.setBackend(Engine::Backend::VM);
     EXPECT_DOUBLE_EQ(eng.eval("tw_defined(7)").toScalar(), 70.0);
 
     // Force dynamic regStack_ reallocation inside a callback (cellfun -> recursive 320-reg function)

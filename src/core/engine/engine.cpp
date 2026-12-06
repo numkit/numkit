@@ -28,7 +28,6 @@
 // NOTE: core is library-agnostic — it includes ZERO <nk/<lib>/library.hpp>.
 // The standard library is installed by bundle/ (installStandardLibrary), not
 // by the Engine ctor. This is what keeps core free of any toolbox dependency.
-#include "core/tree_walker/tree_walker.hpp"
 #include "core/vm/vm.hpp"
 #include <numkit/core/plugin_loader.hpp>
 #include <numkit/sys/env.hpp>
@@ -66,7 +65,6 @@ Engine::Engine(keel::Allocator *mr)
     constantsEnv_ = keel::make_unique<Environment>(nullptr, globalsEnv_.get());
     workspaceEnv_ = keel::make_unique<Environment>(constantsEnv_.get(), globalsEnv_.get());
     graphicsScene_ = keel::make_unique<gfx::GraphicsScene>(mr_);
-    treeWalker_ = keel::make_unique<TreeWalker>(*this);
     compiler_ = keel::make_unique<Compiler>(*this);
     vm_ = keel::make_unique<VM>(*this);
     vm_->setCompiledFuncs(&compiler_->compiledFuncs(),
@@ -107,7 +105,6 @@ Engine::~Engine()
 
     vm_.reset();
     compiler_.reset();
-    treeWalker_.reset();
     debugController_.reset();
     debugObserver_.reset();
     workspaceEnv_.reset();
@@ -573,15 +570,6 @@ keel::Array<Value> Engine::callFunctionHandleMulti(const Value &handle,
         throw numkit::Error("callFunctionHandleMulti: argument is not a function handle");
     Environment *e = env ? env : workspaceEnv_.get();
 
-    // TreeWalker mode: dispatch strictly on TreeWalker (which unwraps
-    // funcHandleCaptures, resolves externals/imports, and lazy-loads .m files).
-    if (backend_ != Backend::VM) {
-        if (!treeWalker_)
-            throw numkit::Error("callFunctionHandleMulti: TreeWalker backend is unavailable");
-        return treeWalker_->callHandleMultiPublic(handle, args, e, nout);
-    }
-
-    // VM mode: dispatch strictly on VM (zero TreeWalker fallback).
     if (!vm_)
         throw numkit::Error("callFunctionHandleMulti: VM backend is unavailable");
 
@@ -631,48 +619,39 @@ keel::Array<Value> Engine::callFunctionHandleMulti(const Value &handle,
 
 void Engine::writeThroughScopeVar_(Environment *env, keel::StringRef name, const Value &val)
 {
-    if (useVM_())
+    if (vm_)
         vm_->writeToFrameMatchingEnv(env, name, val);
 }
 
 void Engine::syncScopeClearAll_(Environment *env)
 {
-    if (useVM_())
+    if (vm_)
         vm_->syncEnvRemovalsToFrame(env);
 }
 
 bool Engine::isInsideFunctionCall() const
 {
-    if (useVM_())
-        return vm_->callDepth() > 0;
-    return treeWalker_ && treeWalker_->callDepth() > 0;
+    return vm_ && vm_->callDepth() > 0;
 }
 
 // ── Frame stack introspection ───────────────────────────────────
 
 keel::i32 Engine::callerDepth() const
 {
-    if (useVM_())
-        return vm_->callDepth();
-    return treeWalker_ ? keel::as<keel::i32>(treeWalker_->activeFrames().size()) : 0;
+    return vm_ ? vm_->callDepth() : 0;
 }
 
 Environment *Engine::callerEnv(keel::i32 n)
 {
     if (n < 0) n = 0;
-    if (useVM_())
-        return vm_->callerEnvAtDepth(n);
-    return treeWalker_ ? treeWalker_->callerEnvAtDepth(n, workspaceEnv_.get())
-                       : workspaceEnv_.get();
+    return vm_ ? vm_->callerEnvAtDepth(n) : workspaceEnv_.get();
 }
 
 void Engine::assignToCaller(keel::i32 n, keel::StringRef name, Value val)
 {
     Environment *env = callerEnv(n);
     if (!env) env = workspaceEnv_.get();
-    // Write-through to register if VM caller frame has the name in its
-    // varMap (so static reads pick up the new value).
-    if (useVM_())
+    if (vm_)
         vm_->assignInCallerFrame(n, name, val);
     env->set(name, keel::move(val));
 }
@@ -685,7 +664,7 @@ void Engine::assignInBase(keel::StringRef name, Value val)
 
 void Engine::syncFrameToEnv(Environment *env)
 {
-    if (useVM_())
+    if (vm_)
         vm_->syncFrameToEnv(env);
 }
 
@@ -720,10 +699,8 @@ keel::String Engine::inputName(keel::i32 k)
         throw numkit::Error(
             "inputname: must be called from within a function");
 
-    const auto names = useVM_()
-                           ? vm_->currentFrameCallerArgNames()
-                           : (treeWalker_ ? treeWalker_->currentFrameCallerArgNames()
-                                          : keel::ArrayRef<keel::String>{});
+    const auto names = vm_ ? vm_->currentFrameCallerArgNames()
+                           : keel::ArrayRef<keel::String>{};
     if (k > keel::as<keel::i32>(names.size()))
         return {};
     return names[k - 1].clone();
@@ -731,16 +708,12 @@ keel::String Engine::inputName(keel::i32 k)
 
 keel::i64 Engine::currentFunctionNargin() const
 {
-    if (useVM_())
-        return vm_->currentFunctionNargin();
-    return treeWalker_ ? treeWalker_->currentFunctionNargin() : -1;
+    return vm_ ? vm_->currentFunctionNargin() : -1;
 }
 
 keel::i64 Engine::currentFunctionNargout() const
 {
-    if (useVM_())
-        return vm_->currentFunctionNargout();
-    return treeWalker_ ? treeWalker_->currentFunctionNargout() : -1;
+    return vm_ ? vm_->currentFunctionNargout() : -1;
 }
 
 void Engine::clearUserFunctions()
@@ -763,11 +736,11 @@ void Engine::beginScript(const ASTNode *ast, keel::Arc<const keel::String> sourc
         return;
     // Pre-register the script's top-level FUNCTION_DEFs into the
     // (now-active) script-local buckets so forward references inside
-    // the script resolve on the active backend.
+    // the script resolve.
     auto adoptLocal = [&](const ASTNode *f) {
         if (!f || f->type != NodeType::FUNCTION_DEF || f->children.empty())
             return;
-        if (backend_ == Backend::VM && compiler_) {
+        if (compiler_) {
             try {
                 compiler_->registerFunction(f, sourceCode);
                 return;
@@ -807,11 +780,8 @@ void Engine::endScript()
 
 void Engine::promoteScriptLocalsToWorkspace()
 {
-    for (auto [k, v] : funcReg_->scriptLocalUserFuncs) {
-        if (backend_ != Backend::VM && compiler_)
-            compiler_->eraseCompiledFunc(k);
+    for (auto [k, v] : funcReg_->scriptLocalUserFuncs)
         funcReg_->userFuncs.put(k.clone(), keel::move(v));
-    }
     funcReg_->scriptLocalUserFuncs.clear();
     if (compiler_)
         compiler_->promoteScriptLocalsToWorkspace();
@@ -1027,7 +997,7 @@ Value Engine::eval(keel::StringRef code, bool suppressTopLevelDisplay)
     if (callerDepth() == 0)
         session_->lastErrorStack.clear();
     refreshStaleMFiles();
-    if (useVM_())
+    if (vm_)
         vm_->flushWorkspaceFrame();
 
     auto ast = parseCode_(*src);
@@ -1055,9 +1025,6 @@ Value Engine::eval(keel::StringRef code, bool suppressTopLevelDisplay)
             }
         }
     } _scriptGuard{*this, isScript};
-
-    if (backend_ != Backend::VM)
-        return treeWalker_->execute(ast.get(), workspaceEnv_.get());
 
     const bool splittable = !debugObserver_ && ast
                             && ast->type == NodeType::BLOCK
@@ -1108,13 +1075,7 @@ Value makeExceptionStruct(keel::StringRef message,
 
 keel::Array<CallStackFrame> Engine::captureCallStack() const
 {
-    if (useVM_()) {
-        auto vmStack = vm_->captureCallStack();
-        if (!vmStack.empty() || !treeWalker_)
-            return vmStack;
-        return treeWalker_->captureCallStack();
-    }
-    return treeWalker_ ? treeWalker_->captureCallStack() : keel::Array<CallStackFrame>{};
+    return vm_ ? vm_->captureCallStack() : keel::Array<CallStackFrame>{};
 }
 
 void Engine::recordLastError(keel::StringRef msg, keel::StringRef id,
@@ -1268,12 +1229,6 @@ Value Engine::eval(keel::StringRef code, Environment *scope,
     auto src = keel::make_arc<const keel::String>(keel::String::from(code));
     if (suppressTopLevelDisplay)
         markTopLevelSuppressed(ast.get());
-
-    if (backend_ != Backend::VM) {
-        // TW already executes statements against the env passed in;
-        // imports and assignments naturally land in `scope`.
-        return treeWalker_->execute(ast.get(), scope);
-    }
 
     // Pre-populate inner top-level's dynVars with caller's variables
     // (registers + existing overlay + env-resident vars) so

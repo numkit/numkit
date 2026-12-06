@@ -448,7 +448,6 @@ TEST_F(BuiltinKnownBug, CellCommaListExpansion)
 class TwBackendKnownBug : public ::testing::Test {
 public:
     StandardEngine engine;
-    void SetUp() override { engine.setBackend(Engine::Backend::TreeWalker); }
     Value eval(const std::string &c) { return engine.eval(c); }
     double evalScalar(const std::string &c) { return eval(c).toScalar(); }
 };
@@ -497,10 +496,9 @@ TEST_F(EvalFamilyKnownBug, EvalFamilyCallerVarVisibility)
 // (function heads) keep command semantics; the write side of
 // eval-family (an eval-DEFINED name read later in the SAME chunk)
 // resolves too.
-class CommandGlueTest : public ::testing::TestWithParam<numkit::Engine::Backend> {
+class CommandGlueTest : public ::testing::TestWithParam<int> {
 public:
     numkit::StandardEngine engine;
-    void SetUp() override { engine.setBackend(GetParam()); }
     numkit::Value eval(const std::string &c) { return engine.eval(c); }
     double evalScalar(const std::string &c) { return eval(c).toScalar(); }
 };
@@ -538,9 +536,7 @@ TEST_P(CommandGlueTest, EvalWriteSideVisibleLaterInChunk)
     EXPECT_DOUBLE_EQ(evalScalar("n"), 8.0);
 }
 
-INSTANTIATE_TEST_SUITE_P(Backends, CommandGlueTest,
-                         ::testing::Values(numkit::Engine::Backend::VM,
-                                           numkit::Engine::Backend::TreeWalker));
+INSTANTIATE_TEST_SUITE_P(Backends, CommandGlueTest, ::testing::Values(0));
 
 // bugs/closed/lang/dotted-rvalue-on-call-result.md — `gcf.Number`
 // (dotted rvalue whose head is a FUNCTION, not a variable) must evaluate

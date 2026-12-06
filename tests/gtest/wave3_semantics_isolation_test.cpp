@@ -398,8 +398,6 @@ TEST(Wave3MultiEngineIsolation, ParallelEnginesIndependentState)
             try {
                 StandardEngine eng;
                 eng.setOutputFunc([](keel::StringRef) {});
-                eng.setBackend((tid % 2 == 0) ? Engine::Backend::VM
-                                              : Engine::Backend::TreeWalker);
 
                 eng.eval(
                     "function r = pcount()\n"

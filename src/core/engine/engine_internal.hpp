@@ -110,13 +110,6 @@ struct ClassDefDesc
     keel::Array<keel::String> hiddenMembers;      // `Hidden` props/methods (own + inherited)
 };
 
-// Active classdef method/constructor frame on the TreeWalker access-control stack.
-struct ClassCtxFrame
-{
-    keel::String className;
-    bool isCtor = false;
-};
-
 // Encapsulated class-registry and classdef metadata state owned by Engine.
 struct ClassRegistryState
 {
@@ -128,7 +121,6 @@ struct ClassRegistryState
     bool suppressDependentCascade = false;
     keel::Array<keel::String> activePropAccessors;
     keel::Array<keel::String> builtinClassSourceTexts;
-    keel::Array<ClassCtxFrame> classCtx;
 
     // Live `classdef < handle` instances for O(1) self-unlinking & cycle GC.
     ObjectState *liveHandleHead = nullptr;

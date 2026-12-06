@@ -18,7 +18,6 @@
 #include <numkit/core/lexer.hpp>
 #include <numkit/core/parser.hpp>
 #include <numkit/core/plugin_loader.hpp>
-#include "core/tree_walker/tree_walker.hpp"
 #include "core/vm/vm.hpp"
 #include "core/engine/engine_internal.hpp"
 

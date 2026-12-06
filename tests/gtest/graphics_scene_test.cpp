@@ -598,7 +598,7 @@ TEST_P(GraphicsSceneTest, Phase3BarHistogramPatchAnimatedLineAndAnnotation)
 
 TEST_P(GraphicsSceneTest, Phase4DirectSceneExportAndReactiveRollback)
 {
-    const std::string tag = (engine.backend() == numkit::Engine::Backend::VM) ? "_vm" : "_tw";
+    const std::string tag = "_vm";
     const std::string fSvg = "numkit_phase4_scene" + tag + ".svg";
     // 1. Live GraphicsScene mutation exported directly to SVG without FigureManager mirror
     eval("close all force;"
@@ -1101,7 +1101,7 @@ TEST_P(GraphicsSceneTest, FieldtestParityFixesColorSurflPrintRgbDatacursorAndTab
 
 TEST_P(GraphicsSceneTest, SpanningSubplotMarkersTexLegendAndPngExport)
 {
-    const std::string tag = (engine.backend() == numkit::Engine::Backend::VM) ? "vm" : "tw";
+    const std::string tag = "vm";
     std::string svgFile = "numkit_span_export_" + tag + ".svg";
     std::string pngFile = "numkit_span_export_" + tag + ".png";
     std::string pdfFile = "numkit_span_export_" + tag + ".pdf";
@@ -1270,7 +1270,7 @@ TEST_P(GraphicsSceneTest, FontSystemParityAndPhysicalInvariants)
 
     // 2. Physical rasterized PNG invariants: monospace vs proportional, distinct families,
     //    real italic slant geometry, real bold ink mass, and FontSize/FontUnits pixel scaling.
-    const std::string tag = (engine.backend() == numkit::Engine::Backend::VM) ? "vm" : "tw";
+    const std::string tag = "vm";
     auto renderSoloTextPng = [&](const std::string &suffix, const std::string &str,
                                  const std::string &nvProps) -> numkit::Value {
         const std::string fn = "numkit_font_phys_" + tag + "_" + suffix + ".png";
@@ -1427,7 +1427,7 @@ TEST_P(GraphicsSceneTest, FontSystemParityAndPhysicalInvariants)
 
 TEST_P(GraphicsSceneTest, TextNonOverlap3DAndCustomFonts)
 {
-    const std::string tag = (engine.backend() == numkit::Engine::Backend::VM) ? "vm" : "tw";
+    const std::string tag = "vm";
     struct SvgTextBox {
         keel::String text;
         keel::f64 x0 = 0.0, y0 = 0.0, x1 = 0.0, y1 = 0.0;
@@ -1522,7 +1522,7 @@ TEST_P(GraphicsSceneTest, TextNonOverlap3DAndCustomFonts)
 
 TEST_P(GraphicsSceneTest, TiledLayoutPixelInsetAndColorBarLabelParity)
 {
-    const std::string tag = (engine.backend() == numkit::Engine::Backend::VM) ? "vm" : "tw";
+    const std::string tag = "vm";
     const std::string svgFile = "numkit_tiled_cb_" + tag + ".svg";
 
     // 1. 1520x880 3x3 compact layout with title(tl), labels, colorbar, and cb.Label.String

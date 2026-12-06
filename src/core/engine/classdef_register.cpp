@@ -17,7 +17,6 @@
 #include <numkit/value/error.hpp>
 #include "core/compiler/compiler.hpp"
 #include "core/engine/engine_internal.hpp"
-#include "core/tree_walker/tree_walker.hpp"
 #include "core/vm/vm.hpp"
 
 namespace numkit {

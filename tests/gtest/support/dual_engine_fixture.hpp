@@ -25,11 +25,11 @@ namespace m_test {
 using namespace numkit;
 
 // ── Backend parameter ────────────────────────────────────────
-enum class BackendParam { TreeWalker, VM };
+enum class BackendParam { VM };
 
-inline std::string backendName(const ::testing::TestParamInfo<BackendParam> &info)
+inline std::string backendName(const ::testing::TestParamInfo<BackendParam> &)
 {
-    return info.param == BackendParam::TreeWalker ? "TW" : "VM";
+    return "VM";
 }
 
 // ── Base fixture ─────────────────────────────────────────────
@@ -44,11 +44,6 @@ public:
         capturedOutput.clear();
         engine.setOutputFunc([this](keel::StringRef s) { capturedOutput.append(s.data(), s.size()); });
 
-        // Select backend
-        if (GetParam() == BackendParam::TreeWalker)
-            engine.setBackend(Engine::Backend::TreeWalker);
-        else
-            engine.setBackend(Engine::Backend::VM);
 
         // No implicit import: the bare-name resolver reaches every
         // registered toolbox function unqualified (`fft(x)`, `plot(x,y)`
@@ -104,7 +99,6 @@ public:
 // Use at the bottom of each test file:
 //   INSTANTIATE_DUAL(MySuite);
 #define INSTANTIATE_DUAL(SuiteName)                                                                \
-    INSTANTIATE_TEST_SUITE_P(TW_VM, SuiteName,                                                     \
-                             ::testing::Values(m_test::BackendParam::TreeWalker,                 \
-                                               m_test::BackendParam::VM),                       \
+    INSTANTIATE_TEST_SUITE_P(VM, SuiteName,                                                        \
+                             ::testing::Values(m_test::BackendParam::VM),                       \
                              m_test::backendName)

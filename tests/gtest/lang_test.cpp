@@ -76,9 +76,8 @@ TEST_F(LangTest, DirectCppLangAPI) {
 }
 
 TEST_F(LangTest, DualEngineEmptyTransposeAndLogicalFalseAssign) {
-    for (Engine::Backend mode : {Engine::Backend::TreeWalker, Engine::Backend::VM}) {
+    {
         auto eng = makeStandardEngine();
-        eng->setBackend(mode);
         // 1. = []' parser regression
         Value v = eng->eval("x = []'; size(x, 1) + size(x, 2)");
         EXPECT_DOUBLE_EQ(v.toScalar(), 0.0);
@@ -185,9 +184,8 @@ TEST_F(LangTest, TextbookBatch2Builtins) {
 }
 
 TEST_F(LangTest, TextbookBatch3Builtins) {
-    for (Engine::Backend mode : {Engine::Backend::TreeWalker, Engine::Backend::VM}) {
+    {
         auto eng = makeStandardEngine();
-        eng->setBackend(mode);
         // 1. Line-end comment inside matrix literal preserves row separator
         Value matCmt = eng->eval("M = [[1 2] % row 1\n [3 4]]; size(M)");
         EXPECT_DOUBLE_EQ(matCmt.elemAsDouble(0), 2.0);
@@ -250,9 +248,8 @@ TEST_F(LangTest, TextbookBatch3Builtins) {
 }
 
 TEST_F(LangTest, FmcCompatibilityFixes) {
-    for (Engine::Backend mode : {Engine::Backend::TreeWalker, Engine::Backend::VM}) {
+    {
         auto eng = makeStandardEngine();
-        eng->setBackend(mode);
 
         // 1. Elementwise CHAR == CHAR comparison (e.g. dec2bin(0:3, 2) == '1') + switch char match
         Value charCmp = eng->eval("B = dec2bin(0:3, 2) == '1'; [size(B), sum(B(:))]");

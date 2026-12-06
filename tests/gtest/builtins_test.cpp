@@ -3112,7 +3112,7 @@ TEST_P(DisplayTest, GraphicsHandleSurfaceGaps)
 
 TEST_P(DisplayTest, FigureExportGaps)
 {
-    const std::string tag = (engine.backend() == numkit::Engine::Backend::VM) ? "_vm" : "_tw";
+    const std::string tag = "_vm";
     const std::string fPdf = "numkit_test_surf" + tag + ".pdf";
     const std::string fEps = "numkit_test_surf" + tag + ".eps";
     const std::string fQ   = "numkit_test_quiver" + tag + ".svg";

@@ -21,7 +21,6 @@
 
 namespace numkit {
 
-class TreeWalker;
 class VM;
 class Compiler;
 class QuotaAllocator;
@@ -215,15 +214,12 @@ public:
                          keel::ArrayRef<Value> args);
     keel::Array<Value> superMethod(keel::StringRef base, keel::StringRef method,
                                    keel::ArrayRef<Value> args, keel::usize nout);
-    // classdef member-access context (private/protected/immutable). Push the
-    // running method's/constructor's class on entry, pop on exit (RAII at the
-    // call sites). `classCtxAllows` answers "may code in the current context
+    // classdef member-access context (private/protected/immutable).
+    // `classCtxAllows` answers "may code in the current VM method frame
     // touch a member declared in `declClass`?": private (`privateOnly=true`)
     // needs an exact class match; protected also admits subclasses of
     // `declClass`. `classCtxInCtorOf` is true when the top frame is a
     // constructor of `declClass` (used to gate `SetAccess = immutable`).
-    void pushClassCtx(keel::StringRef className, bool isCtor);
-    void popClassCtx();
     bool classCtxAllows(keel::StringRef declClass, bool privateOnly) const;
     bool classCtxInCtorOf(keel::StringRef declClass) const;
     // Construct an object enforcing a non-public constructor's access against
@@ -435,17 +431,8 @@ public:
     void resetLastError();
     Value lastError() const;
 
-    // Backend selection
-    // Run a user function body on the TreeWalker from inside VM
-    // dispatch — the register-exhaustion fallback contract for chunk-less
-    // (TW-only) user functions whose schema/body the VM's operand space
-    // cannot hold (e.g. >255 named parameters). Single- and multi-output.
-    enum class Backend { VM, TreeWalker };
-    void setBackend(Backend b) { backend_ = b; }
-    Backend backend() const { return backend_; }
-
     // Element-wise fusion (see fusion_rule.hpp). The standard library
-    // registers concrete rules; both backends consult them when enabled.
+    // registers concrete rules consulted by the compiler and VM when enabled.
     // Disabled instantly (no rebuild) via setFusion(false) / NUMKIT_FUSE=0.
     void addFusionRule(FusionRule rule);
     const keel::Array<FusionRule> &fusionRules() const;
@@ -1001,13 +988,7 @@ public:
 
 private:
     keel::u64 callCacheEpoch_ = 1;
-    keel::UniquePtr<TreeWalker> treeWalker_;
-    // Engine-wide anonymous-function name counter. The VM compiler and
-    // the TreeWalker fallback mint __anon_<N> names from this ONE source
-    // so independently-numbered closures can never collide in
-    // compiledFuncs_ / userFuncs (a TreeWalker-executed literal that
-    // re-used a low id used to shadow a compiled chunk and run a
-    // foreign body — bugs/opened/core/anon-table-resolution-corruption.md).
+    // Engine-wide anonymous-function name counter (`__anon_<N>`).
     keel::Atomic<keel::i32> anonNameCounter_{0};
 
     keel::UniquePtr<Compiler> compiler_;
@@ -1019,7 +1000,6 @@ public:
 private:
     Value evalConstExpr(const ASTNode *expr);
     keel::UniquePtr<VM> vm_;
-    Backend backend_ = Backend::VM;
     keel::i32 maxRecursionDepth_ = 500;
     keel::Atomic<bool> cancelRequested_{false};
     keel::Atomic<keel::u64> timeoutMs_{0};
@@ -1030,9 +1010,7 @@ private:
     void deleteSingleHandleState_(const keel::Arc<ObjectState> &st);
     void teardownAllHandleStates_();
 
-    // Backend dispatch facade helpers — single entry points for VM vs TreeWalker
-    // selection, variable write-through, and user-function / classdef invocation.
-    [[nodiscard]] bool useVM_() const noexcept { return backend_ == Backend::VM && vm_ != nullptr; }
+    // VM variable write-through and user-function / classdef invocation helpers.
     void writeThroughScopeVar_(Environment *env, keel::StringRef name, const Value &val);
     void syncScopeClearAll_(Environment *env);
     keel::Array<Value> invokeUserFunction_(const UserFunction &uf,
@@ -1046,9 +1024,7 @@ private:
 
     // Sync VM's exported variables to an arbitrary scope. Falls back
     // to syncVMToWorkspace() when scope is null or equals workspaceEnv.
-    // VM mode also performs write-through to the scope-owning frame's
-    // register slots so subsequent register-based reads in the caller
-    // pick up the values.
+    // Also performs write-through to the scope-owning frame's register slots.
     void syncVMToScope(Environment *scope);
 
     // Compile one AST subtree as a VM chunk, run it, sync registers to
@@ -1056,7 +1032,6 @@ private:
     // splitting a multi-statement script for MATLAB-parity semantics.
     Value runOneChunk(const ASTNode *ast, keel::Arc<const keel::String> src);
 
-    friend class TreeWalker;
     friend class Compiler;
     friend class VM;
     friend class DebugSession;
