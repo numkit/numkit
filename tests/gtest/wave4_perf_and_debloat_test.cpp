@@ -662,6 +662,85 @@ TEST_P(Wave4PerfTest, ImageAlphaDataManualCLimAndBatchedRealFft) {
     EXPECT_LT(getVar("ifft_rt_err"), 1e-11);
 }
 
+TEST_P(Wave4PerfTest, Stage1SimdMtTransposeCastsAndFlipParity) {
+    eval(R"(
+        % Non-tile-aligned sizes exceeding 256 KB parallel threshold:
+        % 517 x 643 = 332,431 elems (~2.66 MB in double, ~665 KB in uint16, ~332 KB in uint8)
+        M = reshape(1:(517*643), 517, 643);
+
+        % 1. 2D transpose roundtrip & spot checks across 8B, 4B, 2B, 1B, 16B
+        Mt = M.';
+        tr_f64_ok = isequal(size(Mt), [643 517]) && Mt(643, 1) == M(1, 643) && ...
+                    Mt(1, 517) == M(517, 1) && isequal(Mt.', M);
+
+        Ms = single(M);
+        tr_f32_ok = isequal((Ms.').', Ms) && Ms.'(300, 200) == Ms(200, 300);
+
+        Mu16 = uint16(mod(M, 65535));
+        tr_u16_ok = isequal((Mu16.').', Mu16) && Mu16.'(643, 517) == Mu16(517, 643);
+
+        Mu8 = uint8(mod(M, 255));
+        tr_u8_ok = isequal((Mu8.').', Mu8) && Mu8.'(640, 515) == Mu8(515, 640);
+
+        Mc = complex(M(1:131, 1:197), -M(1:131, 1:197) * 0.5);
+        Mct = Mc';
+        Mnt = Mc.';
+        tr_c64_ok = isequal(Mnt.', Mc) && isequal(Mct', Mc) && ...
+                    real(Mct(197, 131)) == real(Mc(131, 197)) && ...
+                    imag(Mct(197, 131)) == -imag(Mc(131, 197)) && ...
+                    imag(Mnt(197, 131)) == imag(Mc(131, 197));
+
+        % 2. 3D pagetranspose
+        P3 = reshape(1:(67*71*5), 67, 71, 5);
+        P3t = pagetranspose(P3);
+        tr_3d_ok = isequal(size(P3t), [71 67 5]) && isequal(pagetranspose(P3t), P3);
+
+        % 3. Parallel fliplr & flipud across element sizes
+        fl_ok = isequal(fliplr(fliplr(M)), M) && isequal(flipud(flipud(M)), M) && ...
+                isequal(flipud(flipud(Mu16)), Mu16) && isequal(flipud(flipud(Mu8)), Mu8) && ...
+                isfield(struct('a', 1), 'a');
+        fl_spot_ok = (fliplr(M)(1, 1) == M(1, 643)) && (flipud(M)(1, 1) == M(517, 1));
+
+        % 4. SIMD+MT numeric casts: exact half-away-from-zero rounding, NaN->0, saturation, promotions
+        below_half = 0.5 - eps(0.5)/2;
+        edge = [NaN, -Inf, Inf, -200, 300, -0.5, 0.5, -2.5, 2.5, below_half, -below_half, 127.4, 127.5];
+        big = repmat(edge, 1, 4000); % 52,000 elements (> 32K parallel cast threshold)
+        bi8  = int8(big);
+        bu8  = uint8(big);
+        bi16 = int16(big);
+        bu16 = uint16(big);
+        bi32 = int32(big);
+        bu32 = uint32(big);
+
+        exp_i8  = int8([0, -128, 127, -128, 127, -1, 1, -3, 3, 0, 0, 127, 127]);
+        exp_u8  = uint8([0, 0, 255, 0, 255, 0, 1, 0, 3, 0, 0, 127, 128]);
+        exp_i16 = int16([0, -32768, 32767, -200, 300, -1, 1, -3, 3, 0, 0, 127, 128]);
+        exp_u16 = uint16([0, 0, 65535, 0, 300, 0, 1, 0, 3, 0, 0, 127, 128]);
+
+        cast_down_ok = isequal(bi8(1:13), exp_i8) && isequal(bi8(end-12:end), exp_i8) && ...
+                       isequal(bu8(1:13), exp_u8) && isequal(bu8(end-12:end), exp_u8) && ...
+                       isequal(bi16(1:13), exp_i16) && isequal(bu16(1:13), exp_u16) && ...
+                       double(bi32(10)) == 0 && double(bu32(10)) == 0 && ...
+                       double(bi32(6)) == -1 && double(bu32(7)) == 1;
+
+        cast_up_ok = isequal(double(Mu16), mod(M, 65535)) && ...
+                     isequal(double(Mu8), mod(M, 255)) && ...
+                     isequal(double(int16(Mu8)), mod(M, 255)) && ...
+                     isequal(double(single(Mu16)), mod(M, 65535));
+    )");
+
+    EXPECT_DOUBLE_EQ(getVar("tr_f64_ok"), 1.0);
+    EXPECT_DOUBLE_EQ(getVar("tr_f32_ok"), 1.0);
+    EXPECT_DOUBLE_EQ(getVar("tr_u16_ok"), 1.0);
+    EXPECT_DOUBLE_EQ(getVar("tr_u8_ok"), 1.0);
+    EXPECT_DOUBLE_EQ(getVar("tr_c64_ok"), 1.0);
+    EXPECT_DOUBLE_EQ(getVar("tr_3d_ok"), 1.0);
+    EXPECT_DOUBLE_EQ(getVar("fl_ok"), 1.0);
+    EXPECT_DOUBLE_EQ(getVar("fl_spot_ok"), 1.0);
+    EXPECT_DOUBLE_EQ(getVar("cast_down_ok"), 1.0);
+    EXPECT_DOUBLE_EQ(getVar("cast_up_ok"), 1.0);
+}
+
 INSTANTIATE_DUAL(Wave4PerfTest);
 
 } // namespace
