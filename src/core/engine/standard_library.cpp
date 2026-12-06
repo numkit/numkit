@@ -13,7 +13,6 @@
 #include <numkit/ode/library.hpp>
 #include <numkit/optim/library.hpp>
 #include <numkit/io/library.hpp>
-#include <numkit/graphics/library.hpp>
 #include <numkit/core/help.hpp>
 
 namespace numkit {
@@ -30,12 +29,14 @@ void StandardLibrary::install(Engine &engine)
     // 2. Builtin standard language algorithms
     BuiltinLibrary::install(engine);
 
-    // 3. Base mathematical, I/O, and graphics libraries
+    // 3. Base mathematical and I/O libraries
     LinalgLibrary::install(engine);
     OdeLibrary::install(engine);
     OptimLibrary::install(engine);
     IoLibrary::install(engine);
-    GraphicsLibrary::install(engine);
+
+    // 3b. Linked higher-layer standard extensions (e.g., numkit_graphics)
+    Engine::runStandardLibraryHooks(engine);
 
     // 4. Help & Discovery system
     bundle::HelpLibrary::install(engine);

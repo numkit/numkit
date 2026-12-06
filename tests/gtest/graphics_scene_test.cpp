@@ -243,7 +243,7 @@ TEST_P(GraphicsSceneTest, HandleOpsFindobjVectorSetGetCopyResetAndGobjects)
 
 TEST_P(GraphicsSceneTest, SceneChangeLogRecordsLifecycleEvents)
 {
-    auto &scene = engine.graphicsScene();
+    auto &scene = numkit::gfx::scene(engine);
     const keel::u64 g0 = scene.generation();
     eval("f = figure('Visible', 'off', 'Name', 'Obs'); f.Tag = 't'; close(f);");
     auto evs = scene.pollEvents(g0);

@@ -281,15 +281,13 @@ if(NOT TARGET keel::imagefile)
     FetchContent_MakeAvailable(keel_imagefile)
 endif()
 
-# ── Gather Sources ───────────────────────────────────────────────────────
+# ── Gather Sources (Pure Engine + Runtime + Builtins + IO — ZERO graphics/IDE) ──
 file(GLOB_RECURSE NUMKIT_SOURCES CONFIGURE_DEPENDS
     "src/core/*.cpp"
     "src/runtime/*.cpp"
     "src/builtin/*.cpp"
     "src/pkg/*.cpp"
     "src/io/*.cpp"
-    "src/graphics/*.cpp"
-    "src/ide/*.cpp"
 )
 
 if(NOT NUMKIT_WITH_SIMD)
@@ -314,7 +312,6 @@ target_include_directories(numkit
         ${CMAKE_CURRENT_SOURCE_DIR}/src/builtin/register/support
         ${CMAKE_CURRENT_SOURCE_DIR}/include/numkit/builtin/detail/strfun
         ${CMAKE_CURRENT_SOURCE_DIR}/src/io
-        ${CMAKE_CURRENT_SOURCE_DIR}/src/graphics
 )
 
 target_link_libraries(numkit
@@ -331,9 +328,6 @@ target_link_libraries(numkit
         keel::compress
         keel::crypto
         keel::http
-        keel::font
-        keel::ipc
-        keel::imagefile
 )
 
 
@@ -342,9 +336,18 @@ if(NUMKIT_WITH_SIMD)
     target_link_libraries(numkit PRIVATE hwy hwy_contrib)
 endif()
 
+# ── Higher-layer subsystems (graphics & ide_worker sit ABOVE libnumkit) ──
+if(NOT TARGET numkit_graphics AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../graphics/CMakeLists.txt")
+    add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../graphics" _deps/numkit_graphics)
+endif()
+if(NOT TARGET numkit_ide_worker AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../ide_worker/CMakeLists.txt")
+    add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../ide_worker" _deps/numkit_ide_worker)
+endif()
+
 # ── Shared C-ABI Library: numkit_c ───────────────────────────────────────
 add_library(numkit_c SHARED
     src/c_api/c_api.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../graphics/src/c_api_gfx.cpp
 )
 add_library(numkit::c ALIAS numkit_c)
 target_compile_definitions(numkit_c PRIVATE NUMKIT_C_BUILD=1)
@@ -355,7 +358,7 @@ target_include_directories(numkit_c
 )
 target_link_libraries(numkit_c
     PUBLIC  numkit_value_c
-    PRIVATE numkit ${CMAKE_DL_LIBS}
+    PRIVATE numkit numkit_graphics ${CMAKE_DL_LIBS}
 )
 if(APPLE)
     set_target_properties(numkit_c PROPERTIES
@@ -376,7 +379,7 @@ if(NUMKIT_BUILD_CLI)
         RUNTIME_OUTPUT_NAME numkit
         ARCHIVE_OUTPUT_NAME numkit_cli
     )
-    target_link_libraries(numkit_cli PRIVATE numkit keel::ipc)
+    target_link_libraries(numkit_cli PRIVATE numkit numkit_graphics numkit_ide_worker keel::ipc)
     if(MSVC)
         target_link_options(numkit_cli PRIVATE /STACK:8388608)
     endif()
@@ -426,6 +429,8 @@ if(NUMKIT_BUILD_TESTS)
     )
     target_link_libraries(numkit_gtest PRIVATE
         numkit
+        numkit_graphics
+        numkit_ide_worker
         keel::compress
         keel::ipc
         GTest::gtest

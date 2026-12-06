@@ -18,13 +18,13 @@
 #include <numkit/sys/vfs.hpp>
 #include <numkit/sys/fs_context.hpp>
 #include <numkit/ops/rng_context.hpp>
+#include <numkit/core/engine_attachment.hpp>
 
 namespace numkit {
 
 class VM;
 class Compiler;
 class QuotaAllocator;
-namespace gfx { class GraphicsScene; }
 class DebugFacade;       // grouped debugger handle (engine.debug()); defined below
 struct FunctionRegistryState; // encapsulated function/namespace/persistent state; engine_internal.hpp
 struct ClassRegistryState;    // encapsulated class registry/classdef state; engine_internal.hpp
@@ -853,9 +853,18 @@ public:
     FsContext &fsContext() noexcept { return fsCtx_; }
     const FsContext &fsContext() const noexcept { return fsCtx_; }
 
-    // Model-first Handle Graphics scene graph (Root, Figure, Theme, ...).
-    gfx::GraphicsScene &graphicsScene() noexcept { return *graphicsScene_; }
-    const gfx::GraphicsScene &graphicsScene() const noexcept { return *graphicsScene_; }
+    // Subsystem attachment registry (graphics scene, reactive hooks, etc.) — keeps
+    // libnumkit 100% decoupled from higher-layer graphics/UI modules.
+    EngineAttachment *findAttachment(keel::StringRef key) noexcept;
+    const EngineAttachment *findAttachment(keel::StringRef key) const noexcept;
+    EngineAttachment &setAttachment(keel::StringRef key, keel::UniquePtr<EngineAttachment> att);
+    void notifyAttachmentsClearAll();
+    bool queryAttachmentHasProperty(const Value &obj, keel::StringRef propName, bool &handledOut) const;
+    bool notifyAttachmentsDeleteObject(const Value &obj);
+
+    using StandardLibraryHook = void (*)(Engine &);
+    static void registerStandardLibraryHook(StandardLibraryHook hook);
+    static void runStandardLibraryHooks(Engine &engine);
 
     // The session RNG stream (rand/randn/randi/randperm + rng() control + every
     // toolbox *rnd sampler draw from this). Registration adapters pass
@@ -947,7 +956,7 @@ private:
     OutputFunc outputFunc_;
     InputProvider inputProvider_;   // empty → input() reads stdin
     TieredJitHook tieredJitHook_;   // optional Tiered Native JIT dispatcher
-    keel::UniquePtr<gfx::GraphicsScene> graphicsScene_;
+    keel::HashMap<keel::String, keel::UniquePtr<EngineAttachment>> attachments_;
     keel::UniquePtr<PluginLoader> pluginLoader_;
 
     // Evict a global user function plus its file-private subfunctions ("name>*"),

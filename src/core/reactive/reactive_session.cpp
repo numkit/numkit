@@ -51,10 +51,9 @@ bool ReactiveSession::load(keel::StringRef source)
     // rollback depends on them.
     checkpoints_.clear();
     checkpoints_.resize(statements_.size());
-    // State that preceded the script (figures of a PREVIOUS script in
-    // the same engine session): the rollback target when the dirty
-    // set starts at statement 0 (wildcard-prefix pull).
-    preScriptCp_ = engine_.graphicsScene().checkpoint();
+    preScriptCp_.reset();
+    if (const auto *att = engine_.findAttachment("graphics"))
+        preScriptCp_ = att->checkpoint();
     try {
         for (keel::usize i = 0; i < statements_.size(); ++i) {
             const ASTNode *s = statements_[i].get();
@@ -132,12 +131,13 @@ keel::usize ReactiveSession::evalDirty()
     // otherwise APPEND lines on every tick (figure-state equivalence).
     if (firstDirty != keel::kInvalidIndex) {
         if (firstDirty == 0) {
-            // The wildcard-prefix rule pulls the whole prefix (pure
-            // defs of NON-params included) — roll back to the state
-            // that preceded the script itself.
-            engine_.graphicsScene().restore(preScriptCp_);
-        } else if (firstDirty - 1 < checkpoints_.size()) {
-            engine_.graphicsScene().restore(checkpoints_[firstDirty - 1]);
+            if (preScriptCp_) {
+                if (auto *att = engine_.findAttachment("graphics"))
+                    att->restore(*preScriptCp_);
+            }
+        } else if (firstDirty - 1 < checkpoints_.size() && checkpoints_[firstDirty - 1]) {
+            if (auto *att = engine_.findAttachment("graphics"))
+                att->restore(*checkpoints_[firstDirty - 1]);
         }
         for (keel::usize idx = firstDirty; idx < statements_.size(); ++idx) {
             if (!dirty_.contains(idx))
@@ -179,8 +179,10 @@ Value ReactiveSession::runStatement(keel::usize index)
         ~Restore() { n->suppressOutput = was; }
     } restore{stmt, had};
     Value out = engine_.evalStatement(stmt, src_);
-    if (index < checkpoints_.size())
-        checkpoints_[index] = engine_.graphicsScene().checkpoint();
+    if (index < checkpoints_.size()) {
+        if (const auto *att = engine_.findAttachment("graphics"))
+            checkpoints_[index] = att->checkpoint();
+    }
     return out;
 }
 

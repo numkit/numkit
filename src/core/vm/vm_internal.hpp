@@ -202,4 +202,20 @@ void importChunkGlobalsAndPersistents(Engine &engine, Environment &globalsEnv,
                                       const BytecodeChunk &chunk, Value *R,
                                       keel::u32 nregs, bool isTopLevel, bool seedMissing);
 
+inline bool isArithScalar(const Value &v) noexcept
+{
+    return v.isDoubleScalar() || v.isLogicalScalar();
+}
+
+inline keel::f64 asScalar(const Value &v) noexcept
+{
+    return v.fastScalarVal();
+}
+
+bool tryInPlaceBinaryOp(Value &dst, OpCode op, const Value &lhs, const Value &rhs,
+                        keel::Allocator *mr);
+bool tryVectorMulAddSub(Value &dst, bool isPlus, bool isElemwise,
+                        const Value &acc, const Value &mulA, const Value &mulB,
+                        keel::Allocator *mr);
+
 } // namespace numkit

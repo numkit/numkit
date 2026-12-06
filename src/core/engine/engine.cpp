@@ -18,7 +18,6 @@
 #include <keel/time.h>
 #include <numkit/core/engine.hpp>
 #include <numkit/value/error.hpp>
-#include <numkit/graphics/graphics_scene.hpp>
 #include "core/engine/caching_allocator.hpp"
 #include "core/engine/quota_allocator.hpp"
 #include "core/engine/script_batcher.hpp"
@@ -64,7 +63,6 @@ Engine::Engine(keel::Allocator *mr)
     globalsEnv_ = keel::make_arc<Environment>();
     constantsEnv_ = keel::make_unique<Environment>(nullptr, globalsEnv_.get());
     workspaceEnv_ = keel::make_unique<Environment>(constantsEnv_.get(), globalsEnv_.get());
-    graphicsScene_ = keel::make_unique<gfx::GraphicsScene>(mr_);
     compiler_ = keel::make_unique<Compiler>(*this);
     vm_ = keel::make_unique<VM>(*this);
     vm_->setCompiledFuncs(&compiler_->compiledFuncs(),
@@ -134,7 +132,84 @@ Engine::~Engine()
     classReg_.reset();
     funcReg_.reset();
     pluginLoader_.reset();
-    graphicsScene_.reset();
+    attachments_.clear();
+}
+
+namespace {
+
+keel::Array<Engine::StandardLibraryHook> &standardLibraryHooks()
+{
+    static keel::Array<Engine::StandardLibraryHook> hooks;
+    return hooks;
+}
+
+} // namespace
+
+void Engine::registerStandardLibraryHook(StandardLibraryHook hook)
+{
+    if (!hook) return;
+    auto &hooks = standardLibraryHooks();
+    for (auto existing : hooks)
+        if (existing == hook) return;
+    hooks.push_back(hook);
+}
+
+void Engine::runStandardLibraryHooks(Engine &engine)
+{
+    for (auto hook : standardLibraryHooks())
+        hook(engine);
+}
+
+EngineAttachment *Engine::findAttachment(keel::StringRef key) noexcept
+{
+    if (auto *p = attachments_.get(key))
+        return p->get();
+    return nullptr;
+}
+
+const EngineAttachment *Engine::findAttachment(keel::StringRef key) const noexcept
+{
+    if (const auto *p = attachments_.get(key))
+        return p->get();
+    return nullptr;
+}
+
+EngineAttachment &Engine::setAttachment(keel::StringRef key, keel::UniquePtr<EngineAttachment> att)
+{
+    EngineAttachment *raw = att.get();
+    attachments_.get_or_insert(keel::String::from(key)) = keel::move(att);
+    return *raw;
+}
+
+void Engine::notifyAttachmentsClearAll()
+{
+    for (auto kv : attachments_) {
+        if (kv.value) kv.value->onClearAll();
+    }
+}
+
+bool Engine::queryAttachmentHasProperty(const Value &obj, keel::StringRef propName, bool &handledOut) const
+{
+    handledOut = false;
+    for (auto kv : attachments_) {
+        if (!kv.value) continue;
+        bool h = false;
+        bool res = kv.value->hasObjectProperty(obj, propName, h);
+        if (h) {
+            handledOut = true;
+            return res;
+        }
+    }
+    return false;
+}
+
+bool Engine::notifyAttachmentsDeleteObject(const Value &obj)
+{
+    for (auto kv : attachments_) {
+        if (kv.value && kv.value->deleteObjectHandles(obj))
+            return true;
+    }
+    return false;
 }
 
 void Engine::setNamespaceMode(NamespaceMode mode) noexcept

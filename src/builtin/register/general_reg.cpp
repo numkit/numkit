@@ -13,8 +13,6 @@
 #include <numkit/value/argcheck.hpp>
 #include "core/vm/vm.hpp"
 #include <numkit/runtime/runtime.hpp>
-#include <numkit/graphics/graphics_handle.hpp>
-#include <numkit/graphics/graphics_scene.hpp>
 
 #include <numkit/core/build_info.hpp>
 
@@ -396,20 +394,9 @@ void rmdir_impl_reg(keel::ArrayRef<Value> args, keel::usize nargout, keel::MutAr
 void delete_impl_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs,
                      CallContext &ctx)
 {
-    auto &scene = coreEngine(ctx).graphicsScene();
     for (const auto &a : args) {
         if (a.isObject() && a.objectCount() > 0) {
-            bool anyHandled = false;
-            for (keel::usize k = 0; k < a.objectCount(); ++k) {
-                keel::i32 hid = -1;
-                bool inScene = false;
-                if (!graphicsHandleAt(a, k, hid, inScene))
-                    continue;
-                anyHandled = true;
-                if (inScene && hid != gfx::kPlaceholderNodeId)
-                    scene.deleteNode(hid, /*force=*/true);
-            }
-            if (anyHandled)
+            if (coreEngine(ctx).notifyAttachmentsDeleteObject(a))
                 continue;
             if (a.objectIsHandle()) {
                 coreEngine(ctx).deleteHandleObject(a);
@@ -738,15 +725,6 @@ void profile_reg(keel::ArrayRef<Value>, keel::usize nargout, keel::MutArrayRef<V
     }
 }
 
-void lsline_reg(keel::ArrayRef<Value>, keel::usize nargout, keel::MutArrayRef<Value> outs,
-                CallContext &ctx)
-{
-    auto &scene = coreEngine(ctx).graphicsScene();
-    const gfx::NodeId axId = scene.ensureCurrentAxes();
-    const gfx::NodeId lid = scene.createChartNode(gfx::ClassId::Line, axId, true);
-    outs[0] = (nargout >= 1) ? scene.makeHandleValue(lid, ctx.engine->allocator()) : Value();
-}
-
 struct GeneralRegEntry {
     const char *name;
     void (*fn)(keel::ArrayRef<Value>, keel::usize, keel::MutArrayRef<Value>, CallContext &);
@@ -781,7 +759,6 @@ constexpr GeneralRegEntry kGeneralFns[] = {
     {"isfolder",             &isfolder_reg},
     {"echo",                 &noop_reg},
     {"profile",              &profile_reg},
-    {"lsline",               &lsline_reg},
 };
 
 } // namespace

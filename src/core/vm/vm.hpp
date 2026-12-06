@@ -434,6 +434,11 @@ private:
     void execDisplay(const Instruction &I, Value *R, const BytecodeChunk &chunk);
     void execWho(const Instruction &I, Value *R, const BytecodeChunk &chunk);
     void execWhos(const Instruction &I, Value *R, const BytecodeChunk &chunk);
+    void execCatOp(const Instruction &I, Value *R, const BytecodeChunk &chunk);
+    bool execSlice2DBinOpSet(const Instruction &I, Value *R);
+    void execCellOp(const Instruction &I, Value *R, CallFrame &frame);
+    bool execCallTransposedTry(const Instruction &I, Value *&R, CallFrame &frame,
+                               keel::Array<CallCacheEntry> &resolvedFuncs);
 
     DebugController *debugCtl();
 };
