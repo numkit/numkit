@@ -288,3 +288,75 @@ TEST_F(OpsTest, StageC3TransposeGemmSingleBlasPagemtimesAndComplexReduce) {
         "max([max(abs(S2(:) - Sref(:))), max(abs(M2(:) - Sref(:)/32)), max(abs(D(:) - Dref(:)))])");
     EXPECT_LT(cxRed.toScalar(), 1e-12);
 }
+
+TEST_F(OpsTest, StageC4ComplexInPlaceFmaAndFusedRules) {
+    // 1. Complex & Single VM in-place binary ops + EMULADD/MULADD + narrowing when imag cancels
+    Value inPlaceParity = engine->eval(R"(
+        rng(11);
+        E = complex(randn(600, 16), randn(600, 16));
+        st = exp(1i * 0.15 * randn(600, 16));
+        E_ref = E;
+        for k = 1:4
+            E = E .* st;
+            E = E + 0.25 * st;
+            E_ref = (E_ref .* st) + 0.25 * st;
+        end
+        e1 = max(abs(E(:) - E_ref(:)));
+
+        % Narrowing check on in-place subtraction of identical imaginary part
+        Z_nar = complex(ones(32, 32), ones(32, 32));
+        Z_sub = complex(zeros(32, 32), ones(32, 32));
+        Z_nar = Z_nar - Z_sub;
+        nar_ok = isreal(Z_nar) && all(Z_nar(:) == 1);
+
+        % Single in-place & MAC check
+        Ss = single(randn(512, 8));
+        As = single(randn(512, 8));
+        Bs = single(randn(512, 8));
+        Sref = Ss + As .* Bs;
+        Ss = Ss + As .* Bs;
+        sng_ok = isa(Ss, 'single') && max(abs(Ss(:) - Sref(:))) < 1e-5;
+        double(e1 < 1e-12 && nar_ok && sng_ok)
+    )");
+    EXPECT_DOUBLE_EQ(inPlaceParity.toScalar(), 1.0);
+
+    // 2. Euler sincos fusion (scalar*array & outer-product), mul_conj, abs_sq_sum_dim, and matmul_mul_sum_dim
+    engine->setFusion(true);
+    engine->resetFusionHits();
+    Value fusedRes = engine->eval(R"(
+        rng(19);
+        tau = randn(1200, 16);
+        f_col = (1:160).' * 0.05;
+        t_row = (1:32) * 0.02;
+        U = complex(randn(1200, 16), randn(1200, 16));
+        V = complex(randn(1200, 16), randn(1200, 16));
+        vc = complex(randn(1200, 1), randn(1200, 1));
+        Xk = complex(randn(16, 16), randn(16, 16));
+
+        E1 = exp(-1i * 2 * pi * 2.5 * tau);
+        E2 = exp(-1i * 2 * pi * f_col * t_row);
+        MC1 = U .* conj(V);
+        MC2 = U .* conj(vc);
+        BE = sum(abs(reshape(U, 600, [])).^2, 2);
+        Q2 = sum((U * Xk) .* V, 2);
+        Q1 = sum(V .* (U * Xk), 1);
+        1
+    )");
+    EXPECT_GE(engine->fusionHits(), static_cast<keel::usize>(6));
+
+    engine->setFusion(false);
+    Value parityOk = engine->eval(R"(
+        E1_u = exp(-1i * 2 * pi * 2.5 * tau);
+        E2_u = exp(-1i * 2 * pi * f_col * t_row);
+        MC1_u = U .* conj(V);
+        MC2_u = U .* conj(vc);
+        BE_u = sum(abs(reshape(U, 600, [])).^2, 2);
+        Q2_u = sum((U * Xk) .* V, 2);
+        Q1_u = sum(V .* (U * Xk), 1);
+        max([max(abs(E1(:) - E1_u(:))), max(abs(E2(:) - E2_u(:))), ...
+             max(abs(MC1(:) - MC1_u(:))), max(abs(MC2(:) - MC2_u(:))), ...
+             max(abs(BE(:) - BE_u(:))), max(abs(Q2(:) - Q2_u(:))), max(abs(Q1(:) - Q1_u(:)))])
+    )");
+    engine->setFusion(true);
+    EXPECT_LT(parityOk.toScalar(), 1e-11);
+}

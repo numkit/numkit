@@ -137,12 +137,28 @@ keel::i32 Compiler::tryCompileFused(const ASTNode *node)
             return true;
         if (op->type == NodeType::IDENTIFIER)
             return isKnownIdent(op->strValue);
+        if (op->type == NodeType::MATRIX_LITERAL)
+            return op->children.empty();
+        if (op->type == NodeType::COLON_EXPR) {
+            for (const auto &ch : op->children)
+                if (!self(self, ch.get(), depth + 1))
+                    return false;
+            return true;
+        }
         if (op->type == NodeType::BINARY_OP && op->children.size() == 2)
             return self(self, op->children[0].get(), depth + 1)
                 && self(self, op->children[1].get(), depth + 1);
-        if (op->type == NodeType::INDEX && op->children.size() == 2 &&
-            op->children[1]->type == NodeType::COLON_EXPR && op->children[1]->children.empty())
-            return self(self, op->children[0].get(), depth + 1);
+        if (op->type == NodeType::INDEX && !op->children.empty()) {
+            const ASTNode *head = op->children[0].get();
+            if (!head || head->type != NodeType::IDENTIFIER)
+                return false;
+            if (!varRegisters_.contains(head->strValue) && !upvalueRegs_.contains(head->strValue))
+                return false;
+            for (keel::usize k = 1; k < op->children.size(); ++k)
+                if (!self(self, op->children[k].get(), depth + 1))
+                    return false;
+            return true;
+        }
         if (op->type == NodeType::CALL && !op->children.empty()) {
             const ASTNode *head = op->children[0].get();
             if (op->children.size() == 2 && op->children[1]->type == NodeType::COLON_EXPR &&
@@ -150,6 +166,12 @@ keel::i32 Compiler::tryCompileFused(const ASTNode *node)
                 return self(self, head, depth + 1);
             if (!head || head->type != NodeType::IDENTIFIER)
                 return false;
+            if (varRegisters_.contains(head->strValue) || upvalueRegs_.contains(head->strValue)) {
+                for (keel::usize k = 1; k < op->children.size(); ++k)
+                    if (!self(self, op->children[k].get(), depth + 1))
+                        return false;
+                return true;
+            }
             if (isKnownIdent(head->strValue) || !engine_.hasCallableName(head->strValue))
                 return false;
             for (keel::usize k = 1; k < op->children.size(); ++k)

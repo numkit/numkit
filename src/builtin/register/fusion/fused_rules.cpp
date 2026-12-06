@@ -42,16 +42,20 @@
 
 #include <keel/array.h>
 #include <keel/core.h>
+#include <keel/math.h>
 #include <keel/memory.h>
 #include <keel/optional.h>
 #include <keel/thread_pool.h>
 #include <keel/complex.h>
+#include <keel/vmath.h>
 #include <numkit/core/engine.hpp>
 #include <numkit/core/fusion_rule.hpp>
 #include <numkit/core/ast.hpp>
 #include <numkit/value/value.hpp>
+#include <numkit/ops/blas3.hpp>
 #include <numkit/ops/fused/fused_kernels.hpp>
 #include <numkit/ops/helpers.hpp>   // numkit::ops::createLike
+#include <numkit/ops/parallel_for.hpp>
 
 namespace numkit {
 
@@ -69,8 +73,11 @@ bool isPureLeaf(const ASTNode *n) {
     switch (n->type) {
         case NodeType::IDENTIFIER:
         case NodeType::NUMBER_LITERAL:
+        case NodeType::IMAG_LITERAL:
         case NodeType::BOOL_LITERAL:
             return true;
+        case NodeType::MATRIX_LITERAL:
+            return n->children.empty();
         case NodeType::FIELD_ACCESS:  // s.f / a.b.c over a pure root
             return !n->children.empty() && isPureLeaf(n->children[0].get());
         case NodeType::UNARY_OP:      // -leaf (negation is pure + exact)
@@ -89,10 +96,16 @@ const ASTNode *calleeName(const ASTNode *node) {
 }
 
 // Pure scalar/array subexpression safe to pre-evaluate once into a register for FUSE_EWISE
-// (leaves, pure arithmetic, x(:), and pure math/reduction builtins like max/min/abs/sum).
+// (leaves, pure arithmetic, x(:), local subscript x(1), and pure math/reduction builtins).
 bool isPureScalarOrFusableSubexpr(const ASTNode *n, keel::i32 depth = 0) {
     if (!n || depth > 8) return false;
     if (isPureLeaf(n)) return true;
+    if (n->type == NodeType::COLON_EXPR) {
+        for (const auto &ch : n->children)
+            if (!isPureScalarOrFusableSubexpr(ch.get(), depth + 1))
+                return false;
+        return true;
+    }
     if (n->type == NodeType::UNARY_OP && n->children.size() == 1) {
         const auto &op = n->strValue;
         if (op == "-" || op == "+" || op == "'" || op == ".'")
@@ -106,9 +119,13 @@ bool isPureScalarOrFusableSubexpr(const ASTNode *n, keel::i32 depth = 0) {
                 && isPureScalarOrFusableSubexpr(n->children[1].get(), depth + 1);
         return false;
     }
-    if (n->type == NodeType::INDEX && n->children.size() == 2 &&
-        n->children[1]->type == NodeType::COLON_EXPR && n->children[1]->children.empty())
-        return isPureLeaf(n->children[0].get());
+    if (n->type == NodeType::INDEX && !n->children.empty() &&
+        n->children[0]->type == NodeType::IDENTIFIER) {
+        for (keel::usize k = 1; k < n->children.size(); ++k)
+            if (!isPureScalarOrFusableSubexpr(n->children[k].get(), depth + 1))
+                return false;
+        return true;
+    }
     if (n->type == NodeType::CALL && !n->children.empty()) {
         if (n->children.size() == 2 && n->children[1]->type == NodeType::COLON_EXPR &&
             n->children[1]->children.empty())
@@ -118,12 +135,24 @@ bool isPureScalarOrFusableSubexpr(const ASTNode *n, keel::i32 depth = 0) {
         const auto &s = fn->strValue;
         if (s == "max" || s == "min" || s == "abs" || s == "sqrt" ||
             s == "floor" || s == "ceil" || s == "fix" || s == "round" ||
-            s == "sum" || s == "mean" || s == "numel" || s == "length" || s == "eps") {
+            s == "sum" || s == "mean" || s == "numel" || s == "length" || s == "eps" ||
+            s == "reshape" || s == "real" || s == "imag" || s == "conj" || s == "angle" ||
+            s == "sin" || s == "cos" || s == "exp") {
             for (keel::usize k = 1; k < n->children.size(); ++k)
                 if (!isPureScalarOrFusableSubexpr(n->children[k].get(), depth + 1))
                     return false;
             return true;
         }
+        // Also permit `v(idx)` when `v` is a local variable (validated by compiler's isKnownSubtree!)
+        // and all subscript args are pure leaves/colons.
+        bool allIdxLeaf = (n->children.size() >= 2);
+        for (keel::usize k = 1; k < n->children.size() && allIdxLeaf; ++k) {
+            const ASTNode *ak = n->children[k].get();
+            if (!isPureLeaf(ak) && !(ak && ak->type == NodeType::COLON_EXPR && ak->children.empty()))
+                allIdxLeaf = false;
+        }
+        if (allIdxLeaf)
+            return true;
     }
     return false;
 }
@@ -1704,6 +1733,119 @@ bool execTransAffine(const Value *ops, keel::usize n, Value &out,
             return true;
         }
     }
+    // Complex coefficient + real array for exp(cscale * x + coffset): Euler sincos!
+    if (fn == numkit::ops::TransAffineFn::Exp) {
+        auto bindRealArrCxCoeff = [&](keel::c64 &cscale, keel::c64 &coffset, const Value *&rx) -> bool {
+            auto isRealArr = [](const Value &v) noexcept -> bool {
+                return (v.type() == ValueType::DOUBLE || v.type() == ValueType::SINGLE)
+                    && !v.isComplex() && v.numel() >= kFusionMinElems;
+            };
+            auto bindProd = [&](const Value &c0, const Value &c1) -> bool {
+                if (isRealArr(c1) && c0.isScalar() && c0.isComplex() && !c0.isSingleComplex()) {
+                    cscale = c0.toComplex(); rx = &c1; return true;
+                }
+                if (isRealArr(c0) && c1.isScalar() && c1.isComplex() && !c1.isSingleComplex()) {
+                    cscale = c1.toComplex(); rx = &c0; return true;
+                }
+                return false;
+            };
+            if (kind == InnerKind::Product && n == 2 && bindProd(ops[0], ops[1])) {
+                coffset = keel::c64(0.0, 0.0);
+                return true;
+            }
+            if ((kind == InnerKind::ProductAdd || kind == InnerKind::ProductSub) && n == 3) {
+                keel::c64 off;
+                if (asComplexScalar(ops[2], off) && bindProd(ops[0], ops[1])) {
+                    coffset = (kind == InnerKind::ProductSub) ? -off : off;
+                    return true;
+                }
+            }
+            return false;
+        };
+        keel::c64 cscale{}, coffset{};
+        const Value *rx = nullptr;
+        if (bindRealArrCxCoeff(cscale, coffset, rx)) {
+            const keel::usize N = rx->numel();
+            const bool isSgl = (rx->type() == ValueType::SINGLE);
+            allocOrStealFused(out, *rx, ValueType::COMPLEX, mr);
+            out.setSingleComplex(isSgl);
+            keel::c64 *dst = out.complexDataMut();
+            constexpr keel::usize kEulerTile = 256u;
+            if (!isSgl && cscale.real() == 0.0 && coffset.real() == 0.0) {
+                const keel::f64 *src = rx->doubleData();
+                const keel::f64 w    = cscale.imag();
+                const keel::f64 b0   = coffset.imag();
+                numkit::detail::parallel_for(N, numkit::detail::kTranscendentalThreshold,
+                    [=](keel::usize s, keel::usize e) {
+                        keel::f64 th[kEulerTile], sn[kEulerTile], cs[kEulerTile];
+                        for (keel::usize base = s; base < e; base += kEulerTile) {
+                            const keel::usize blk = keel::min<keel::usize>(kEulerTile, e - base);
+                            bool allFin = true;
+                            for (keel::usize k = 0u; k < blk; ++k) {
+                                const keel::f64 t = w * src[base + k] + b0;
+                                th[k] = t;
+                                if (!keel::is_finite(t)) allFin = false;
+                            }
+                            if (allFin) {
+                                keel::vmath::sincos<keel::f64>(th, sn, cs, blk);
+                                for (keel::usize k = 0u; k < blk; ++k)
+                                    dst[base + k] = keel::c64(cs[k], sn[k]);
+                            } else {
+                                for (keel::usize k = 0u; k < blk; ++k)
+                                    dst[base + k] = keel::exp(keel::c64(0.0, th[k]));
+                            }
+                        }
+                    });
+                return true;
+            }
+            if (!isSgl) {
+                const keel::f64 *src = rx->doubleData();
+                numkit::detail::parallel_for(N, numkit::detail::kTranscendentalThreshold,
+                    [=](keel::usize s, keel::usize e) {
+                        keel::c64 tile[kEulerTile];
+                        for (keel::usize base = s; base < e; base += kEulerTile) {
+                            const keel::usize blk = keel::min<keel::usize>(kEulerTile, e - base);
+                            for (keel::usize k = 0u; k < blk; ++k) {
+                                const keel::f64 xv = src[base + k];
+                                tile[k] = keel::c64(cscale.real() * xv + coffset.real(),
+                                                    cscale.imag() * xv + coffset.imag());
+                            }
+                            keel::vmath::exp<keel::c64>(tile, dst + base, blk);
+                        }
+                    });
+                return true;
+            }
+            // SINGLE real array with pure-imaginary scalar:
+            if (cscale.real() == 0.0 && coffset.real() == 0.0) {
+                const keel::f32 *src = rx->singleData();
+                const keel::f32 w    = keel::as<keel::f32>(cscale.imag());
+                const keel::f32 b0   = keel::as<keel::f32>(coffset.imag());
+                numkit::detail::parallel_for(N, numkit::detail::kTranscendentalThreshold,
+                    [=](keel::usize s, keel::usize e) {
+                        keel::f32 th[kEulerTile], sn[kEulerTile], cs[kEulerTile];
+                        for (keel::usize base = s; base < e; base += kEulerTile) {
+                            const keel::usize blk = keel::min<keel::usize>(kEulerTile, e - base);
+                            bool allFin = true;
+                            for (keel::usize k = 0u; k < blk; ++k) {
+                                const keel::f32 t = w * src[base + k] + b0;
+                                th[k] = t;
+                                if (!keel::is_finite(t)) allFin = false;
+                            }
+                            if (allFin) {
+                                keel::vmath::sincos<keel::f32>(th, sn, cs, blk);
+                                for (keel::usize k = 0u; k < blk; ++k)
+                                    dst[base + k] = keel::c64(keel::as<keel::f64>(cs[k]),
+                                                              keel::as<keel::f64>(sn[k]));
+                            } else {
+                                for (keel::usize k = 0u; k < blk; ++k)
+                                    dst[base + k] = keel::exp(keel::c64(0.0, keel::as<keel::f64>(th[k])));
+                            }
+                        }
+                    });
+                return true;
+            }
+        }
+    }
     return false;
 }
 
@@ -1775,6 +1917,20 @@ bool isPureFusableExpr(const ASTNode *n, keel::i32 depth = 0) {
                 && isPureFusableExpr(n->children[1].get(), depth + 1);
         return false;
     }
+    if (n->type == NodeType::CALL && !n->children.empty()) {
+        if (n->children.size() == 2 && n->children[1]->type == NodeType::COLON_EXPR &&
+            n->children[1]->children.empty())
+            return isPureLeaf(n->children[0].get());
+        const ASTNode *fn = calleeName(n);
+        if (!fn) return false;
+        const auto &s = fn->strValue;
+        if (s == "reshape" || s == "real" || s == "imag" || s == "conj") {
+            for (keel::usize k = 1; k < n->children.size(); ++k)
+                if (!isPureFusableExpr(n->children[k].get(), depth + 1))
+                    return false;
+            return true;
+        }
+    }
     return false;
 }
 
@@ -1789,7 +1945,23 @@ keel::Optional<keel::Array<const ASTNode *>> matchAbsSq(const ASTNode *node) {
 bool execAbsSq(const Value *ops, keel::usize n, Value &out, keel::Allocator *mr) {
     if (n != 1) return false;
     const Value &x = ops[0];
-    if (x.isEmpty() || x.isScalar() || x.isSingleComplex()) return false;
+    if (x.isEmpty() || x.isScalar()) return false;
+    if (x.isSingleComplex()) {
+        allocOrStealFused(out, x, ValueType::SINGLE, mr);
+        const keel::c64 *src = x.complexData();
+        keel::f32 *dst       = out.singleDataMut();
+        const keel::usize len = x.numel();
+        numkit::detail::parallel_for(len, numkit::detail::kElementwiseThreshold,
+            [=](keel::usize s, keel::usize e) {
+                for (keel::usize i = s; i < e; ++i) {
+                    const keel::f32 re = keel::as<keel::f32>(src[i].real());
+                    const keel::f32 im = keel::as<keel::f32>(src[i].imag());
+                    dst[i] = re * re + im * im;
+                }
+            },
+            numkit::detail::kElementwiseMaxWorkers);
+        return true;
+    }
     if (x.isComplex()) {
         allocOrStealFused(out, x, ValueType::DOUBLE, mr);
         ops::fusedAbsSqCx(x.complexData(), out.doubleDataMut(), x.numel());
@@ -1800,6 +1972,414 @@ bool execAbsSq(const Value *ops, keel::usize n, Value &out, keel::Allocator *mr)
         ops::fusedAbsSqReal(x.doubleData(), out.doubleDataMut(), x.numel());
         return true;
     }
+    if (x.type() == ValueType::SINGLE && x.numel() >= 16) {
+        allocOrStealFused(out, x, ValueType::SINGLE, mr);
+        keel::vmath::mag_sqr<keel::f32>(x.singleData(), out.singleDataMut(), x.numel());
+        return true;
+    }
+    return false;
+}
+
+// Match `sum(abs(X).^2 [, dim])` (eliminates temporary abs(X).^2 buffer!).
+keel::Optional<keel::Array<const ASTNode *>> matchAbsSqSumDim(const ASTNode *node) {
+    const ASTNode *sumCallee = calleeName(node);
+    if (!sumCallee || sumCallee->strValue != "sum") return keel::kNullOpt;
+    if (node->children.size() != 2 && node->children.size() != 3)
+        return keel::kNullOpt;
+    const ASTNode *base = asSquare(node->children[1].get());
+    if (!base) return keel::kNullOpt;
+    const ASTNode *arg = unaryCallArg(base, "abs");
+    if (!arg || !isPureScalarOrFusableSubexpr(arg)) return keel::kNullOpt;
+    if (node->children.size() == 3) {
+        const ASTNode *dimNode = node->children[2].get();
+        if (!isPureLeaf(dimNode)) return keel::kNullOpt;
+        return keel::Array<const ASTNode *>{arg, dimNode};
+    }
+    return keel::Array<const ASTNode *>{arg};
+}
+
+bool execAbsSqSumDim(const Value *ops, keel::usize n, Value &out, keel::Allocator *mr) {
+    if (n != 1 && n != 2) return false;
+    const Value &x = ops[0];
+    if (x.isEmpty() || x.isSingleComplex() || x.dims().is3D() || x.dims().ndim() != 2)
+        return false;
+    if (!x.isComplex() && x.type() != ValueType::DOUBLE)
+        return false;
+    if (x.numel() < kFusionMinElems)
+        return false;
+
+    const keel::usize R = x.dims().rows();
+    const keel::usize C = x.dims().cols();
+    keel::i32 dim = 1;
+    if (n == 2) {
+        if (!isRealDoubleScalar(ops[1])) return false;
+        const keel::f64 dv = ops[1].toScalar();
+        if (dv == 1.0) dim = 1;
+        else if (dv == 2.0) dim = 2;
+        else return false;
+    } else {
+        dim = (R > 1u) ? 1 : ((C > 1u) ? 2 : 1);
+    }
+
+    if (x.isComplex()) {
+        if (dim == 1) {
+            if (C == 1u) {
+                keel::f64 s = 0.0;
+                ops::fusedRealDotConjDim1(x.complexData(), x.complexData(), &s, R, 1u);
+                out = Value::scalar(s, mr);
+            } else {
+                out = Value::matrixUninit(1u, C, ValueType::DOUBLE, mr);
+                ops::fusedRealDotConjDim1(x.complexData(), x.complexData(), out.doubleDataMut(), R, C);
+            }
+            return true;
+        }
+        if (R == 1u) {
+            keel::f64 s = 0.0;
+            ops::fusedRealDotConjDim2(x.complexData(), x.complexData(), &s, 1u, C);
+            out = Value::scalar(s, mr);
+        } else {
+            out = Value::matrixUninit(R, 1u, ValueType::DOUBLE, mr);
+            ops::fusedRealDotConjDim2(x.complexData(), x.complexData(), out.doubleDataMut(), R, C);
+        }
+        return true;
+    }
+
+    // Real DOUBLE X: abs(x).^2 == x.*x
+    if (dim == 1) {
+        if (C == 1u) {
+            keel::f64 s = 0.0;
+            ops::fusedMulSumDim1(x.doubleData(), x.doubleData(), &s, R, 1u);
+            out = Value::scalar(s, mr);
+        } else {
+            out = Value::matrixUninit(1u, C, ValueType::DOUBLE, mr);
+            ops::fusedMulSumDim1(x.doubleData(), x.doubleData(), out.doubleDataMut(), R, C);
+        }
+        return true;
+    }
+    if (R == 1u) {
+        keel::f64 s = 0.0;
+        ops::fusedMulSumDim2(x.doubleData(), x.doubleData(), &s, 1u, C);
+        out = Value::scalar(s, mr);
+    } else {
+        out = Value::matrixUninit(R, 1u, ValueType::DOUBLE, mr);
+        ops::fusedMulSumDim2(x.doubleData(), x.doubleData(), out.doubleDataMut(), R, C);
+    }
+    return true;
+}
+
+// ---- Euler exp(A * B) / exp(A .* B) & mul_conj (A .* conj(B)) -------------
+
+keel::Optional<keel::Array<const ASTNode *>> matchEulerExpProd(const ASTNode *node, bool isStar) {
+    const ASTNode *arg = unaryCallArg(node, "exp");
+    if (!arg || asPureProduct(arg) != nullptr)
+        return keel::kNullOpt;
+    const ASTNode *prod = asBinOp(arg, isStar ? "*" : ".*");
+    if (!prod) return keel::kNullOpt;
+    const ASTNode *lhs = prod->children[0].get();
+    const ASTNode *rhs = prod->children[1].get();
+    if (!isPureScalarOrFusableSubexpr(lhs) || !isPureScalarOrFusableSubexpr(rhs))
+        return keel::kNullOpt;
+    return keel::Array<const ASTNode *>{lhs, rhs};
+}
+
+bool execEulerExpProd(const Value *ops, keel::usize n, Value &out,
+                      keel::Allocator *mr, bool isStar) {
+    if (n != 2) return false;
+    const Value &A = ops[0], &B = ops[1];
+    if (A.isEmpty() || B.isEmpty() || A.isSingleComplex() || B.isSingleComplex())
+        return false;
+
+    constexpr keel::usize kEulerTile = 256u;
+
+    auto runScalarTimesArray = [&](keel::c64 csc, const Value &arr) -> bool {
+        if (arr.numel() < kFusionMinElems) return false;
+        if (arr.type() == ValueType::DOUBLE && !arr.isComplex()) {
+            allocOrStealFused(out, arr, ValueType::COMPLEX, mr);
+            keel::c64 *dst       = out.complexDataMut();
+            const keel::f64 *src = arr.doubleData();
+            const keel::usize N  = arr.numel();
+            if (csc.real() == 0.0) {
+                const keel::f64 w = csc.imag();
+                numkit::detail::parallel_for(N, numkit::detail::kTranscendentalThreshold,
+                    [=](keel::usize s, keel::usize e) {
+                        keel::f64 th[kEulerTile], sn[kEulerTile], cs[kEulerTile];
+                        for (keel::usize base = s; base < e; base += kEulerTile) {
+                            const keel::usize blk = keel::min<keel::usize>(kEulerTile, e - base);
+                            bool allFin = true;
+                            for (keel::usize k = 0u; k < blk; ++k) {
+                                const keel::f64 t = w * src[base + k];
+                                th[k] = t;
+                                if (!keel::is_finite(t)) allFin = false;
+                            }
+                            if (allFin) {
+                                keel::vmath::sincos<keel::f64>(th, sn, cs, blk);
+                                for (keel::usize k = 0u; k < blk; ++k)
+                                    dst[base + k] = keel::c64(cs[k], sn[k]);
+                            } else {
+                                for (keel::usize k = 0u; k < blk; ++k)
+                                    dst[base + k] = keel::exp(keel::c64(0.0, th[k]));
+                            }
+                        }
+                    });
+                return true;
+            }
+            numkit::detail::parallel_for(N, numkit::detail::kTranscendentalThreshold,
+                [=](keel::usize s, keel::usize e) {
+                    keel::c64 tile[kEulerTile];
+                    for (keel::usize base = s; base < e; base += kEulerTile) {
+                        const keel::usize blk = keel::min<keel::usize>(kEulerTile, e - base);
+                        for (keel::usize k = 0u; k < blk; ++k) {
+                            const keel::f64 xv = src[base + k];
+                            tile[k] = keel::c64(csc.real() * xv, csc.imag() * xv);
+                        }
+                        keel::vmath::exp<keel::c64>(tile, dst + base, blk);
+                    }
+                });
+            return true;
+        }
+        if (arr.type() == ValueType::SINGLE && !arr.isComplex() && csc.real() == 0.0) {
+            allocOrStealFused(out, arr, ValueType::COMPLEX, mr);
+            out.setSingleComplex(true);
+            keel::c64 *dst       = out.complexDataMut();
+            const keel::f32 *src = arr.singleData();
+            const keel::usize N  = arr.numel();
+            const keel::f32 w    = keel::as<keel::f32>(csc.imag());
+            numkit::detail::parallel_for(N, numkit::detail::kTranscendentalThreshold,
+                [=](keel::usize s, keel::usize e) {
+                    keel::f32 th[kEulerTile], sn[kEulerTile], cs[kEulerTile];
+                    for (keel::usize base = s; base < e; base += kEulerTile) {
+                        const keel::usize blk = keel::min<keel::usize>(kEulerTile, e - base);
+                        bool allFin = true;
+                        for (keel::usize k = 0u; k < blk; ++k) {
+                            const keel::f32 t = w * src[base + k];
+                            th[k] = t;
+                            if (!keel::is_finite(t)) allFin = false;
+                        }
+                        if (allFin) {
+                            keel::vmath::sincos<keel::f32>(th, sn, cs, blk);
+                            for (keel::usize k = 0u; k < blk; ++k)
+                                dst[base + k] = keel::c64(keel::as<keel::f64>(cs[k]),
+                                                          keel::as<keel::f64>(sn[k]));
+                        } else {
+                            for (keel::usize k = 0u; k < blk; ++k)
+                                dst[base + k] = keel::exp(keel::c64(0.0, keel::as<keel::f64>(th[k])));
+                        }
+                    }
+                });
+            return true;
+        }
+        if (arr.isComplex()) {
+            allocOrStealFused(out, arr, ValueType::COMPLEX, mr);
+            ops::fusedTransAffineCx(arr.complexData(), csc, keel::c64(0.0, 0.0), /*affine=*/true,
+                                    ops::TransAffineFn::Exp, out.complexDataMut(), arr.numel());
+            return true;
+        }
+        return false;
+    };
+
+    if (A.isScalar() && A.isComplex())
+        return runScalarTimesArray(A.toComplex(), B);
+    if (B.isScalar() && B.isComplex())
+        return runScalarTimesArray(B.toComplex(), A);
+    if (A.isScalar() && isRealDoubleScalar(A) && B.isComplex())
+        return runScalarTimesArray(keel::c64(A.toScalar(), 0.0), B);
+    if (B.isScalar() && isRealDoubleScalar(B) && A.isComplex())
+        return runScalarTimesArray(keel::c64(B.toScalar(), 0.0), A);
+
+    // Outer product `[M x 1]` * `[1 x N]` (for both `*` and `.*` when at least one is COMPLEX!)
+    if (A.dims().ndim() <= 2 && B.dims().ndim() <= 2
+        && A.dims().rows() > 1u && A.dims().cols() == 1u
+        && B.dims().rows() == 1u && B.dims().cols() > 1u
+        && (A.isComplex() || B.isComplex())) {
+        const keel::usize M = A.dims().rows();
+        const keel::usize N = B.dims().cols();
+        if (M * N < kFusionMinElems) return false;
+        const bool aOk = A.isComplex() || A.type() == ValueType::DOUBLE;
+        const bool bOk = B.isComplex() || B.type() == ValueType::DOUBLE;
+        if (!aOk || !bOk) return false;
+
+        if (out.isHeapType(ValueType::COMPLEX) && !out.isSingleComplex()
+            && out.heapRefCount() == 1 && out.dims().ndim() == 2
+            && out.dims().rows() == M && out.dims().cols() == N
+            && out.rawData() != A.rawData() && out.rawData() != B.rawData()) {
+            // reuse out
+        } else {
+            out = Value::matrixUninit(M, N, ValueType::COMPLEX, mr);
+        }
+        keel::c64 *dst = out.complexDataMut();
+
+        // Fast path: `[M x 1]` pure-imaginary COMPLEX * `[1 x N]` real DOUBLE (e.g. reconstruct_sscan!)
+        if (A.isComplex() && B.type() == ValueType::DOUBLE && !B.isComplex()) {
+            const keel::c64 *ac = A.complexData();
+            const keel::f64 *br = B.doubleData();
+            bool pureIm = true;
+            for (keel::usize i = 0u; i < M; ++i) {
+                if (ac[i].real() != 0.0) { pureIm = false; break; }
+            }
+            if (pureIm) {
+                numkit::detail::parallel_for(N, 1u,
+                    [=](keel::usize j0, keel::usize j1) {
+                        keel::f64 th[kEulerTile], sn[kEulerTile], cs[kEulerTile];
+                        for (keel::usize j = j0; j < j1; ++j) {
+                            const keel::f64 rj  = br[j];
+                            keel::c64 *col      = dst + j * M;
+                            for (keel::usize base = 0u; base < M; base += kEulerTile) {
+                                const keel::usize blk = keel::min<keel::usize>(kEulerTile, M - base);
+                                bool allFin = true;
+                                for (keel::usize k = 0u; k < blk; ++k) {
+                                    const keel::f64 t = ac[base + k].imag() * rj;
+                                    th[k] = t;
+                                    if (!keel::is_finite(t)) allFin = false;
+                                }
+                                if (allFin) {
+                                    keel::vmath::sincos<keel::f64>(th, sn, cs, blk);
+                                    for (keel::usize k = 0u; k < blk; ++k)
+                                        col[base + k] = keel::c64(cs[k], sn[k]);
+                                } else {
+                                    for (keel::usize k = 0u; k < blk; ++k)
+                                        col[base + k] = keel::exp(keel::c64(0.0, th[k]));
+                                }
+                            }
+                        }
+                    });
+                return true;
+            }
+        }
+        // General complex outer product exp(a_col * b_row)
+        const keel::c64 *ac = A.isComplex() ? A.complexData() : nullptr;
+        const keel::f64 *ar = A.isComplex() ? nullptr         : A.doubleData();
+        const keel::c64 *bc = B.isComplex() ? B.complexData() : nullptr;
+        const keel::f64 *br = B.isComplex() ? nullptr         : B.doubleData();
+        numkit::detail::parallel_for(N, 1u,
+            [=](keel::usize j0, keel::usize j1) {
+                keel::c64 tile[kEulerTile];
+                for (keel::usize j = j0; j < j1; ++j) {
+                    const keel::c64 bj = bc ? bc[j] : keel::c64(br[j], 0.0);
+                    keel::c64 *col     = dst + j * M;
+                    for (keel::usize base = 0u; base < M; base += kEulerTile) {
+                        const keel::usize blk = keel::min<keel::usize>(kEulerTile, M - base);
+                        for (keel::usize k = 0u; k < blk; ++k) {
+                            const keel::c64 ai = ac ? ac[base + k] : keel::c64(ar[base + k], 0.0);
+                            tile[k] = ai * bj;
+                        }
+                        keel::vmath::exp<keel::c64>(tile, col + base, blk);
+                    }
+                }
+            });
+        return true;
+    }
+
+    (void)isStar;
+    return false;
+}
+
+// Match `A .* conj(B)` (`conjRhs = true`) or `conj(A) .* B` (`conjRhs = false`, when rhs is not conj).
+keel::Optional<keel::Array<const ASTNode *>> matchMulConj(const ASTNode *node, bool conjRhs) {
+    const ASTNode *prod = asBinOp(node, ".*");
+    if (!prod) return keel::kNullOpt;
+    const ASTNode *lhs = prod->children[0].get();
+    const ASTNode *rhs = prod->children[1].get();
+    if (conjRhs) {
+        const ASTNode *cb = unaryCallArg(rhs, "conj");
+        if (!cb || !isPureScalarOrFusableSubexpr(lhs) || !isPureScalarOrFusableSubexpr(cb))
+            return keel::kNullOpt;
+        return keel::Array<const ASTNode *>{lhs, cb};
+    }
+    if (unaryCallArg(rhs, "conj") != nullptr)
+        return keel::kNullOpt;
+    const ASTNode *ca = unaryCallArg(lhs, "conj");
+    if (!ca || !isPureScalarOrFusableSubexpr(ca) || !isPureScalarOrFusableSubexpr(rhs))
+        return keel::kNullOpt;
+    return keel::Array<const ASTNode *>{rhs, ca}; // commute: conj(A).*B == B.*conj(A)!
+}
+
+// `ops = [U, V]` computing `U .* conj(V)` without allocating `conj(V)`.
+bool execMulConj(const Value *ops, keel::usize n, Value &out, keel::Allocator *mr) {
+    if (n != 2) return false;
+    const Value &U = ops[0], &V = ops[1];
+    if (!V.isComplex() || U.isSingleComplex() || V.isSingleComplex() || U.isEmpty() || V.isEmpty())
+        return false;
+
+    // 1. Same-shape COMPLEX .* conj(COMPLEX)
+    if (U.isComplex() && U.dims() == V.dims() && U.numel() >= kFusionMinElems) {
+        const keel::c64 *pu = U.complexData();
+        const keel::c64 *pv = V.complexData();
+        const keel::usize len = U.numel();
+        // Self-conjugate product `Z .* conj(Z)` / `conj(Z) .* Z` -> direct real mag_sqr!
+        if (pu == pv) {
+            allocOrStealFused(out, U, ValueType::DOUBLE, mr);
+            ops::fusedAbsSqCx(pu, out.doubleDataMut(), len);
+            return true;
+        }
+        allocOrStealFused(out, U, ValueType::COMPLEX, mr, &V);
+        keel::c64 *dst = out.complexDataMut();
+        numkit::detail::parallel_for(len, numkit::detail::kElementwiseThreshold,
+            [=](keel::usize s, keel::usize e) {
+#if defined(__clang__)
+#pragma clang fp contract(off)
+#endif
+                for (keel::usize i = s; i < e; ++i) {
+                    const keel::f64 ur = pu[i].real(), ui = pu[i].imag();
+                    const keel::f64 vr = pv[i].real(), vi = pv[i].imag();
+                    dst[i] = keel::c64(ur * vr + ui * vi, ui * vr - ur * vi);
+                }
+            },
+            numkit::detail::kElementwiseMaxWorkers);
+        return true;
+    }
+
+    // 2. Leading-column vector broadcast: U is `[M, ...]` (COMPLEX or DOUBLE) and V is `[M, 1]` COMPLEX
+    //    (e.g., `FMC .* conj(carrier)` on 2D or 3D `[Nt x Ntx x Nrx]` arrays!).
+    const keel::usize M = V.dims().rows();
+    if (M >= 16u && V.dims().ndim() <= 2 && V.dims().cols() == 1u
+        && U.dims().dim(0) == M && U.numel() >= kFusionMinElems) {
+        const keel::usize numCols = U.numel() / M;
+        const keel::c64 *pv = V.complexData();
+        if (U.isComplex()) {
+            allocOrStealFused(out, U, ValueType::COMPLEX, mr, &V);
+            const keel::c64 *pu = U.complexData();
+            keel::c64 *dst      = out.complexDataMut();
+            numkit::detail::parallel_for(numCols, 1u,
+                [=](keel::usize c0, keel::usize c1) {
+#if defined(__clang__)
+#pragma clang fp contract(off)
+#endif
+                    for (keel::usize c = c0; c < c1; ++c) {
+                        const keel::c64 *uc = pu + c * M;
+                        keel::c64 *dc       = dst + c * M;
+                        for (keel::usize i = 0u; i < M; ++i) {
+                            const keel::f64 ur = uc[i].real(), ui = uc[i].imag();
+                            const keel::f64 vr = pv[i].real(), vi = pv[i].imag();
+                            dc[i] = keel::c64(ur * vr + ui * vi, ui * vr - ur * vi);
+                        }
+                    }
+                },
+                numkit::detail::kElementwiseMaxWorkers);
+            return true;
+        }
+        if (U.type() == ValueType::DOUBLE) {
+            allocOrStealFused(out, U, ValueType::COMPLEX, mr);
+            const keel::f64 *pu = U.doubleData();
+            keel::c64 *dst      = out.complexDataMut();
+            numkit::detail::parallel_for(numCols, 1u,
+                [=](keel::usize c0, keel::usize c1) {
+#if defined(__clang__)
+#pragma clang fp contract(off)
+#endif
+                    for (keel::usize c = c0; c < c1; ++c) {
+                        const keel::f64 *uc = pu + c * M;
+                        keel::c64 *dc       = dst + c * M;
+                        for (keel::usize i = 0u; i < M; ++i) {
+                            const keel::f64 u = uc[i];
+                            dc[i] = keel::c64(u * pv[i].real(), -u * pv[i].imag());
+                        }
+                    }
+                },
+                numkit::detail::kElementwiseMaxWorkers);
+            return true;
+        }
+    }
+
     return false;
 }
 
@@ -1928,6 +2508,184 @@ keel::Optional<keel::Array<const ASTNode *>> matchSqMulSumDim(const ASTNode *nod
     return keel::Array<const ASTNode *>{aNode, bNode};
 }
 
+// Match `sum((A * B) .* C [, dim])` or `sum(C .* (A * B) [, dim])` (eliminates temporary M*N GEMM!).
+keel::Optional<keel::Array<const ASTNode *>> matchMatmulMulSumDim(const ASTNode *node) {
+    const ASTNode *sumCallee = calleeName(node);
+    if (!sumCallee || sumCallee->strValue != "sum") return keel::kNullOpt;
+    if (node->children.size() != 2 && node->children.size() != 3)
+        return keel::kNullOpt;
+    const ASTNode *prod = asBinOp(node->children[1].get(), ".*");
+    if (!prod) return keel::kNullOpt;
+    const ASTNode *lhs = prod->children[0].get();
+    const ASTNode *rhs = prod->children[1].get();
+    const ASTNode *mm  = asBinOp(lhs, "*");
+    const ASTNode *cN  = rhs;
+    if (!mm) {
+        mm = asBinOp(rhs, "*");
+        cN = lhs;
+    }
+    if (!mm) return keel::kNullOpt;
+    const ASTNode *aN = mm->children[0].get();
+    const ASTNode *bN = mm->children[1].get();
+    if (!isPureScalarOrFusableSubexpr(aN) || !isPureScalarOrFusableSubexpr(bN) ||
+        !isPureScalarOrFusableSubexpr(cN))
+        return keel::kNullOpt;
+    if (node->children.size() == 3) {
+        const ASTNode *dimNode = node->children[2].get();
+        if (!isPureLeaf(dimNode)) return keel::kNullOpt;
+        return keel::Array<const ASTNode *>{aN, bN, cN, dimNode};
+    }
+    return keel::Array<const ASTNode *>{aN, bN, cN};
+}
+
+template <typename T>
+void runMatmulMulSumDimImpl(const T *A, const T *B, const T *C, T *out,
+                            keel::usize M, keel::usize K, keel::usize N, keel::i32 dim) {
+    auto makeS = [](keel::f64 v) constexpr noexcept -> T {
+        if constexpr (keel::IsSame<T, keel::c64>) return keel::c64(v, 0.0);
+        else return static_cast<T>(v);
+    };
+    if (dim == 2) {
+        const keel::usize kRowBlk = keel::clamp<keel::usize>((M + 7u) / 8u, 1024u, 4096u);
+        const keel::usize numBlocks = (M + kRowBlk - 1u) / kRowBlk;
+        numkit::detail::parallel_for(numBlocks, 1u,
+            [&](keel::usize b0, keel::usize b1) {
+                keel::ArenaTemp wScratch = keel::get_scratch();
+                keel::Array<T> panel(wScratch.allocator());
+                panel.resize(kRowBlk * N);
+                for (keel::usize bi = b0; bi < b1; ++bi) {
+                    const keel::usize r0   = bi * kRowBlk;
+                    const keel::usize blkM = keel::min<keel::usize>(kRowBlk, M - r0);
+                    ops::gemm<T>(ops::MatrixTranspose::NoTrans, ops::MatrixTranspose::NoTrans,
+                                 blkM, N, K,
+                                 makeS(1.0), A + r0, M,
+                                 B, K,
+                                 makeS(0.0), panel.data(), blkM);
+                    if constexpr (keel::IsSame<T, keel::c64>) {
+                        keel::mem_zero(out + r0, blkM * sizeof(keel::c64));
+                        for (keel::usize j = 0u; j < N; ++j)
+                            keel::vmath::add_mul<keel::c64>(panel.data() + j * blkM,
+                                                            C + j * M + r0,
+                                                            out + r0, blkM);
+                    } else {
+                        for (keel::usize i = 0u; i < blkM; ++i)
+                            out[r0 + i] = T{};
+                        for (keel::usize j = 0u; j < N; ++j) {
+#if defined(__clang__)
+#pragma clang fp contract(off)
+#endif
+                            const T * __restrict pj = panel.data() + j * blkM;
+                            const T * __restrict cj = C + j * M + r0;
+                            for (keel::usize i = 0u; i < blkM; ++i)
+                                out[r0 + i] += pj[i] * cj[i];
+                        }
+                    }
+                }
+            });
+        return;
+    }
+    // dim == 1: out[0..N-1] = sum_i (A * B)[i, j] * C[i, j]
+    constexpr keel::usize kColBlk = 32u;
+    const keel::usize numBlocks = (N + kColBlk - 1u) / kColBlk;
+    numkit::detail::parallel_for(numBlocks, 1u,
+        [&](keel::usize b0, keel::usize b1) {
+            keel::ArenaTemp wScratch = keel::get_scratch();
+            keel::Array<T> panel(wScratch.allocator());
+            panel.resize(M * kColBlk);
+            for (keel::usize bi = b0; bi < b1; ++bi) {
+                const keel::usize c0   = bi * kColBlk;
+                const keel::usize blkN = keel::min<keel::usize>(kColBlk, N - c0);
+                ops::gemm<T>(ops::MatrixTranspose::NoTrans, ops::MatrixTranspose::NoTrans,
+                             M, blkN, K,
+                             makeS(1.0), A, M,
+                             B + c0 * K, K,
+                             makeS(0.0), panel.data(), M);
+                for (keel::usize j = 0u; j < blkN; ++j) {
+#if defined(__clang__)
+#pragma clang fp contract(off)
+#endif
+                    const T * __restrict pj = panel.data() + j * M;
+                    const T * __restrict cj = C + (c0 + j) * M;
+                    T s{};
+                    for (keel::usize i = 0u; i < M; ++i)
+                        s += pj[i] * cj[i];
+                    out[c0 + j] = s;
+                }
+            }
+        });
+}
+
+bool execMatmulMulSumDim(const Value *ops, keel::usize n, Value &out, keel::Allocator *mr) {
+    if (n != 3 && n != 4) return false;
+    const Value &A = ops[0], &B = ops[1], &C = ops[2];
+    if (A.isEmpty() || B.isEmpty() || C.isEmpty()) return false;
+    if (A.isScalar() || B.isScalar() || C.isScalar()) return false;
+    if (A.isSingleComplex() || B.isSingleComplex() || C.isSingleComplex()) return false;
+    if (A.dims().is3D() || B.dims().is3D() || C.dims().is3D()) return false;
+    if (A.dims().ndim() != 2 || B.dims().ndim() != 2 || C.dims().ndim() != 2) return false;
+
+    const keel::usize M  = A.dims().rows();
+    const keel::usize K1 = A.dims().cols();
+    if (B.dims().rows() != K1) return false;
+    const keel::usize N  = B.dims().cols();
+    if (C.dims().rows() != M || C.dims().cols() != N) return false;
+    if (M * N < kFusionMinElems) return false;
+
+    keel::i32 dim = 1;
+    if (n == 4) {
+        if (!isRealDoubleScalar(ops[3])) return false;
+        const keel::f64 dv = ops[3].toScalar();
+        if (dv == 1.0) dim = 1;
+        else if (dv == 2.0) dim = 2;
+        else return false;
+    } else {
+        dim = (M > 1u) ? 1 : ((N > 1u) ? 2 : 1);
+    }
+
+    if (A.type() == ValueType::DOUBLE && B.type() == ValueType::DOUBLE && C.type() == ValueType::DOUBLE
+        && !A.isComplex() && !B.isComplex() && !C.isComplex()) {
+        if (dim == 2) {
+            if (M == 1u) {
+                keel::f64 s = 0.0;
+                runMatmulMulSumDimImpl<keel::f64>(A.doubleData(), B.doubleData(), C.doubleData(),
+                                                  &s, 1u, K1, N, 2);
+                out = Value::scalar(s, mr);
+                return true;
+            }
+            out = Value::matrixUninit(M, 1u, ValueType::DOUBLE, mr);
+            runMatmulMulSumDimImpl<keel::f64>(A.doubleData(), B.doubleData(), C.doubleData(),
+                                              out.doubleDataMut(), M, K1, N, 2);
+            return true;
+        }
+        if (N == 1u) {
+            keel::f64 s = 0.0;
+            runMatmulMulSumDimImpl<keel::f64>(A.doubleData(), B.doubleData(), C.doubleData(),
+                                              &s, M, K1, 1u, 1);
+            out = Value::scalar(s, mr);
+            return true;
+        }
+        out = Value::matrixUninit(1u, N, ValueType::DOUBLE, mr);
+        runMatmulMulSumDimImpl<keel::f64>(A.doubleData(), B.doubleData(), C.doubleData(),
+                                          out.doubleDataMut(), M, K1, N, 1);
+        return true;
+    }
+
+    if (A.isComplex() && B.isComplex() && C.isComplex()) {
+        if (dim == 2) {
+            out = Value::matrixUninit(M, 1u, ValueType::COMPLEX, mr);
+            runMatmulMulSumDimImpl<keel::c64>(A.complexData(), B.complexData(), C.complexData(),
+                                              out.complexDataMut(), M, K1, N, 2);
+            return true;
+        }
+        out = Value::matrixUninit(1u, N, ValueType::COMPLEX, mr);
+        runMatmulMulSumDimImpl<keel::c64>(A.complexData(), B.complexData(), C.complexData(),
+                                          out.complexDataMut(), M, K1, N, 1);
+        return true;
+    }
+
+    return false;
+}
+
 // Match `sum(A .* B [, dim])`.
 keel::Optional<keel::Array<const ASTNode *>> matchMulSumDim(const ASTNode *node) {
     const ASTNode *sumCallee = calleeName(node);
@@ -1952,10 +2710,9 @@ bool execMulSumDim(const Value *ops, keel::usize n, Value &out,
                    keel::Allocator *mr, bool squareA) {
     if (n != 2 && n != 3) return false;
     const Value &a = ops[0], &b = ops[1];
-    if (a.type() != ValueType::DOUBLE || b.type() != ValueType::DOUBLE) return false;
-    if (a.isComplex() || b.isComplex()) return false;
     if (a.isEmpty() || b.isEmpty() || a.dims() != b.dims()) return false;
     if (a.dims().is3D() || a.dims().ndim() != 2 || a.numel() < kFusionMinElems) return false;
+    if (a.isSingleComplex() || b.isSingleComplex()) return false;
 
     const keel::usize R = a.dims().rows();
     const keel::usize C = a.dims().cols();
@@ -1969,6 +2726,93 @@ bool execMulSumDim(const Value *ops, keel::usize n, Value &out,
     } else {
         dim = (R > 1) ? 1 : ((C > 1) ? 2 : 1);
     }
+
+    if (!squareA && (a.isComplex() || b.isComplex())) {
+        const bool aOk = a.isComplex() || a.type() == ValueType::DOUBLE;
+        const bool bOk = b.isComplex() || b.type() == ValueType::DOUBLE;
+        if (!aOk || !bOk) return false;
+
+        const keel::c64 *ac = a.isComplex() ? a.complexData() : nullptr;
+        const keel::f64 *ar = a.isComplex() ? nullptr         : a.doubleData();
+        const keel::c64 *bc = b.isComplex() ? b.complexData() : nullptr;
+        const keel::f64 *br = b.isComplex() ? nullptr         : b.doubleData();
+
+        if (dim == 1) {
+            out = Value::matrixUninit(1u, C, ValueType::COMPLEX, mr);
+            keel::c64 *dst = out.complexDataMut();
+            numkit::detail::parallel_for(C, 1u,
+                [=](keel::usize c0, keel::usize c1) {
+                    for (keel::usize c = c0; c < c1; ++c) {
+                        const keel::usize base = c * R;
+                        keel::c64 s0{}, s1{};
+                        keel::usize i = 0u;
+                        if (ac && bc) {
+                            for (; i + 2u <= R; i += 2u) {
+                                s0 += ac[base + i] * bc[base + i];
+                                s1 += ac[base + i + 1u] * bc[base + i + 1u];
+                            }
+                            for (; i < R; ++i) s0 += ac[base + i] * bc[base + i];
+                        } else {
+                            for (; i < R; ++i) {
+                                const keel::c64 va = ac ? ac[base + i] : keel::c64(ar[base + i], 0.0);
+                                const keel::c64 vb = bc ? bc[base + i] : keel::c64(br[base + i], 0.0);
+                                s0 += va * vb;
+                            }
+                        }
+                        dst[c] = s0 + s1;
+                    }
+                });
+            return true;
+        }
+
+        // dim == 2: L1 row strips (`kStrip = 128`) across all threads!
+        out = Value::matrixUninit(R, 1u, ValueType::COMPLEX, mr);
+        keel::c64 *dst = out.complexDataMut();
+        if (R == 1u) {
+            keel::c64 s{};
+            for (keel::usize j = 0u; j < C; ++j) {
+                const keel::c64 va = ac ? ac[j] : keel::c64(ar[j], 0.0);
+                const keel::c64 vb = bc ? bc[j] : keel::c64(br[j], 0.0);
+                s += va * vb;
+            }
+            dst[0] = s;
+            return true;
+        }
+        constexpr keel::usize kStrip = 128u;
+        const keel::usize numStrips  = (R + kStrip - 1u) / kStrip;
+        numkit::detail::parallel_for(numStrips, 1u,
+            [=](keel::usize s0, keel::usize s1) {
+                for (keel::usize si = s0; si < s1; ++si) {
+                    const keel::usize r0   = si * kStrip;
+                    const keel::usize blkR = keel::min<keel::usize>(kStrip, R - r0);
+                    keel::c64 acc[kStrip];
+                    for (keel::usize i = 0u; i < blkR; ++i) acc[i] = keel::c64{};
+                    if (ac && bc) {
+                        for (keel::usize j = 0u; j < C; ++j) {
+                            const keel::c64 * __restrict aj = ac + j * R + r0;
+                            const keel::c64 * __restrict bj = bc + j * R + r0;
+                            for (keel::usize i = 0u; i < blkR; ++i)
+                                acc[i] += aj[i] * bj[i];
+                        }
+                    } else {
+                        for (keel::usize j = 0u; j < C; ++j) {
+                            const keel::usize off = j * R + r0;
+                            for (keel::usize i = 0u; i < blkR; ++i) {
+                                const keel::c64 va = ac ? ac[off + i] : keel::c64(ar[off + i], 0.0);
+                                const keel::c64 vb = bc ? bc[off + i] : keel::c64(br[off + i], 0.0);
+                                acc[i] += va * vb;
+                            }
+                        }
+                    }
+                    for (keel::usize i = 0u; i < blkR; ++i)
+                        dst[r0 + i] = acc[i];
+                }
+            });
+        return true;
+    }
+
+    if (a.type() != ValueType::DOUBLE || b.type() != ValueType::DOUBLE) return false;
+    if (a.isComplex() || b.isComplex()) return false;
 
     if (dim == 1) {
         if (C == 1) {
@@ -2527,14 +3371,40 @@ void registerFusionRules(Engine &engine) {
     addTransDiv("cosh_div",  "cosh",  TF::Cosh);
     addTransDiv("tan_div",   "tan",   TF::Tan);
 
-    // Complex/real squared-magnitude abs(X).^2 and real(sum(conj(A) .* B, dim)).
-    // Both always produce real DOUBLE output, so no complex narrowing wrapper is needed.
+    // Complex/real squared-magnitude abs(X).^2, sum(abs(X).^2, dim), Euler exp, mul_conj, and real(sum(conj(A) .* B, dim)).
+    {
+        FusionRule absSqSumDim;
+        absSqSumDim.name = "abs_sq_sum_dim";
+        absSqSumDim.match = matchAbsSqSumDim;
+        absSqSumDim.execute = execAbsSqSumDim;
+        engine.addFusionRule(keel::move(absSqSumDim));
+    }
     {
         FusionRule absSq;
         absSq.name = "abs_sq";
         absSq.match = matchAbsSq;
         absSq.execute = execAbsSq;
         engine.addFusionRule(keel::move(absSq));
+    }
+    for (bool isStar : {true, false}) {
+        FusionRule eulerExp;
+        eulerExp.name = isStar ? "euler_exp_mtimes" : "euler_exp_times";
+        eulerExp.match = [isStar](const ASTNode *node) {
+            return matchEulerExpProd(node, isStar);
+        };
+        eulerExp.execute = [isStar](const Value *ops, keel::usize n, Value &out, keel::Allocator *mr) {
+            return execEulerExpProd(ops, n, out, mr, isStar);
+        };
+        addNarrowing(engine, keel::move(eulerExp));
+    }
+    for (bool conjRhs : {true, false}) {
+        FusionRule mulConj;
+        mulConj.name = conjRhs ? "mul_conj_rhs" : "mul_conj_lhs";
+        mulConj.match = [conjRhs](const ASTNode *node) {
+            return matchMulConj(node, conjRhs);
+        };
+        mulConj.execute = execMulConj;
+        addNarrowing(engine, keel::move(mulConj));
     }
     {
         FusionRule realSumConjMul;
@@ -2544,7 +3414,14 @@ void registerFusionRules(Engine &engine) {
         engine.addFusionRule(keel::move(realSumConjMul));
     }
 
-    // ---- Stage 3 general-purpose reduction, blend, ratio-clamp, & cast rules --
+    // ---- Stage 3/4 general-purpose reduction, blend, ratio-clamp, & cast rules --
+    {
+        FusionRule r;
+        r.name = "matmul_mul_sum_dim";
+        r.match = matchMatmulMulSumDim;
+        r.execute = execMatmulMulSumDim;
+        addNarrowing(engine, keel::move(r));
+    }
     {
         FusionRule r;
         r.name = "sq_mul_sum_dim";
@@ -2561,7 +3438,7 @@ void registerFusionRules(Engine &engine) {
         r.execute = [](const Value *ops, keel::usize n, Value &out, keel::Allocator *mr) {
             return execMulSumDim(ops, n, out, mr, /*squareA=*/false);
         };
-        engine.addFusionRule(keel::move(r));
+        addNarrowing(engine, keel::move(r));
     }
     for (bool minOuter : {false, true}) {
         for (bool hasScale : {true, false}) {
