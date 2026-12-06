@@ -741,6 +741,65 @@ TEST_P(Wave4PerfTest, Stage1SimdMtTransposeCastsAndFlipParity) {
     EXPECT_DOUBLE_EQ(getVar("cast_up_ok"), 1.0);
 }
 
+TEST_P(Wave4PerfTest, Stage2ParallelRadixSortAccumAndMedianParity) {
+    eval(R"(
+        % 1. 1-output and 2-output sort over >= 65536 elements (parallel radix_sort & radix_sort_by_key)
+        N = 120000;
+        idx0 = (1:N).';
+        x = mod(idx0 * 7919 + 12345, 4096) - 2048;
+        s1 = sort(x);
+        [s2, ord2] = sort(x);
+        s1_desc = sort(x, 'descend');
+        [s2_desc, ord2_desc] = sort(x, 'descend');
+
+        sort_val_ok = isequal(s1, s2) && isequal(s1_desc, s2_desc) && ...
+                      all(diff(s1) >= 0) && all(diff(s1_desc) <= 0);
+        % Stability check on duplicate keys: equal values must keep ascending original indices!
+        eq_asc = (diff(s2) == 0);
+        eq_desc = (diff(s2_desc) == 0);
+        d_ord2 = diff(ord2);
+        d_ord2_desc = diff(ord2_desc);
+        sort_stable_ok = all(d_ord2(eq_asc) > 0) && all(d_ord2_desc(eq_desc) > 0);
+
+        % Special IEEE-754 floats (+0.0, -0.0, +-Inf, NaN, MissingPlacement)
+        sp = [NaN, 0.0, -0.0, Inf, -Inf, 3.5, -2.5];
+        [sp_s, sp_i] = sort(sp);
+        sp_nf = sort(sp, 'MissingPlacement', 'first');
+        sort_special_ok = isinf(sp_s(1)) && sp_s(1) < 0 && sp_s(2) == -2.5 && ...
+                          sp_i(3) == 2 && sp_i(4) == 3 && ...
+                          isnan(sp_s(7)) && isnan(sp_nf(1));
+
+        % Integer / single / logical 1-output sort preserves native class
+        u16_s = sort(uint16([50000, 10, 65535, 0]));
+        sort_class_ok = strcmp(class(u16_s), 'uint16') && isequal(u16_s, uint16([0, 10, 50000, 65535]));
+
+        % 2. Parallel L2 histogram accumarray (scalar and vector vals)
+        subs = mod(idx0 * 31337, 1024) + 1;
+        h_sc = accumarray(subs, 1, [1024 1]);
+        h_vc = accumarray(subs, x, [1024 1]);
+        accum_ok = (sum(h_sc) == N) && (abs(sum(h_vc) - sum(x)) < 1e-9) && ...
+                   (h_sc(subs(1)) == sum(subs == subs(1)));
+
+        % 3. Parallel 2-pass logical indexing & read-only parallel radix-select median
+        mask = (x > -500);
+        sel = x(mask);
+        med_odd  = median(sel(1:65537));
+        med_even = median(sel(1:65538));
+        ref_odd_s  = sort(sel(1:65537));
+        ref_even_s = sort(sel(1:65538));
+        med_ok = (med_odd == ref_odd_s(32769)) && ...
+                 (med_even == 0.5 * (ref_even_s(32769) + ref_even_s(32770))) && ...
+                 isnan(median([sel; NaN]));
+    )");
+
+    EXPECT_DOUBLE_EQ(getVar("sort_val_ok"), 1.0);
+    EXPECT_DOUBLE_EQ(getVar("sort_stable_ok"), 1.0);
+    EXPECT_DOUBLE_EQ(getVar("sort_special_ok"), 1.0);
+    EXPECT_DOUBLE_EQ(getVar("sort_class_ok"), 1.0);
+    EXPECT_DOUBLE_EQ(getVar("accum_ok"), 1.0);
+    EXPECT_DOUBLE_EQ(getVar("med_ok"), 1.0);
+}
+
 INSTANTIATE_DUAL(Wave4PerfTest);
 
 } // namespace

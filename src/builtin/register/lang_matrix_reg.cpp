@@ -1066,6 +1066,15 @@ void sort_reg(keel::ArrayRef<Value> args, keel::usize nargout, keel::MutArrayRef
         }
     }
     auto *mr = ctx.engine->allocator();
+    if (nargout <= 1) {
+        const ValueType vt = args[0].type();
+        if (vt == ValueType::DOUBLE || vt == ValueType::SINGLE ||
+            isIntegerType(vt) || vt == ValueType::LOGICAL ||
+            vt == ValueType::CHAR || vt == ValueType::COMPLEX) {
+            outs[0] = sortValues(args[0], dim, descend, nanPlace, mr);
+            return;
+        }
+    }
     // Integer types: MATLAB keeps the class on the sorted VALUES (the index
     // output stays double). Sort through the double path (the order is
     // identical) then cast the sorted values back to the integer class.
