@@ -303,20 +303,55 @@ bool execClamp(const Value *ops, keel::usize n, Value &out,
     if (isFusibleArray(ops[0]) && isRealDoubleScalar(ops[1]) && isRealDoubleScalar(ops[2])) {
         xPtr = &ops[0]; loPtr = &ops[1]; hiPtr = &ops[2];
     } else if (minOuter && isRealDoubleScalar(ops[0]) && isFusibleArray(ops[1]) && isRealDoubleScalar(ops[2])) {
-        // Inner max(x_var, lo_var) had two identifiers so peelClamp placed x_var into cs->lo!
         xPtr = &ops[1]; loPtr = &ops[0]; hiPtr = &ops[2];
     } else if (!minOuter && isRealDoubleScalar(ops[0]) && isRealDoubleScalar(ops[1]) && isFusibleArray(ops[2])) {
-        // Inner min(x_var, hi_var) had two identifiers so peelClamp placed x_var into cs->hi!
         xPtr = &ops[2]; loPtr = &ops[0]; hiPtr = &ops[1];
-    } else {
-        return false;
+    }
+    if (xPtr) {
+        allocOrStealFused(out, *xPtr, ValueType::DOUBLE, mr);
+        auto kernel = minOuter ? ops::fusedAffineClampMinOuter : ops::fusedAffineClamp;
+        kernel(xPtr->doubleData(), 1.0, 0.0, loPtr->toScalar(), hiPtr->toScalar(),
+               out.doubleDataMut(), xPtr->numel());
+        return true;
     }
 
-    allocOrStealFused(out, *xPtr, ValueType::DOUBLE, mr);
-    auto kernel = minOuter ? ops::fusedAffineClampMinOuter : ops::fusedAffineClamp;
-    kernel(xPtr->doubleData(), 1.0, 0.0, loPtr->toScalar(), hiPtr->toScalar(),
-           out.doubleDataMut(), xPtr->numel());
-    return true;
+    keel::f32 flo = 0.0f, fhi = 0.0f;
+    if (isFusibleSingleArray(ops[0]) && asRealSingleScalar(ops[1], flo) && asRealSingleScalar(ops[2], fhi)) {
+        xPtr = &ops[0];
+    } else if (minOuter && asRealSingleScalar(ops[0], flo) && isFusibleSingleArray(ops[1]) && asRealSingleScalar(ops[2], fhi)) {
+        xPtr = &ops[1];
+    } else if (!minOuter && asRealSingleScalar(ops[0], flo) && asRealSingleScalar(ops[1], fhi) && isFusibleSingleArray(ops[2])) {
+        xPtr = &ops[2];
+    }
+    if (xPtr && !keel::is_nan(flo) && !keel::is_nan(fhi)) {
+        allocOrStealFused(out, *xPtr, ValueType::SINGLE, mr);
+        const keel::f32 *src = xPtr->singleData();
+        keel::f32 *dst = out.singleDataMut();
+        const keel::usize len = xPtr->numel();
+        if (minOuter) {
+            numkit::detail::parallel_for(len, numkit::detail::kCheapElementwiseThreshold,
+                [=](keel::usize s, keel::usize e) {
+                    for (keel::usize i = s; i < e; ++i) {
+                        const keel::f32 v = src[i];
+                        const keel::f32 mx = keel::is_nan(v) ? flo : (v > flo ? v : flo);
+                        dst[i] = mx < fhi ? mx : fhi;
+                    }
+                },
+                numkit::detail::kElementwiseMaxWorkers);
+        } else {
+            numkit::detail::parallel_for(len, numkit::detail::kCheapElementwiseThreshold,
+                [=](keel::usize s, keel::usize e) {
+                    for (keel::usize i = s; i < e; ++i) {
+                        const keel::f32 v = src[i];
+                        const keel::f32 mn = keel::is_nan(v) ? fhi : (v < fhi ? v : fhi);
+                        dst[i] = mn > flo ? mn : flo;
+                    }
+                },
+                numkit::detail::kElementwiseMaxWorkers);
+        }
+        return true;
+    }
+    return false;
 }
 
 // ---- affine:  (a.*x) ± b  →  fusedAffine(x, a, ±b) -----------------------
@@ -392,10 +427,60 @@ bool execAffine(const Value *ops, keel::usize n, Value &out,
             return true;
         }
     }
+    keel::f32 fscale = 0.0f;
+    const Value *fx = nullptr;
+    if (bindAffineProductF32(ops[0], ops[1], fscale, fx)) {
+        const Value &leaf = ops[2];
+        keel::f32 foff = 0.0f;
+        if (asRealSingleScalar(leaf, foff)) {
+            allocOrStealFused(out, *fx, ValueType::SINGLE, mr);
+            const keel::f32 *src = fx->singleData();
+            keel::f32 *dst = out.singleDataMut();
+            const keel::usize len = fx->numel();
+            const keel::f32 signedOff = (bSign < 0.0) ? -foff : foff;
+            numkit::detail::parallel_for(len, numkit::detail::kCheapElementwiseThreshold,
+                [=](keel::usize s, keel::usize e) {
+#if defined(__clang__)
+#pragma clang fp contract(off)
+#endif
+                    for (keel::usize i = s; i < e; ++i)
+                        dst[i] = fscale * src[i] + signedOff;
+                },
+                numkit::detail::kElementwiseMaxWorkers);
+            return true;
+        }
+        if (isFusibleSingleArray(leaf) && leaf.dims() == fx->dims()) {
+            allocOrStealFused(out, *fx, ValueType::SINGLE, mr, &leaf);
+            const keel::f32 *sx = fx->singleData();
+            const keel::f32 *sy = leaf.singleData();
+            keel::f32 *dst = out.singleDataMut();
+            const keel::usize len = fx->numel();
+            if (bSign < 0.0) {
+                numkit::detail::parallel_for(len, numkit::detail::kCheapElementwiseThreshold,
+                    [=](keel::usize s, keel::usize e) {
+#if defined(__clang__)
+#pragma clang fp contract(off)
+#endif
+                        for (keel::usize i = s; i < e; ++i)
+                            dst[i] = fscale * sx[i] - sy[i];
+                    },
+                    numkit::detail::kElementwiseMaxWorkers);
+            } else {
+                numkit::detail::parallel_for(len, numkit::detail::kCheapElementwiseThreshold,
+                    [=](keel::usize s, keel::usize e) {
+#if defined(__clang__)
+#pragma clang fp contract(off)
+#endif
+                        for (keel::usize i = s; i < e; ++i)
+                            dst[i] = fscale * sx[i] + sy[i];
+                    },
+                    numkit::detail::kElementwiseMaxWorkers);
+            }
+            return true;
+        }
+    }
     return false;
 }
-
-// ---- axpby:  (a.*x) ± (b.*y)  →  fusedAxpby(x, a, y, ±b) -----------------
 
 // match `prod ± prod`, both products of pure leaves. Requiring BOTH sides to be
 // products keeps this structurally disjoint from affine_add/sub (whose offset
@@ -437,6 +522,28 @@ bool execAxpby(const Value *ops, keel::usize n, Value &out,
         allocOrStealFused(out, *cz, ValueType::COMPLEX, mr, cw);
         ops::fusedAxpbyCx(cz->complexData(), ca, cw->complexData(),
                           bSign < 0 ? -cb : cb, out.complexDataMut(), cz->numel());
+        return true;
+    }
+    keel::f32 fa = 0.0f, fb = 0.0f;
+    const Value *fx = nullptr, *fy = nullptr;
+    if (bindAffineProductF32(ops[0], ops[1], fa, fx) &&
+        bindAffineProductF32(ops[2], ops[3], fb, fy) &&
+        fx->dims() == fy->dims()) {
+        allocOrStealFused(out, *fx, ValueType::SINGLE, mr, fy);
+        const keel::f32 *sx = fx->singleData();
+        const keel::f32 *sy = fy->singleData();
+        keel::f32 *dst = out.singleDataMut();
+        const keel::usize len = fx->numel();
+        const keel::f32 signedB = (bSign < 0.0) ? -fb : fb;
+        numkit::detail::parallel_for(len, numkit::detail::kCheapElementwiseThreshold,
+            [=](keel::usize s, keel::usize e) {
+#if defined(__clang__)
+#pragma clang fp contract(off)
+#endif
+                for (keel::usize i = s; i < e; ++i)
+                    dst[i] = fa * sx[i] + signedB * sy[i];
+            },
+            numkit::detail::kElementwiseMaxWorkers);
         return true;
     }
     return false;
@@ -500,6 +607,46 @@ bool execNegProd(const Value *ops, keel::usize n, Value &out,
             ops::fusedAxpbyCx(leaf.complexData(), keel::c64(1.0, 0.0),
                               cp->complexData(), -ccoef, out.complexDataMut(),
                               leaf.numel());
+            return true;
+        }
+    }
+    keel::f32 fcoef = 0.0f;
+    const Value *fp = nullptr;
+    if (bindAffineProductF32(ops[1], ops[2], fcoef, fp)) {
+        const Value &leaf = ops[0];
+        keel::f32 fleaf = 0.0f;
+        if (asRealSingleScalar(leaf, fleaf)) {
+            allocOrStealFused(out, *fp, ValueType::SINGLE, mr);
+            const keel::f32 *sp = fp->singleData();
+            keel::f32 *dst = out.singleDataMut();
+            const keel::usize len = fp->numel();
+            const keel::f32 negCoef = -fcoef;
+            numkit::detail::parallel_for(len, numkit::detail::kCheapElementwiseThreshold,
+                [=](keel::usize s, keel::usize e) {
+#if defined(__clang__)
+#pragma clang fp contract(off)
+#endif
+                    for (keel::usize i = s; i < e; ++i)
+                        dst[i] = fleaf + negCoef * sp[i];
+                },
+                numkit::detail::kElementwiseMaxWorkers);
+            return true;
+        }
+        if (isFusibleSingleArray(leaf) && leaf.dims() == fp->dims()) {
+            allocOrStealFused(out, leaf, ValueType::SINGLE, mr, fp);
+            const keel::f32 *sl = leaf.singleData();
+            const keel::f32 *sp = fp->singleData();
+            keel::f32 *dst = out.singleDataMut();
+            const keel::usize len = leaf.numel();
+            numkit::detail::parallel_for(len, numkit::detail::kCheapElementwiseThreshold,
+                [=](keel::usize s, keel::usize e) {
+#if defined(__clang__)
+#pragma clang fp contract(off)
+#endif
+                    for (keel::usize i = s; i < e; ++i)
+                        dst[i] = sl[i] - fcoef * sp[i];
+                },
+                numkit::detail::kElementwiseMaxWorkers);
             return true;
         }
     }
@@ -586,6 +733,49 @@ bool execShiftScale(const Value *ops, keel::usize n, Value &out,
         else
             ops::fusedShiftScaleMulCx(A.complexData(), cB, cs, out.complexDataMut(),
                                       A.numel());
+        return true;
+    }
+    keel::f32 fB = 0.0f, fs = 0.0f;
+    if (isFusibleSingleArray(A) && asRealSingleScalar(B, fB) && asRealSingleScalar(s, fs)) {
+        allocOrStealFused(out, A, ValueType::SINGLE, mr);
+        const keel::f32 *sA = A.singleData();
+        keel::f32 *dst = out.singleDataMut();
+        const keel::usize len = A.numel();
+        if (isDiv) {
+            numkit::detail::parallel_for(len, numkit::detail::kCheapElementwiseThreshold,
+                [=](keel::usize st, keel::usize en) {
+                    for (keel::usize i = st; i < en; ++i)
+                        dst[i] = (sA[i] - fB) / fs;
+                },
+                numkit::detail::kElementwiseMaxWorkers);
+        } else {
+            numkit::detail::parallel_for(len, numkit::detail::kCheapElementwiseThreshold,
+                [=](keel::usize st, keel::usize en) {
+#if defined(__clang__)
+#pragma clang fp contract(off)
+#endif
+                    for (keel::usize i = st; i < en; ++i)
+                        dst[i] = (sA[i] - fB) * fs;
+                },
+                numkit::detail::kElementwiseMaxWorkers);
+        }
+        return true;
+    }
+    keel::f32 fA = 0.0f;
+    if (!isDiv && asRealSingleScalar(A, fA) && isFusibleSingleArray(B) && asRealSingleScalar(s, fs)) {
+        allocOrStealFused(out, B, ValueType::SINGLE, mr);
+        const keel::f32 *sB = B.singleData();
+        keel::f32 *dst = out.singleDataMut();
+        const keel::usize len = B.numel();
+        numkit::detail::parallel_for(len, numkit::detail::kCheapElementwiseThreshold,
+            [=](keel::usize st, keel::usize en) {
+#if defined(__clang__)
+#pragma clang fp contract(off)
+#endif
+                for (keel::usize i = st; i < en; ++i)
+                    dst[i] = (fA - sB[i]) * fs;
+            },
+            numkit::detail::kElementwiseMaxWorkers);
         return true;
     }
     return false;
@@ -1364,6 +1554,26 @@ bool execSqrtSumSq(const Value *ops, keel::usize n, Value &out,
         allocOrStealFused(out, x, ValueType::COMPLEX, mr, &y);
         ops::fusedSqrtSumSqCx(x.complexData(), y.complexData(),
                               out.complexDataMut(), x.numel());
+        return true;
+    }
+    if (isFusibleSingleArray(x) && isFusibleSingleArray(y) && x.dims() == y.dims()) {
+        allocOrStealFused(out, x, ValueType::SINGLE, mr, &y);
+        const keel::f32 *sx = x.singleData();
+        const keel::f32 *sy = y.singleData();
+        keel::f32 *dst = out.singleDataMut();
+        const keel::usize len = x.numel();
+        numkit::detail::parallel_for(len, numkit::detail::kCheapElementwiseThreshold,
+            [=](keel::usize s, keel::usize e) {
+#if defined(__clang__)
+#pragma clang fp contract(off)
+#endif
+                for (keel::usize i = s; i < e; ++i) {
+                    const keel::f32 vx = sx[i];
+                    const keel::f32 vy = sy[i];
+                    dst[i] = keel::sqrt(vx * vx + vy * vy);
+                }
+            },
+            numkit::detail::kElementwiseMaxWorkers);
         return true;
     }
     return false;
@@ -2496,84 +2706,97 @@ void registerFusionRules(Engine &engine) {
                 if (n != 2) return false;
                 const Value &xVal = ops[0];
                 const Value &cVal = ops[1];
-                if (!xVal.isHeapDouble() || !isRealDoubleScalar(cVal))
+                const bool isDbl = xVal.isHeapDouble() && isRealDoubleScalar(cVal);
+                const bool isSgl = xVal.isHeapType(ValueType::SINGLE)
+                                   && cVal.isScalar() && !cVal.isComplex()
+                                   && (cVal.type() == ValueType::DOUBLE || cVal.type() == ValueType::SINGLE);
+                if (!isDbl && !isSgl)
                     return false;
                 const keel::usize len = xVal.numel();
                 if (len < kFusionMinElems)
                     return false;
-                const keel::f64 *src = xVal.doubleDataFast();
-                const keel::f64  thr = cVal.toScalar();
+                const keel::f64 thr = (cVal.type() == ValueType::SINGLE)
+                                          ? keel::as<keel::f64>(cVal.singleData()[0])
+                                          : cVal.toScalar();
 
                 const bool colResult =
                     (xVal.dims().cols() == 1 && xVal.dims().rows() > 1);
-                if (len >= 65536u) {
-                    constexpr keel::usize kMaxChunks = 64u;
-                    const keel::usize chunkSize = (len + kMaxChunks - 1u) / kMaxChunks;
-                    const keel::usize nChunks   = (len + chunkSize - 1u) / chunkSize;
-                    keel::usize counts[kMaxChunks]{};
-                    keel::usize offsets[kMaxChunks]{};
 
-                    keel::parallel_for(
-                        nChunks, 2u,
-                        [&](keel::usize c0, keel::usize c1) {
-                            for (keel::usize c = c0; c < c1; ++c) {
-                                const keel::usize s = c * chunkSize;
-                                const keel::usize e = keel::min(len, s + chunkSize);
-                                keel::usize cnt = 0;
-                                for (keel::usize i = s; i < e; ++i)
-                                    cnt += keel::as<keel::usize>(evalSelfCmp(src[i], thr, activeCode));
-                                counts[c] = cnt;
-                            }
-                        },
-                        8u);
+                auto runFilterTyped = [&](const auto *src, ValueType outVt) -> bool {
+                    using Elem = keel::RemoveConst<keel::RemovePointer<decltype(src)>>;
+                    if (len >= 65536u) {
+                        constexpr keel::usize kMaxChunks = 64u;
+                        const keel::usize chunkSize = (len + kMaxChunks - 1u) / kMaxChunks;
+                        const keel::usize nChunks   = (len + chunkSize - 1u) / chunkSize;
+                        keel::usize counts[kMaxChunks]{};
+                        keel::usize offsets[kMaxChunks]{};
+
+                        keel::parallel_for(
+                            nChunks, 2u,
+                            [&](keel::usize c0, keel::usize c1) {
+                                for (keel::usize c = c0; c < c1; ++c) {
+                                    const keel::usize s = c * chunkSize;
+                                    const keel::usize e = keel::min(len, s + chunkSize);
+                                    keel::usize cnt = 0;
+                                    for (keel::usize i = s; i < e; ++i)
+                                        cnt += keel::as<keel::usize>(evalSelfCmp(keel::as<keel::f64>(src[i]), thr, activeCode));
+                                    counts[c] = cnt;
+                                }
+                            },
+                            8u);
+
+                        keel::usize selected = 0;
+                        for (keel::usize c = 0; c < nChunks; ++c) {
+                            offsets[c] = selected;
+                            selected  += counts[c];
+                        }
+                        const keel::usize rr = colResult ? selected : 1u;
+                        const keel::usize cc = colResult ? 1u : selected;
+                        out = Value::matrixUninit(rr, cc, outVt, mr);
+                        if (selected == 0)
+                            return true;
+                        Elem *dst = static_cast<Elem *>(out.rawDataMut());
+                        keel::parallel_for(
+                            nChunks, 2u,
+                            [&](keel::usize c0, keel::usize c1) {
+                                for (keel::usize c = c0; c < c1; ++c) {
+                                    if (counts[c] == 0) continue;
+                                    const keel::usize s = c * chunkSize;
+                                    const keel::usize e = keel::min(len, s + chunkSize);
+                                    Elem *outChunk = dst + offsets[c];
+                                    keel::usize wp = 0;
+                                    for (keel::usize i = s; i < e; ++i) {
+                                        const Elem v = src[i];
+                                        if (evalSelfCmp(keel::as<keel::f64>(v), thr, activeCode))
+                                            outChunk[wp++] = v;
+                                    }
+                                }
+                            },
+                            8u);
+                        return true;
+                    }
 
                     keel::usize selected = 0;
-                    for (keel::usize c = 0; c < nChunks; ++c) {
-                        offsets[c] = selected;
-                        selected  += counts[c];
-                    }
+                    for (keel::usize i = 0; i < len; ++i)
+                        selected += keel::as<keel::usize>(evalSelfCmp(keel::as<keel::f64>(src[i]), thr, activeCode));
                     const keel::usize rr = colResult ? selected : 1u;
                     const keel::usize cc = colResult ? 1u : selected;
-                    out = Value::matrixUninit(rr, cc, ValueType::DOUBLE, mr);
-                    if (selected == 0)
-                        return true;
-                    keel::f64 *dst = out.doubleDataMut();
-                    keel::parallel_for(
-                        nChunks, 2u,
-                        [&](keel::usize c0, keel::usize c1) {
-                            for (keel::usize c = c0; c < c1; ++c) {
-                                if (counts[c] == 0) continue;
-                                const keel::usize s = c * chunkSize;
-                                const keel::usize e = keel::min(len, s + chunkSize);
-                                keel::f64 *outChunk = dst + offsets[c];
-                                keel::usize wp = 0;
-                                for (keel::usize i = s; i < e; ++i) {
-                                    const keel::f64 v = src[i];
-                                    if (evalSelfCmp(v, thr, activeCode))
-                                        outChunk[wp++] = v;
-                                }
-                            }
-                        },
-                        8u);
-                    return true;
-                }
-
-                keel::usize selected = 0;
-                for (keel::usize i = 0; i < len; ++i)
-                    selected += keel::as<keel::usize>(evalSelfCmp(src[i], thr, activeCode));
-                const keel::usize rr = colResult ? selected : 1u;
-                const keel::usize cc = colResult ? 1u : selected;
-                out = Value::matrixUninit(rr, cc, ValueType::DOUBLE, mr);
-                if (selected > 0) {
-                    keel::f64 *dst = out.doubleDataMut();
-                    keel::usize wp = 0;
-                    for (keel::usize i = 0; i < len; ++i) {
-                        const keel::f64 v = src[i];
-                        if (evalSelfCmp(v, thr, activeCode))
-                            dst[wp++] = v;
+                    out = Value::matrixUninit(rr, cc, outVt, mr);
+                    if (selected > 0) {
+                        Elem *dst = static_cast<Elem *>(out.rawDataMut());
+                        keel::usize wp = 0;
+                        for (keel::usize i = 0; i < len; ++i) {
+                            const Elem v = src[i];
+                            if (evalSelfCmp(keel::as<keel::f64>(v), thr, activeCode))
+                                dst[wp++] = v;
+                        }
                     }
-                }
-                return true;
+                    return true;
+                };
+
+                if (isDbl)
+                    return runFilterTyped(xVal.doubleDataFast(), ValueType::DOUBLE);
+                return runFilterTyped(xVal.singleData(), ValueType::SINGLE);
             };
             engine.addFusionRule(keel::move(r));
         }

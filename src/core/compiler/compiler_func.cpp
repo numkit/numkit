@@ -635,8 +635,12 @@ BytecodeChunk Compiler::compileFunction(const ASTNode *funcDef,
     }
 
     // Compile body
-    if (bodyRoot)
+    if (bodyRoot) {
+        const ASTNode *savedRoot = chunkRootAst_;
+        chunkRootAst_            = bodyRoot;
         compileNode(bodyRoot);
+        chunkRootAst_ = savedRoot;
+    }
 
     // Set source location to the 'end' keyword so breakpoints on it fire
     if (funcDef->endLine > 0)

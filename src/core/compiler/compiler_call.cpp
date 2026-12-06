@@ -207,6 +207,167 @@ keel::u16 Compiler::compileCall(const ASTNode *node)
 
     auto *funcNode = node->children[0].get();
 
+    // Paired N-D permute/ipermute elimination (`ipermute(f(permute(V, p), ...), p)` or
+    // `permute(f(permute(V, p1), ...), p2)` where `p2 == inv(p1)`): emits optimistic
+    // `CALL_TRANSPOSED_TRY` with `#P<digits>` so Tier-2 JIT executes `f` directly along
+    // physical axis `p1(1)` with unit-stride AVX2 strips and zero permute allocations,
+    // falling back seamlessly to exact `permute -> CALL -> ipermute` otherwise.
+    if (callNargout <= 1 && !inFusionFallback_ && node->children.size() == 3
+        && funcNode->type == NodeType::IDENTIFIER
+        && (funcNode->strValue == "ipermute" || funcNode->strValue == "permute")) {
+        const keel::String &outerFn = funcNode->strValue;
+        auto isShadowedVar = [&](keel::StringRef nm) -> bool {
+            return varRegisters_.contains(nm) || upvalueRegs_.contains(nm)
+                   || nestedFuncInfo_.contains(nm)
+                   || (isTopLevel_ && !engine_.isReservedName(nm)
+                       && engine_.getVariable(nm) != nullptr);
+        };
+        auto extractPermVec = [](const ASTNode *pn, keel::SmallArray<keel::usize, 8> &out) -> bool {
+            out.clear();
+            if (!pn || pn->type != NodeType::MATRIX_LITERAL || pn->children.size() != 1
+                || !pn->children[0])
+                return false;
+            const auto       &row = pn->children[0]->children;
+            const keel::usize R   = row.size();
+            if (R < 2u || R > 8u) return false;
+            keel::u32 seen = 0u;
+            for (keel::usize i = 0u; i < R; ++i) {
+                if (!row[i] || row[i]->type != NodeType::NUMBER_LITERAL) return false;
+                const keel::f64   dv = row[i]->numValue;
+                const keel::usize uv = keel::as<keel::usize>(dv);
+                if (dv < 1.0 || keel::as<keel::f64>(uv) != dv || uv > R) return false;
+                if ((seen & (1u << (uv - 1u))) != 0u) return false;
+                seen |= (1u << (uv - 1u));
+                out.push_back(uv);
+            }
+            return true;
+        };
+        const ASTNode *innerCall = node->children[1].get();
+        keel::SmallArray<keel::usize, 8> pOut;
+        if (!isShadowedVar(outerFn) && !isShadowedVar("permute")
+            && innerCall && innerCall->type == NodeType::CALL
+            && innerCall->children.size() >= 2 && innerCall->children.size() <= 16
+            && innerCall->children[0] && innerCall->children[0]->type == NodeType::IDENTIFIER
+            && !refsTopLevelEnd(node->children[2].get())
+            && extractPermVec(node->children[2].get(), pOut)) {
+            const keel::String   &fn      = innerCall->children[0]->strValue;
+            const keel::usize     nargs   = innerCall->children.size() - 1u;
+            const bool            fnIsVar = isShadowedVar(fn);
+            const keel::StringRef fileSub = fnIsVar ? keel::StringRef{} : resolveFileSubfunc(fn);
+            const bool specialCmd =
+                (fn == "who" || fn == "whos" || fn == "clear" || fn == "eval"
+                 || fn == "evalin" || fn == "assignin" || fn == "load");
+            const bool isFastBuiltin =
+                fileSub.empty() && resolveBuiltinId(fn, nargs) != FastBuiltinId::None;
+            if (!fnIsVar && !specialCmd && !isFastBuiltin) {
+                bool argsOk = true;
+                keel::u16 permMask = 0u;
+                keel::usize numPermuted = 0u;
+                keel::SmallArray<keel::usize, 8> pInCommon;
+                const ASTNode *firstInPermNode = nullptr;
+                for (keel::usize k = 0u; k < nargs; ++k) {
+                    const ASTNode *arg = innerCall->children[k + 1u].get();
+                    if (!arg || arg->type == NodeType::CELL_INDEX || refsTopLevelEnd(arg)) {
+                        argsOk = false;
+                        break;
+                    }
+                    if (arg->type == NodeType::CALL && arg->children.size() == 3
+                        && arg->children[0] && arg->children[0]->type == NodeType::IDENTIFIER
+                        && arg->children[0]->strValue == "permute"
+                        && !refsTopLevelEnd(arg->children[1].get())
+                        && !refsTopLevelEnd(arg->children[2].get())) {
+                        keel::SmallArray<keel::usize, 8> pIn;
+                        if (extractPermVec(arg->children[2].get(), pIn) && pIn.size() == pOut.size()) {
+                            bool cancels = true;
+                            if (outerFn == "ipermute") {
+                                for (keel::usize i = 0u; i < pIn.size(); ++i)
+                                    if (pIn[i] != pOut[i]) cancels = false;
+                            } else {
+                                for (keel::usize i = 0u; i < pIn.size(); ++i)
+                                    if (pIn[pOut[i] - 1u] != i + 1u) cancels = false;
+                            }
+                            if (cancels) {
+                                if (pInCommon.empty()) {
+                                    pInCommon       = keel::move(pIn);
+                                    firstInPermNode = arg->children[2].get();
+                                } else {
+                                    for (keel::usize i = 0u; i < pIn.size(); ++i)
+                                        if (pIn[i] != pInCommon[i]) cancels = false;
+                                }
+                                if (cancels) {
+                                    permMask |= keel::as<keel::u16>(1u << k);
+                                    ++numPermuted;
+                                }
+                            }
+                        }
+                    }
+                }
+                if (argsOk && numPermuted >= 1u && firstInPermNode != nullptr) {
+                    keel::Array<keel::u16> argRegs;
+                    argRegs.reserve(nargs);
+                    for (keel::usize k = 0u; k < nargs; ++k) {
+                        const ASTNode *arg = innerCall->children[k + 1u].get();
+                        if ((permMask & keel::as<keel::u16>(1u << k)) != 0u)
+                            argRegs.push_back(compileNode(arg->children[1].get()));
+                        else
+                            argRegs.push_back(compileNode(arg));
+                    }
+                    const keel::u16 argBase = keel::as<keel::u16>(nextReg_);
+                    for (keel::usize k = 0u; k < nargs; ++k) {
+                        const keel::u16 slot = tempReg();
+                        if (argRegs[k] != slot)
+                            emitAB(OpCode::MOVE, slot, argRegs[k]);
+                    }
+                    const keel::u16 dst = tempReg();
+                    keel::String permDigits;
+                    for (keel::usize ax : pInCommon)
+                        permDigits.push_back(static_cast<char>('0' + ax));
+                    const keel::StringRef callTarget = fileSub.empty() ? fn.as_ref() : fileSub;
+                    const keel::String    taggedName = keel::format("{}#P{}", callTarget, permDigits);
+                    const keel::i32 taggedIdx  = addStringConstant(taggedName);
+                    const keel::i32 funcIdx    = addStringConstant(callTarget);
+                    const keel::i32 permFnIdx  = addStringConstant("permute");
+                    const keel::i32 outerFnIdx = addStringConstant(outerFn);
+
+                    const keel::usize tryPos = currentPos();
+                    emit(Instruction::make_abcdef(
+                        OpCode::CALL_TRANSPOSED_TRY, dst, argBase,
+                        keel::as<keel::u16>(nargs), taggedIdx, permMask, 0));
+
+                    const keel::u16 permInVecReg = compileNode(firstInPermNode);
+                    for (keel::usize k = 0u; k < nargs; ++k) {
+                        if ((permMask & keel::as<keel::u16>(1u << k)) != 0u) {
+                            const keel::u16 rSlot = keel::as<keel::u16>(argBase + k);
+                            const keel::u16 pBase = keel::as<keel::u16>(nextReg_);
+                            const keel::u16 p0    = tempReg();
+                            const keel::u16 p1    = tempReg();
+                            emitAB(OpCode::MOVE, p0, rSlot);
+                            emitAB(OpCode::MOVE, p1, permInVecReg);
+                            emit(Instruction::make_abcde(OpCode::CALL, rSlot, pBase, 2u, permFnIdx, 1u));
+                        }
+                    }
+                    const keel::usize callIdx = chunk_.code.size();
+                    emit(Instruction::make_abcde(
+                        OpCode::CALL, dst, argBase, keel::as<keel::u16>(nargs), funcIdx, 1u));
+                    recordCallArgNames(innerCall, callIdx);
+
+                    const keel::u16 permOutVecReg = (outerFn == "ipermute")
+                                                        ? permInVecReg
+                                                        : compileNode(node->children[2].get());
+                    const keel::u16 oBase = keel::as<keel::u16>(nextReg_);
+                    const keel::u16 o0    = tempReg();
+                    const keel::u16 o1    = tempReg();
+                    emitAB(OpCode::MOVE, o0, dst);
+                    emitAB(OpCode::MOVE, o1, permOutVecReg);
+                    emit(Instruction::make_abcde(OpCode::CALL, dst, oBase, 2u, outerFnIdx, 1u));
+
+                    chunk_.code[tryPos].f = keel::as<keel::u16>(currentPos() - tryPos - 1u);
+                    return dst;
+                }
+            }
+        }
+    }
+
     // Superclass-qualified call `lhs@Base(args)`. Only meaningful inside a
     // classdef super-call `obj@Base(args)` / `method@Base(obj,…)` (single
     // output). Compiled into the method/ctor chunk so the body runs on the VM.

@@ -1521,23 +1521,46 @@ enter_frame:
                     Value &dst = R[I.a];
                     const Value &va = R[I.b];
                     const Value &vb = R[I.b + 1];
-                    if (dst.isHeapDouble() && va.isHeapDouble() && vb.isHeapDouble()
-                        && dst.heapDims().ndim() == 2
-                        && va.heapDims().ndim() == 2
-                        && vb.heapDims().ndim() == 2
-                        && dst.doubleDataFast() != va.doubleDataFast()
-                        && dst.doubleDataFast() != vb.doubleDataFast()) {
-                        const keel::usize dimLimits[6] = {
-                            dst.heapDims().rows(), dst.heapDims().cols(),
-                            va.heapDims().rows(),  va.heapDims().cols(),
-                            vb.heapDims().rows(),  vb.heapDims().cols()
-                        };
-                        keel::usize start0[6] = {};
-                        keel::usize spanLen[6] = {};
+                    keel::usize rank = keel::as<keel::usize>(I.c >> 4u);
+                    if (rank == 0u) rank = 2u;
+                    const keel::u16 opKind = keel::as<keel::u16>(I.c & 0xFu);
+                    const bool allDbl = dst.isHeapDouble() && va.isHeapDouble() && vb.isHeapDouble();
+                    const bool allSgl = dst.isHeapType(ValueType::SINGLE)
+                                        && va.isHeapType(ValueType::SINGLE)
+                                        && vb.isHeapType(ValueType::SINGLE);
+                    bool shapeOk = false;
+                    if (rank >= 1u && rank <= 4u && dst.heapRefCount() == 1 && (allDbl || allSgl)
+                        && dst.rawData() != va.rawData() && dst.rawData() != vb.rawData()) {
+                        if (rank == 1u) {
+                            shapeOk = dst.dims().isVector() && va.dims().isVector() && vb.dims().isVector();
+                        } else {
+                            const keel::i32 rI32 = keel::as<keel::i32>(rank);
+                            shapeOk = (dst.heapDims().ndim() == rI32
+                                       && va.heapDims().ndim() == rI32
+                                       && vb.heapDims().ndim() == rI32);
+                        }
+                    }
+                    if (shapeOk) {
+                        const keel::usize nTotalSubs = 3u * rank;
+                        keel::usize dimLimits[12] = {};
+                        if (rank == 1u) {
+                            dimLimits[0] = dst.numel();
+                            dimLimits[1] = va.numel();
+                            dimLimits[2] = vb.numel();
+                        } else {
+                            for (keel::usize d = 0u; d < rank; ++d) {
+                                const keel::i32 di = keel::as<keel::i32>(d);
+                                dimLimits[d]             = dst.heapDims().dim(di);
+                                dimLimits[rank + d]      = va.heapDims().dim(di);
+                                dimLimits[2u * rank + d] = vb.heapDims().dim(di);
+                            }
+                        }
+                        keel::usize start0[12] = {};
+                        keel::usize spanLen[12] = {};
                         bool boundsOk = true;
-                        for (keel::usize k = 0; k < 6; ++k) {
+                        for (keel::usize k = 0u; k < nTotalSubs; ++k) {
                             if ((I.d & (1 << k)) != 0) {
-                                start0[k] = 0;
+                                start0[k] = 0u;
                                 spanLen[k] = dimLimits[k];
                             } else {
                                 const Value &vLo = R[I.b + 2 + 2 * k];
@@ -1556,42 +1579,103 @@ enter_frame:
                                     boundsOk = false;
                                     break;
                                 }
-                                start0[k] = uLo - 1;
-                                spanLen[k] = uHi - uLo + 1;
+                                start0[k] = uLo - 1u;
+                                spanLen[k] = uHi - uLo + 1u;
                             }
                         }
-                        if (boundsOk && spanLen[0] > 0 && spanLen[1] > 0
-                            && spanLen[0] == spanLen[2] && spanLen[0] == spanLen[4]
-                            && spanLen[1] == spanLen[3] && spanLen[1] == spanLen[5]) {
-                            const keel::usize nrows = spanLen[0];
-                            const keel::usize ncols = spanLen[1];
-                            const keel::usize dstRows = dst.heapDims().rows();
-                            const keel::usize aRows = va.heapDims().rows();
-                            const keel::usize bRows = vb.heapDims().rows();
-                            keel::f64 *dstPtr = dst.doubleDataMutFast();
-                            const keel::f64 *aPtr = va.doubleDataFast();
-                            const keel::f64 *bPtr = vb.doubleDataFast();
-                            const keel::u16 opKind = I.c;
-
-                            auto execCols = [=](keel::usize cs, keel::usize ce) noexcept {
-                                for (keel::usize c = cs; c < ce; ++c) {
-                                    keel::f64 *outCol = dstPtr + (start0[1] + c) * dstRows + start0[0];
-                                    const keel::f64 *aCol = aPtr + (start0[3] + c) * aRows + start0[2];
-                                    const keel::f64 *bCol = bPtr + (start0[5] + c) * bRows + start0[4];
-                                    switch (opKind) {
-                                    case 0: ops::detail::plusLoop(aCol, bCol, outCol, nrows);    break;
-                                    case 1: ops::detail::minusLoop(aCol, bCol, outCol, nrows);   break;
-                                    case 2: ops::detail::timesLoop(aCol, bCol, outCol, nrows);   break;
-                                    case 3: ops::detail::rdivideLoop(aCol, bCol, outCol, nrows); break;
-                                    }
+                        for (keel::usize d = 0u; d < rank && boundsOk; ++d) {
+                            if (spanLen[d] == 0u
+                                || spanLen[d] != spanLen[rank + d]
+                                || spanLen[d] != spanLen[2u * rank + d]) {
+                                boundsOk = false;
+                            }
+                        }
+                        if (boundsOk) {
+                            auto runSpanF32 = [opKind](const keel::f32 *ap, const keel::f32 *bp,
+                                                       keel::f32 *op, keel::usize len) noexcept {
+                                switch (opKind) {
+                                case 0: for (keel::usize i = 0u; i < len; ++i) op[i] = ap[i] + bp[i]; break;
+                                case 1: for (keel::usize i = 0u; i < len; ++i) op[i] = ap[i] - bp[i]; break;
+                                case 2: for (keel::usize i = 0u; i < len; ++i) op[i] = ap[i] * bp[i]; break;
+                                case 3: for (keel::usize i = 0u; i < len; ++i) op[i] = ap[i] / bp[i]; break;
+                                }
+                            };
+                            auto runSpanF64 = [opKind](const keel::f64 *ap, const keel::f64 *bp,
+                                                       keel::f64 *op, keel::usize len) noexcept {
+                                switch (opKind) {
+                                case 0: ops::detail::plusLoop(ap, bp, op, len);    break;
+                                case 1: ops::detail::minusLoop(ap, bp, op, len);   break;
+                                case 2: ops::detail::timesLoop(ap, bp, op, len);   break;
+                                case 3: ops::detail::rdivideLoop(ap, bp, op, len); break;
                                 }
                             };
 
-                            if (nrows < 65536 && nrows * ncols >= 65536 && ncols >= 4) {
-                                const keel::usize grain = keel::max<keel::usize>(1, 32768 / nrows);
-                                keel::parallel_for(ncols, grain, execCols);
+                            if (rank == 1u) {
+                                const keel::usize len = spanLen[0];
+                                if (allDbl) {
+                                    runSpanF64(va.doubleDataFast() + start0[1],
+                                               vb.doubleDataFast() + start0[2],
+                                               dst.doubleDataMutFast() + start0[0], len);
+                                } else {
+                                    keel::f32 *dp = dst.singleDataMut() + start0[0];
+                                    const keel::f32 *ap = va.singleData() + start0[1];
+                                    const keel::f32 *bp = vb.singleData() + start0[2];
+                                    if (len >= 65536u) {
+                                        keel::parallel_for(len, 16384u,
+                                            [=](keel::usize s, keel::usize e) noexcept {
+                                                runSpanF32(ap + s, bp + s, dp + s, e - s);
+                                            });
+                                    } else {
+                                        runSpanF32(ap, bp, dp, len);
+                                    }
+                                }
                             } else {
-                                execCols(0, ncols);
+                                const keel::usize n0 = spanLen[0];
+                                keel::usize outerCount = 1u;
+                                for (keel::usize d = 1u; d < rank; ++d) outerCount *= spanLen[d];
+
+                                keel::usize dstSt[4] = {1u, 1u, 1u, 1u};
+                                keel::usize aSt[4]   = {1u, 1u, 1u, 1u};
+                                keel::usize bSt[4]   = {1u, 1u, 1u, 1u};
+                                for (keel::usize d = 1u; d < rank; ++d) {
+                                    dstSt[d] = dstSt[d - 1u] * dimLimits[d - 1u];
+                                    aSt[d]   = aSt[d - 1u]   * dimLimits[rank + d - 1u];
+                                    bSt[d]   = bSt[d - 1u]   * dimLimits[2u * rank + d - 1u];
+                                }
+
+                                auto execOuter = [&](auto *dstPtr, const auto *aPtr, const auto *bPtr,
+                                                     auto spanFn) {
+                                    auto worker = [=](keel::usize ub, keel::usize ue) noexcept {
+                                        for (keel::usize u = ub; u < ue; ++u) {
+                                            keel::usize rem = u;
+                                            keel::usize dOff = start0[0];
+                                            keel::usize aOff = start0[rank];
+                                            keel::usize bOff = start0[2u * rank];
+                                            for (keel::usize d = 1u; d < rank; ++d) {
+                                                const keel::usize idx = (d + 1u == rank) ? rem : (rem % spanLen[d]);
+                                                if (d + 1u < rank) rem /= spanLen[d];
+                                                dOff += (start0[d] + idx) * dstSt[d];
+                                                aOff += (start0[rank + d] + idx) * aSt[d];
+                                                bOff += (start0[2u * rank + d] + idx) * bSt[d];
+                                            }
+                                            spanFn(aPtr + aOff, bPtr + bOff, dstPtr + dOff, n0);
+                                        }
+                                    };
+                                    if (n0 < 65536u && n0 * outerCount >= 65536u && outerCount >= 4u) {
+                                        const keel::usize grain = keel::max<keel::usize>(1u, 32768u / n0);
+                                        keel::parallel_for(outerCount, grain, worker);
+                                    } else {
+                                        worker(0u, outerCount);
+                                    }
+                                };
+
+                                if (allDbl) {
+                                    execOuter(dst.doubleDataMutFast(), va.doubleDataFast(),
+                                              vb.doubleDataFast(), runSpanF64);
+                                } else {
+                                    execOuter(dst.singleDataMut(), va.singleData(),
+                                              vb.singleData(), runSpanF32);
+                                }
                             }
 
                             engine_.noteFusionHit();
@@ -2270,29 +2354,58 @@ enter_frame:
             case OpCode::CALL_TRANSPOSED_TRY: {
                 if (engine_.tieredJitHook() && !frames_.empty() && debugCtl() == nullptr
                     && I.c >= 1 && I.c <= 15) {
-                    bool argsOk   = true;
-                    bool anyMat2D = false;
-                    for (keel::u16 k = 0; k < I.c; ++k) {
-                        const Value &av = R[I.b + k];
-                        if (av.isDoubleScalar()
-                            || (av.isScalar() && !av.isComplex()
-                                && (av.isNumeric() || av.isLogical()))) {
-                            continue;
-                        }
-                        const bool wasTransposed =
-                            (I.e & keel::as<keel::u16>(1u << k)) != 0;
-                        if (wasTransposed && av.isHeapDouble()
-                            && !av.heapDims().is3D() && av.heapDims().ndim() == 2
-                            && av.heapDims().rows() > 1 && av.heapDims().cols() > 1) {
-                            anyMat2D = true;
-                            continue;
-                        }
-                        argsOk = false;
-                        break;
+                    const BytecodeChunk &curChunk  = *frame.chunk;
+                    const keel::String  &rawSymbol = curChunk.strings[I.d];
+                    const keel::usize    hashPos   = rawSymbol.rfind('#');
+                    const keel::StringRef baseRef =
+                        (hashPos != keel::kInvalidIndex) ? rawSymbol.substr(0, hashPos)
+                                                         : rawSymbol.as_ref();
+                    const keel::StringRef viewTag =
+                        (hashPos != keel::kInvalidIndex) ? rawSymbol.substr(hashPos)
+                                                         : keel::StringRef("#T");
+                    keel::i32 expectedRank = 0;
+                    if (viewTag == "#T") {
+                        expectedRank = 2;
+                    } else if (viewTag.size() >= 4u && viewTag.size() <= 10u && viewTag[1] == 'P') {
+                        expectedRank = keel::as<keel::i32>(viewTag.size() - 2u);
                     }
-                    if (argsOk && anyMat2D) {
-                        const BytecodeChunk &curChunk = *frame.chunk;
-                        const keel::String  &funcName = curChunk.strings[I.d];
+
+                    bool      argsOk   = (expectedRank >= 2 && !baseRef.empty());
+                    bool      anyArr   = false;
+                    ValueType arrDtype = ValueType::EMPTY;
+                    for (keel::u16 k = 0; k < I.c && argsOk; ++k) {
+                        const Value &av = R[I.b + k];
+                        const bool wasPermuted =
+                            (I.e & keel::as<keel::u16>(1u << k)) != 0;
+                        if (!wasPermuted) {
+                            if (av.isDoubleScalar()
+                                || (av.isScalar() && !av.isComplex()
+                                    && (av.isNumeric() || av.isLogical()))) {
+                                continue;
+                            }
+                            argsOk = false;
+                            break;
+                        }
+                        const bool isFloatHeap =
+                            av.isHeapDouble() || av.isHeapType(ValueType::SINGLE);
+                        if (!isFloatHeap || av.heapDims().ndim() != expectedRank || av.numel() <= 1u) {
+                            argsOk = false;
+                            break;
+                        }
+                        if (expectedRank == 2 && (av.heapDims().rows() <= 1u || av.heapDims().cols() <= 1u)) {
+                            argsOk = false;
+                            break;
+                        }
+                        if (arrDtype == ValueType::EMPTY)
+                            arrDtype = av.type();
+                        else if (av.type() != arrDtype) {
+                            argsOk = false;
+                            break;
+                        }
+                        anyArr = true;
+                    }
+                    if (argsOk && anyArr) {
+                        const keel::String funcName = keel::String::from(baseRef);
                         if (!findDynLocalVar(curChunk, frame, R, funcName)) {
                             const keel::u64    curEpoch = engine_.callCacheEpoch();
                             const Environment *scopeForImports = frame.isScriptFrame
@@ -2345,7 +2458,7 @@ enter_frame:
                                 for (keel::u16 k = 0; k < I.c; ++k)
                                     smallArgs[k] = R[I.b + k];
                                 Value        outVal;
-                                keel::String tName = keel::format("{}#T", tc->name);
+                                keel::String tName = keel::format("{}{}", tc->name, viewTag);
                                 if (engine_.tieredJitHook()(
                                         engine_, tName.as_ref(), tc->sourceCode->as_ref(),
                                         keel::ArrayRef<Value>(smallArgs, I.c), 1,

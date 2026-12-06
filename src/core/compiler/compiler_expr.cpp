@@ -43,14 +43,345 @@ keel::u16 Compiler::compileBlock(const ASTNode *node)
     // into a silent computation of `r + 1`.)
     const keel::i32 entryNext = nextReg_;
     keel::u16 last = 0;
-    for (auto &child : node->children) {
-        last = compileNode(child.get());
+
+    auto releaseTemps = [&]() {
         const keel::i32 floor = entryNext > maxVarReg_ ? entryNext : maxVarReg_;
         if (nextReg_ > floor) {
             nextReg_ = floor;
             constRegCache_.clear();
             scalarRegs_.reset();
         }
+    };
+
+    auto countIdentInTree = [](const auto &self, const ASTNode *n, keel::StringRef target,
+                               bool &hasDyn) -> keel::usize {
+        if (!n) return 0u;
+        keel::usize c = 0u;
+        if (n->type == NodeType::IDENTIFIER) {
+            if (n->strValue == target) ++c;
+            if (n->strValue == "eval" || n->strValue == "evalin" || n->strValue == "assignin"
+                || n->strValue == "who" || n->strValue == "whos" || n->strValue == "save"
+                || n->strValue == "clear") {
+                hasDyn = true;
+            }
+        } else if (n->type == NodeType::COMMAND_CALL) {
+            hasDyn = true;
+        }
+        for (const auto &ch : n->children) c += self(self, ch.get(), target, hasDyn);
+        for (const auto &br : n->branches) {
+            c += self(self, br.cond.get(), target, hasDyn);
+            c += self(self, br.body.get(), target, hasDyn);
+        }
+        if (n->elseBranch) c += self(self, n->elseBranch.get(), target, hasDyn);
+        return c;
+    };
+
+    auto extractPermLiteral = [](const ASTNode *pn, keel::SmallArray<keel::usize, 8> &out) -> bool {
+        out.clear();
+        if (!pn || pn->type != NodeType::MATRIX_LITERAL || pn->children.size() != 1
+            || !pn->children[0])
+            return false;
+        const auto       &row = pn->children[0]->children;
+        const keel::usize R   = row.size();
+        if (R < 2u || R > 8u) return false;
+        keel::u32 seen = 0u;
+        for (keel::usize i = 0u; i < R; ++i) {
+            if (!row[i] || row[i]->type != NodeType::NUMBER_LITERAL) return false;
+            const keel::f64   dv = row[i]->numValue;
+            const keel::usize uv = keel::as<keel::usize>(dv);
+            if (dv < 1.0 || keel::as<keel::f64>(uv) != dv || uv > R) return false;
+            if ((seen & (1u << (uv - 1u))) != 0u) return false;
+            seen |= (1u << (uv - 1u));
+            out.push_back(uv);
+        }
+        return true;
+    };
+
+    auto isSpecialVarBinding = [&](keel::StringRef nm) -> bool {
+        if (upvalueRegs_.contains(nm) || allScopeUpvalueBoxRegs_.contains(nm)
+            || nestedFuncInfo_.contains(nm))
+            return true;
+        for (const auto &g : chunk_.globalNames) if (g == nm) return true;
+        for (const auto &p : chunk_.persistentNames) if (p == nm) return true;
+        return false;
+    };
+
+    auto isParamOrReturn = [&](keel::StringRef nm) -> bool {
+        for (const auto &p : chunk_.paramNames) if (p == nm) return true;
+        for (const auto &r : chunk_.returnNames) if (r == nm) return true;
+        return false;
+    };
+
+    for (keel::usize idx = 0u; idx < node->children.size(); ++idx) {
+        // Multi-statement SSA paired transpose / permute elimination:
+        //   t1     = X.'              | permute(X, p1);
+        //   t2     = fn(..., t1, ...);
+        //   dstVar = t2.'             | ipermute(t2, p1) | permute(t2, inv(p1));
+        if (idx + 2u < node->children.size()) {
+            const ASTNode *s0 = node->children[idx].get();
+            const ASTNode *s1 = node->children[idx + 1u].get();
+            const ASTNode *s2 = node->children[idx + 2u].get();
+            if (s0 && s1 && s2
+                && s0->type == NodeType::ASSIGN && s0->children.size() == 2 && s0->suppressOutput
+                && s1->type == NodeType::ASSIGN && s1->children.size() == 2 && s1->suppressOutput
+                && s2->type == NodeType::ASSIGN && s2->children.size() == 2
+                && s0->children[0] && s0->children[0]->type == NodeType::IDENTIFIER
+                && s1->children[0] && s1->children[0]->type == NodeType::IDENTIFIER
+                && s2->children[0] && s2->children[0]->type == NodeType::IDENTIFIER
+                && s1->children[1] && s1->children[1]->type == NodeType::CALL
+                && s1->children[1]->children.size() >= 2
+                && s1->children[1]->children.size() <= 16
+                && s1->children[1]->children[0]
+                && s1->children[1]->children[0]->type == NodeType::IDENTIFIER) {
+                const keel::String &t1     = s0->children[0]->strValue;
+                const keel::String &t2     = s1->children[0]->strValue;
+                const keel::String &dstVar = s2->children[0]->strValue;
+                const ASTNode      *r0     = s0->children[1].get();
+                const ASTNode      *call1  = s1->children[1].get();
+                const ASTNode      *r2     = s2->children[1].get();
+
+                bool                             matchedKind = false;
+                bool                             is2DTrans   = false;
+                bool                             inConj      = false;
+                bool                             outConj     = false;
+                const ASTNode                   *rawSrcExpr  = nullptr;
+                const ASTNode                   *inPermNode  = nullptr;
+                const ASTNode                   *outPermNode = nullptr;
+                keel::String                     outerPermFn;
+                keel::SmallArray<keel::usize, 8> pIn;
+
+                // Pattern A: 2-D transpose (`t1 = X.' | X'`, `dstVar = t2.' | t2'`).
+                if (r0 && r0->type == NodeType::UNARY_OP && r0->children.size() == 1 && r0->children[0]
+                    && (r0->strValue == ".'" || r0->strValue == "'")
+                    && r2 && r2->type == NodeType::UNARY_OP && r2->children.size() == 1 && r2->children[0]
+                    && (r2->strValue == ".'" || r2->strValue == "'")
+                    && r2->children[0]->type == NodeType::IDENTIFIER
+                    && r2->children[0]->strValue == t2
+                    && !refsTopLevelEnd(r0->children[0].get())) {
+                    matchedKind = true;
+                    is2DTrans   = true;
+                    inConj      = (r0->strValue == "'");
+                    outConj     = (r2->strValue == "'");
+                    rawSrcExpr  = r0->children[0].get();
+                }
+                // Pattern B: N-D permute (`t1 = permute(X, p1)`, `dstVar = ipermute(t2, p1) | permute(t2, p2)`).
+                else if (r0 && r0->type == NodeType::CALL && r0->children.size() == 3
+                         && r0->children[0] && r0->children[0]->type == NodeType::IDENTIFIER
+                         && r0->children[0]->strValue == "permute"
+                         && r2 && r2->type == NodeType::CALL && r2->children.size() == 3
+                         && r2->children[0] && r2->children[0]->type == NodeType::IDENTIFIER
+                         && (r2->children[0]->strValue == "ipermute"
+                             || r2->children[0]->strValue == "permute")
+                         && r2->children[1] && r2->children[1]->type == NodeType::IDENTIFIER
+                         && r2->children[1]->strValue == t2
+                         && !refsTopLevelEnd(r0->children[1].get())
+                         && !refsTopLevelEnd(r0->children[2].get())
+                         && !refsTopLevelEnd(r2->children[2].get())) {
+                    keel::SmallArray<keel::usize, 8> pOut;
+                    if (extractPermLiteral(r0->children[2].get(), pIn)
+                        && extractPermLiteral(r2->children[2].get(), pOut)
+                        && pIn.size() == pOut.size()) {
+                        bool cancels = true;
+                        if (r2->children[0]->strValue == "ipermute") {
+                            for (keel::usize i = 0u; i < pIn.size(); ++i)
+                                if (pIn[i] != pOut[i]) cancels = false;
+                        } else {
+                            for (keel::usize i = 0u; i < pIn.size(); ++i)
+                                if (pIn[pOut[i] - 1u] != i + 1u) cancels = false;
+                        }
+                        if (cancels) {
+                            matchedKind = true;
+                            rawSrcExpr  = r0->children[1].get();
+                            inPermNode  = r0->children[2].get();
+                            outPermNode = r2->children[2].get();
+                            outerPermFn = r2->children[0]->strValue.clone();
+                        }
+                    }
+                }
+
+                if (matchedKind && rawSrcExpr != nullptr
+                    && !isSpecialVarBinding(t1) && !isSpecialVarBinding(t2)
+                    && !isSpecialVarBinding(dstVar)) {
+                    const keel::String &fn    = call1->children[0]->strValue;
+                    const keel::usize   nargs = call1->children.size() - 1u;
+                    auto isShadowedName = [&](keel::StringRef nm) -> bool {
+                        return varRegisters_.contains(nm) || upvalueRegs_.contains(nm)
+                               || nestedFuncInfo_.contains(nm)
+                               || (isTopLevel_ && !engine_.isReservedName(nm)
+                                   && engine_.getVariable(nm) != nullptr);
+                    };
+                    const bool permShadowed =
+                        !is2DTrans && (isShadowedName("permute") || isShadowedName(outerPermFn)
+                                       || t1 == "permute" || t1 == outerPermFn);
+                    const bool fnShadowed = isShadowedName(fn) || fn == t1;
+                    const keel::StringRef fileSub = fnShadowed ? keel::StringRef{} : resolveFileSubfunc(fn);
+                    const bool specialCmd =
+                        (fn == "who" || fn == "whos" || fn == "clear" || fn == "eval"
+                         || fn == "evalin" || fn == "assignin" || fn == "load");
+                    const bool isFastBuiltin =
+                        fileSub.empty() && resolveBuiltinId(fn, nargs) != FastBuiltinId::None;
+
+                    keel::u16   t1Mask = 0u;
+                    keel::usize t1ArgUses = 0u;
+                    bool        argsClean = !permShadowed && !fnShadowed && !specialCmd && !isFastBuiltin;
+                    for (keel::usize k = 0u; k < nargs && argsClean; ++k) {
+                        const ASTNode *arg = call1->children[k + 1u].get();
+                        if (!arg || arg->type == NodeType::CELL_INDEX || refsTopLevelEnd(arg)) {
+                            argsClean = false;
+                            break;
+                        }
+                        if (arg->type == NodeType::IDENTIFIER && arg->strValue == t1) {
+                            t1Mask |= keel::as<keel::u16>(1u << k);
+                            ++t1ArgUses;
+                        } else {
+                            bool dummyDyn = false;
+                            if (countIdentInTree(countIdentInTree, arg, t1, dummyDyn) > 0u)
+                                argsClean = false;
+                        }
+                    }
+
+                    // Verify SSA liveness of `t1` and `t2`:
+                    // Either in-place overwrite (`t1 == dstVar && t2 == dstVar`), OR inside a
+                    // function (`!isTopLevel_ && chunkRootAst_ != nullptr && !mayClear_`) where
+                    // `t1`/`t2` have zero occurrences outside `(s0, s1, s2)`!
+                    bool livenessOk = false;
+                    if (argsClean && t1ArgUses >= 1u) {
+                        if (t1 == dstVar && t2 == dstVar) {
+                            livenessOk = true;
+                        } else if (!isTopLevel_ && chunkRootAst_ != nullptr && !mayClear_) {
+                            bool hasDyn = false;
+                            const keel::usize nT1 =
+                                countIdentInTree(countIdentInTree, chunkRootAst_, t1, hasDyn);
+                            const keel::usize nT2 =
+                                countIdentInTree(countIdentInTree, chunkRootAst_, t2, hasDyn);
+                            bool dummyDyn = false;
+                            const keel::usize srcUsesT1 =
+                                countIdentInTree(countIdentInTree, rawSrcExpr, t1, dummyDyn);
+                            const keel::usize srcUsesT2 =
+                                countIdentInTree(countIdentInTree, rawSrcExpr, t2, dummyDyn);
+                            if (!hasDyn && srcUsesT1 == 0u && srcUsesT2 == 0u) {
+                                bool t1Dead = (t1 == dstVar);
+                                bool t2Dead = (t2 == dstVar);
+                                if (t1 == t2 && t1 != dstVar) {
+                                    if (!isParamOrReturn(t1) && nT1 == 3u + t1ArgUses) {
+                                        t1Dead = true;
+                                        t2Dead = true;
+                                    }
+                                } else {
+                                    if (!t1Dead && !isParamOrReturn(t1) && nT1 == 1u + t1ArgUses)
+                                        t1Dead = true;
+                                    if (!t2Dead && !isParamOrReturn(t2) && nT2 == 2u)
+                                        t2Dead = true;
+                                }
+                                livenessOk = t1Dead && t2Dead;
+                            }
+                        }
+                    }
+
+                    if (livenessOk) {
+                        if (s0->line > 0) currentLoc_ = {s0->line, s0->col};
+                        const keel::u16 srcValReg = compileNode(rawSrcExpr);
+                        keel::Array<keel::u16> argRegs;
+                        argRegs.reserve(nargs);
+                        for (keel::usize k = 0u; k < nargs; ++k) {
+                            if ((t1Mask & keel::as<keel::u16>(1u << k)) != 0u)
+                                argRegs.push_back(srcValReg);
+                            else
+                                argRegs.push_back(compileNode(call1->children[k + 1u].get()));
+                        }
+                        const keel::u16 argBase = keel::as<keel::u16>(nextReg_);
+                        for (keel::usize k = 0u; k < nargs; ++k) {
+                            const keel::u16 slot = tempReg();
+                            if (argRegs[k] != slot)
+                                emitAB(OpCode::MOVE, slot, argRegs[k]);
+                        }
+                        const keel::u16 resReg = tempReg();
+                        const keel::StringRef callTarget = fileSub.empty() ? fn.as_ref() : fileSub;
+                        keel::String taggedName;
+                        if (is2DTrans) {
+                            taggedName = keel::format("{}#T", callTarget);
+                        } else {
+                            keel::String permDigits;
+                            for (keel::usize ax : pIn)
+                                permDigits.push_back(static_cast<char>('0' + ax));
+                            taggedName = keel::format("{}#P{}", callTarget, permDigits);
+                        }
+                        const keel::i32 taggedIdx = addStringConstant(taggedName);
+                        const keel::i32 funcIdx   = addStringConstant(callTarget);
+                        const keel::usize tryPos  = currentPos();
+                        emit(Instruction::make_abcdef(
+                            OpCode::CALL_TRANSPOSED_TRY, resReg, argBase,
+                            keel::as<keel::u16>(nargs), taggedIdx, t1Mask, 0));
+
+                        if (is2DTrans) {
+                            for (keel::usize k = 0u; k < nargs; ++k) {
+                                if ((t1Mask & keel::as<keel::u16>(1u << k)) != 0u) {
+                                    const keel::u16 rSlot = keel::as<keel::u16>(argBase + k);
+                                    emitAB(inConj ? OpCode::CTRANSPOSE : OpCode::TRANSPOSE,
+                                           rSlot, rSlot);
+                                }
+                            }
+                            const keel::usize callIdx = chunk_.code.size();
+                            emit(Instruction::make_abcde(
+                                OpCode::CALL, resReg, argBase, keel::as<keel::u16>(nargs), funcIdx, 1u));
+                            recordCallArgNames(call1, callIdx);
+                            emitAB(outConj ? OpCode::CTRANSPOSE : OpCode::TRANSPOSE, resReg, resReg);
+                        } else {
+                            const keel::i32 permFnIdx  = addStringConstant("permute");
+                            const keel::i32 outerFnIdx = addStringConstant(outerPermFn);
+                            const keel::u16 permInReg  = compileNode(inPermNode);
+                            for (keel::usize k = 0u; k < nargs; ++k) {
+                                if ((t1Mask & keel::as<keel::u16>(1u << k)) != 0u) {
+                                    const keel::u16 rSlot = keel::as<keel::u16>(argBase + k);
+                                    const keel::u16 pBase = keel::as<keel::u16>(nextReg_);
+                                    const keel::u16 p0    = tempReg();
+                                    const keel::u16 p1    = tempReg();
+                                    emitAB(OpCode::MOVE, p0, rSlot);
+                                    emitAB(OpCode::MOVE, p1, permInReg);
+                                    emit(Instruction::make_abcde(
+                                        OpCode::CALL, rSlot, pBase, 2u, permFnIdx, 1u));
+                                }
+                            }
+                            const keel::usize callIdx = chunk_.code.size();
+                            emit(Instruction::make_abcde(
+                                OpCode::CALL, resReg, argBase, keel::as<keel::u16>(nargs), funcIdx, 1u));
+                            recordCallArgNames(call1, callIdx);
+                            const keel::u16 permOutReg =
+                                (outerPermFn == "ipermute") ? permInReg : compileNode(outPermNode);
+                            const keel::u16 oBase = keel::as<keel::u16>(nextReg_);
+                            const keel::u16 o0    = tempReg();
+                            const keel::u16 o1    = tempReg();
+                            emitAB(OpCode::MOVE, o0, resReg);
+                            emitAB(OpCode::MOVE, o1, permOutReg);
+                            emit(Instruction::make_abcde(
+                                OpCode::CALL, resReg, oBase, 2u, outerFnIdx, 1u));
+                        }
+
+                        chunk_.code[tryPos].f = keel::as<keel::u16>(currentPos() - tryPos - 1u);
+
+                        markAssigned(dstVar);
+                        const keel::u16 dstReg = varRegLookup(dstVar);
+                        if (resReg != dstReg)
+                            emitAB(OpCode::MOVE, dstReg, resReg);
+                        scalarRegs_.reset(dstReg);
+                        if (!mayClear_)
+                            definedRegs_.set(dstReg);
+                        emitUpvalStoreIfShared(dstVar, dstReg);
+                        if (!s2->suppressOutput) {
+                            const keel::i32 nameIdx = addStringConstant(dstVar);
+                            emitAD(OpCode::DISPLAY, dstReg, nameIdx);
+                        }
+                        last = dstReg;
+                        releaseTemps();
+                        idx += 2u;
+                        continue;
+                    }
+                }
+            }
+        }
+
+        last = compileNode(node->children[idx].get());
+        releaseTemps();
     }
     return last;
 }
@@ -997,10 +1328,12 @@ keel::u16 Compiler::compileUnaryOp(const ASTNode *node)
                     }
                     const keel::u16 dst = tempReg();
                     const keel::StringRef callTarget = fileSub.empty() ? fn.as_ref() : fileSub;
-                    const keel::i32 funcIdx = addStringConstant(callTarget);
+                    const keel::String    taggedName = keel::format("{}#T", callTarget);
+                    const keel::i32 taggedIdx = addStringConstant(taggedName);
+                    const keel::i32 funcIdx   = addStringConstant(callTarget);
                     emit(Instruction::make_abcdef(
                         OpCode::CALL_TRANSPOSED_TRY, dst, argBase,
-                        keel::as<keel::u16>(nargs), funcIdx, transMask,
+                        keel::as<keel::u16>(nargs), taggedIdx, transMask,
                         keel::as<keel::u16>(numTransposed + 2)));
                     for (keel::usize k = 0; k < nargs; ++k) {
                         if ((transMask & keel::as<keel::u16>(1u << k)) != 0) {

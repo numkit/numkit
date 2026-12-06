@@ -815,7 +815,7 @@ keel::u16 Compiler::compileIndexStore(const ASTNode *lhs, const ASTNode *rhs,
     // when all 6 subscripts are ':' or pure 2-arg 'lo:hi' ranges. Falls through to
     // the exact per-op sequence if any runtime guard declines.
     keel::usize sliceFusePos = keel::Limits<keel::usize>::kMax;
-    if (inValReg < 0 && nargs == 2 && rhs && rhs->type == NodeType::BINARY_OP
+    if (inValReg < 0 && nargs >= 1 && nargs <= 4 && rhs && rhs->type == NodeType::BINARY_OP
         && rhs->children.size() == 2 && engine_.fusionEnabled()) {
         keel::i32 binOpKind = -1;
         if (rhs->strValue == "+")       binOpKind = 0;
@@ -856,49 +856,58 @@ keel::u16 Compiler::compileIndexStore(const ASTNode *lhs, const ASTNode *rhs,
             return false;
         };
 
-        auto unpack2DRead = [&](const ASTNode *n, keel::StringRef &arrName,
-                                const ASTNode *&rSub, const ASTNode *&cSub) -> bool {
+        auto unpackNDRead = [&](const ASTNode *n, keel::StringRef &arrName,
+                                const ASTNode **outSubs) -> bool {
             if (!n) return false;
-            if (n->type == NodeType::CALL && n->children.size() == 3
+            if (n->type == NodeType::CALL && n->children.size() == nargs + 1
                 && n->children[0]->type == NodeType::IDENTIFIER) {
                 arrName = n->children[0]->strValue.as_ref();
-                rSub = n->children[1].get();
-                cSub = n->children[2].get();
+                for (keel::usize d = 0; d < nargs; ++d)
+                    outSubs[d] = n->children[d + 1].get();
                 return varRegisters_.contains(arrName);
             }
-            if (n->type == NodeType::INDEX && n->children.size() == 2) {
+            if (n->type == NodeType::INDEX && n->children.size() == nargs) {
                 arrName = n->strValue.as_ref();
-                rSub = n->children[0].get();
-                cSub = n->children[1].get();
+                for (keel::usize d = 0; d < nargs; ++d)
+                    outSubs[d] = n->children[d].get();
                 return varRegisters_.contains(arrName);
             }
             return false;
         };
 
         keel::StringRef nameA, nameB;
-        const ASTNode *ra = nullptr, *ca = nullptr, *rb = nullptr, *cb = nullptr;
-        const ASTNode *rd = lhs->children[argOffset].get();
-        const ASTNode *cd = lhs->children[argOffset + 1].get();
-        if (binOpKind >= 0
-            && unpack2DRead(rhs->children[0].get(), nameA, ra, ca)
-            && unpack2DRead(rhs->children[1].get(), nameB, rb, cb)
-            && isPureUnitRange(rd) && isPureUnitRange(cd)
-            && isPureUnitRange(ra) && isPureUnitRange(ca)
-            && isPureUnitRange(rb) && isPureUnitRange(cb)) {
+        const ASTNode *subsA[4] = {};
+        const ASTNode *subsB[4] = {};
+        bool allUnit = (binOpKind >= 0)
+                       && unpackNDRead(rhs->children[0].get(), nameA, subsA)
+                       && unpackNDRead(rhs->children[1].get(), nameB, subsB);
+        const ASTNode *subsD[4] = {};
+        for (keel::usize d = 0; d < nargs && allUnit; ++d) {
+            subsD[d] = lhs->children[argOffset + d].get();
+            if (!isPureUnitRange(subsD[d]) || !isPureUnitRange(subsA[d]) || !isPureUnitRange(subsB[d]))
+                allUnit = false;
+        }
+        if (allUnit) {
             keel::u16 regA = varRegRead(nameA);
             keel::u16 regB = varRegRead(nameB);
-            const ASTNode *subs[6] = {rd, cd, ra, ca, rb, cb};
-            const keel::u16 subArrs[6] = {arr, arr, regA, regA, regB, regB};
-            const keel::u16 subDims[6] = {0, 1, 0, 1, 0, 1};
-            keel::u16 loRegs[6] = {};
-            keel::u16 hiRegs[6] = {};
+            const keel::usize nTotalSubs = 3 * nargs;
+            const ASTNode *subs[12] = {};
+            keel::u16 subArrs[12] = {};
+            keel::u16 subDims[12] = {};
+            for (keel::usize d = 0; d < nargs; ++d) {
+                subs[d]             = subsD[d]; subArrs[d]             = arr;  subDims[d]             = keel::as<keel::u16>(d);
+                subs[nargs + d]     = subsA[d]; subArrs[nargs + d]     = regA; subDims[nargs + d]     = keel::as<keel::u16>(d);
+                subs[2 * nargs + d] = subsB[d]; subArrs[2 * nargs + d] = regB; subDims[2 * nargs + d] = keel::as<keel::u16>(d);
+            }
+            keel::u16 loRegs[12] = {};
+            keel::u16 hiRegs[12] = {};
             keel::i32 colonMask = 0;
 
-            for (keel::usize k = 0; k < 6; ++k) {
+            for (keel::usize k = 0; k < nTotalSubs; ++k) {
                 if (subs[k]->children.empty()) {
                     colonMask |= (1 << k);
                 } else {
-                    IndexContextGuard g(*this, subArrs[k], 2);
+                    IndexContextGuard g(*this, subArrs[k], keel::as<keel::u16>(nargs));
                     g.setDim(subDims[k]);
                     loRegs[k] = compileNode(subs[k]->children[0].get());
                     hiRegs[k] = compileNode(subs[k]->children[1].get());
@@ -906,13 +915,13 @@ keel::u16 Compiler::compileIndexStore(const ASTNode *lhs, const ASTNode *rhs,
             }
 
             keel::u16 opBase = nextReg_;
-            for (keel::usize k = 0; k < 14; ++k)
+            for (keel::usize k = 0; k < 2 + 2 * nTotalSubs; ++k)
                 (void)tempReg();
             if (regA != opBase)
                 emitAB(OpCode::MOVE, opBase, regA);
             if (regB != opBase + 1)
                 emitAB(OpCode::MOVE, keel::as<keel::u16>(opBase + 1), regB);
-            for (keel::usize k = 0; k < 6; ++k) {
+            for (keel::usize k = 0; k < nTotalSubs; ++k) {
                 if ((colonMask & (1 << k)) == 0) {
                     const keel::u16 slotLo = keel::as<keel::u16>(opBase + 2 + 2 * k);
                     const keel::u16 slotHi = keel::as<keel::u16>(opBase + 2 + 2 * k + 1);
@@ -923,8 +932,9 @@ keel::u16 Compiler::compileIndexStore(const ASTNode *lhs, const ASTNode *rhs,
                 }
             }
             sliceFusePos = currentPos();
+            const keel::u16 packedC = keel::as<keel::u16>((nargs << 4u) | keel::as<keel::usize>(binOpKind));
             emit(Instruction::make_abcde(OpCode::SLICE2D_BINOP_SET,
-                                         arr, opBase, keel::as<keel::u16>(binOpKind),
+                                         arr, opBase, packedC,
                                          colonMask, 0));
         }
     }

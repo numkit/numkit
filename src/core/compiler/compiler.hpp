@@ -172,6 +172,7 @@ private:
     keel::i32 maxVarReg_ = 0;
     bool isTopLevel_ = false;
     bool inFunctionBody_ = false;
+    const ASTNode *chunkRootAst_ = nullptr;
     // True while compiling a fusion idiom's fallback path (the normal compile),
     // so the nested compileCall doesn't re-attempt fusion (infinite recursion).
     bool inFusionFallback_ = false;
