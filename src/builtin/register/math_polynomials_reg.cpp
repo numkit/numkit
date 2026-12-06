@@ -13,7 +13,7 @@
 #include <keel/string.h>
 #include <keel/utf8.h>
 #include <numkit/core/engine.hpp>
-#include <numkit/builtin/elmat.hpp>  // poly_of_matrix
+#include <numkit/linalg/eig.hpp>
 #include <numkit/builtin/polyfun.hpp>
 #include <numkit/value/argcheck.hpp>
 #include <numkit/value/error.hpp>
@@ -350,7 +350,7 @@ void poly_reg(keel::ArrayRef<Value> args, keel::usize /*nargout*/, keel::MutArra
     if (A.dims().ndim() == 2
         && A.dims().dim(0) == A.dims().dim(1)
         && A.dims().dim(0) > 1) {
-        outs[0] = poly_of_matrix(A, mr);
+        outs[0] = ::numkit::linalg::poly_of_matrix(A, mr);
     } else {
         outs[0] = poly(A, mr);
     }

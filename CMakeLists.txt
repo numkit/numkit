@@ -63,6 +63,13 @@ if(NOT TARGET numkit_ops)
     endif()
 endif()
 
+# ── Domain foundation modules (linalg, ode, optim, dsp) ──────────────────
+foreach(_dom_mod linalg ode optim dsp)
+    if(NOT TARGET numkit_${_dom_mod} AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../${_dom_mod}/CMakeLists.txt")
+        add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../${_dom_mod}" _deps/numkit_${_dom_mod})
+    endif()
+endforeach()
+
 # ── Dependency: keel::hdf5 ───────────────────────────────────────────────
 if(NOT TARGET keel::hdf5)
     find_package(keel_hdf5 QUIET CONFIG)
@@ -319,6 +326,7 @@ target_link_libraries(numkit
         numkit_value
         numkit_sys
         numkit_ops
+        numkit_linalg
         numkit_ode
         numkit_optim
         numkit_dsp
