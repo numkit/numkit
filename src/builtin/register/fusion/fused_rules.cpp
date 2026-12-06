@@ -44,6 +44,7 @@
 #include <keel/core.h>
 #include <keel/memory.h>
 #include <keel/optional.h>
+#include <keel/thread_pool.h>
 #include <keel/complex.h>
 #include <numkit/core/engine.hpp>
 #include <numkit/core/fusion_rule.hpp>
@@ -2426,6 +2427,156 @@ void registerFusionRules(Engine &engine) {
             return execUInt16FloorShift(ops, n, out, mr, isSub ? -1.0 : +1.0);
         };
         engine.addFusionRule(keel::move(r));
+    }
+
+    // Fused self-comparison filter `x(x op c)` / `x(c op x)` (for `>`, `>=`, `<`, `<=`,
+    // `==`, `~=`): performs a parallel two-pass count + uninitialized gather directly
+    // from `x` without allocating or scanning an intermediate `logical` mask array.
+    struct CmpSpec {
+        const char *opStr;
+        const char *ruleName;
+        keel::i32   code;  // 0:>, 1:>=, 2:<, 3:<=, 4:==, 5:~=
+        keel::i32   flippedCode;
+    };
+    static constexpr CmpSpec kCmpSpecs[] = {
+        {">",  "self_filter_gt_scalar", 0, 2},
+        {">=", "self_filter_ge_scalar", 1, 3},
+        {"<",  "self_filter_lt_scalar", 2, 0},
+        {"<=", "self_filter_le_scalar", 3, 1},
+        {"==", "self_filter_eq_scalar", 4, 4},
+        {"~=", "self_filter_ne_scalar", 5, 5},
+    };
+    auto evalSelfCmp = [](keel::f64 xv, keel::f64 cv, keel::i32 cmpCode) noexcept -> bool {
+        switch (cmpCode) {
+        case 0:  return xv > cv;
+        case 1:  return xv >= cv;
+        case 2:  return xv < cv;
+        case 3:  return xv <= cv;
+        case 4:  return xv == cv;
+        default: return xv != cv;
+        }
+    };
+    for (const CmpSpec &spec : kCmpSpecs) {
+        for (bool rhsScalar : {true, false}) {
+            const keel::i32 activeCode = rhsScalar ? spec.code : spec.flippedCode;
+            const char     *opStr      = spec.opStr;
+            FusionRule      r;
+            r.name = spec.ruleName;
+            r.match = [opStr, rhsScalar](
+                          const ASTNode *node) -> keel::Optional<keel::Array<const ASTNode *>> {
+                if (!node || node->type != NodeType::CALL || node->children.size() != 2)
+                    return keel::kNullOpt;
+                const ASTNode *base = node->children[0].get();
+                if (!base || base->type != NodeType::IDENTIFIER)
+                    return keel::kNullOpt;
+                const ASTNode *cmp = asBinOp(node->children[1].get(), opStr);
+                if (!cmp)
+                    return keel::kNullOpt;
+                const ASTNode *lhs = cmp->children[0].get();
+                const ASTNode *rhs = cmp->children[1].get();
+                if (rhsScalar) {
+                    if (!lhs || lhs->type != NodeType::IDENTIFIER
+                        || lhs->strValue != base->strValue)
+                        return keel::kNullOpt;
+                    if (!isPureScalarOrFusableSubexpr(rhs)
+                        || (rhs->type == NodeType::IDENTIFIER && rhs->strValue == base->strValue))
+                        return keel::kNullOpt;
+                    return keel::Array<const ASTNode *>{lhs, rhs};
+                }
+                if (!rhs || rhs->type != NodeType::IDENTIFIER
+                    || rhs->strValue != base->strValue)
+                    return keel::kNullOpt;
+                if (!isPureScalarOrFusableSubexpr(lhs)
+                    || (lhs->type == NodeType::IDENTIFIER && lhs->strValue == base->strValue))
+                    return keel::kNullOpt;
+                return keel::Array<const ASTNode *>{rhs, lhs};
+            };
+            r.execute = [activeCode, evalSelfCmp](const Value *ops, keel::usize n, Value &out,
+                                                  keel::Allocator *mr) -> bool {
+                if (n != 2) return false;
+                const Value &xVal = ops[0];
+                const Value &cVal = ops[1];
+                if (!xVal.isHeapDouble() || !isRealDoubleScalar(cVal))
+                    return false;
+                const keel::usize len = xVal.numel();
+                if (len < kFusionMinElems)
+                    return false;
+                const keel::f64 *src = xVal.doubleDataFast();
+                const keel::f64  thr = cVal.toScalar();
+
+                const bool colResult =
+                    (xVal.dims().cols() == 1 && xVal.dims().rows() > 1);
+                if (len >= 65536u) {
+                    constexpr keel::usize kMaxChunks = 64u;
+                    const keel::usize chunkSize = (len + kMaxChunks - 1u) / kMaxChunks;
+                    const keel::usize nChunks   = (len + chunkSize - 1u) / chunkSize;
+                    keel::usize counts[kMaxChunks]{};
+                    keel::usize offsets[kMaxChunks]{};
+
+                    keel::parallel_for(
+                        nChunks, 2u,
+                        [&](keel::usize c0, keel::usize c1) {
+                            for (keel::usize c = c0; c < c1; ++c) {
+                                const keel::usize s = c * chunkSize;
+                                const keel::usize e = keel::min(len, s + chunkSize);
+                                keel::usize cnt = 0;
+                                for (keel::usize i = s; i < e; ++i)
+                                    cnt += keel::as<keel::usize>(evalSelfCmp(src[i], thr, activeCode));
+                                counts[c] = cnt;
+                            }
+                        },
+                        8u);
+
+                    keel::usize selected = 0;
+                    for (keel::usize c = 0; c < nChunks; ++c) {
+                        offsets[c] = selected;
+                        selected  += counts[c];
+                    }
+                    const keel::usize rr = colResult ? selected : 1u;
+                    const keel::usize cc = colResult ? 1u : selected;
+                    out = Value::matrixUninit(rr, cc, ValueType::DOUBLE, mr);
+                    if (selected == 0)
+                        return true;
+                    keel::f64 *dst = out.doubleDataMut();
+                    keel::parallel_for(
+                        nChunks, 2u,
+                        [&](keel::usize c0, keel::usize c1) {
+                            for (keel::usize c = c0; c < c1; ++c) {
+                                if (counts[c] == 0) continue;
+                                const keel::usize s = c * chunkSize;
+                                const keel::usize e = keel::min(len, s + chunkSize);
+                                keel::f64 *outChunk = dst + offsets[c];
+                                keel::usize wp = 0;
+                                for (keel::usize i = s; i < e; ++i) {
+                                    const keel::f64 v = src[i];
+                                    if (evalSelfCmp(v, thr, activeCode))
+                                        outChunk[wp++] = v;
+                                }
+                            }
+                        },
+                        8u);
+                    return true;
+                }
+
+                keel::usize selected = 0;
+                for (keel::usize i = 0; i < len; ++i)
+                    selected += keel::as<keel::usize>(evalSelfCmp(src[i], thr, activeCode));
+                const keel::usize rr = colResult ? selected : 1u;
+                const keel::usize cc = colResult ? 1u : selected;
+                out = Value::matrixUninit(rr, cc, ValueType::DOUBLE, mr);
+                if (selected > 0) {
+                    keel::f64 *dst = out.doubleDataMut();
+                    keel::usize wp = 0;
+                    for (keel::usize i = 0; i < len; ++i) {
+                        const keel::f64 v = src[i];
+                        if (evalSelfCmp(v, thr, activeCode))
+                            dst[wp++] = v;
+                    }
+                }
+                return true;
+            };
+            engine.addFusionRule(keel::move(r));
+        }
     }
 }
 

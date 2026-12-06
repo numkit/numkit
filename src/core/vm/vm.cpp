@@ -2267,6 +2267,104 @@ enter_frame:
                 break;
 
             // ── General function calls ───────────────────────────
+            case OpCode::CALL_TRANSPOSED_TRY: {
+                if (engine_.tieredJitHook() && !frames_.empty() && debugCtl() == nullptr
+                    && I.c >= 1 && I.c <= 15) {
+                    bool argsOk   = true;
+                    bool anyMat2D = false;
+                    for (keel::u16 k = 0; k < I.c; ++k) {
+                        const Value &av = R[I.b + k];
+                        if (av.isDoubleScalar()
+                            || (av.isScalar() && !av.isComplex()
+                                && (av.isNumeric() || av.isLogical()))) {
+                            continue;
+                        }
+                        const bool wasTransposed =
+                            (I.e & keel::as<keel::u16>(1u << k)) != 0;
+                        if (wasTransposed && av.isHeapDouble()
+                            && !av.heapDims().is3D() && av.heapDims().ndim() == 2
+                            && av.heapDims().rows() > 1 && av.heapDims().cols() > 1) {
+                            anyMat2D = true;
+                            continue;
+                        }
+                        argsOk = false;
+                        break;
+                    }
+                    if (argsOk && anyMat2D) {
+                        const BytecodeChunk &curChunk = *frame.chunk;
+                        const keel::String  &funcName = curChunk.strings[I.d];
+                        if (!findDynLocalVar(curChunk, frame, R, funcName)) {
+                            const keel::u64    curEpoch = engine_.callCacheEpoch();
+                            const Environment *scopeForImports = frame.isScriptFrame
+                                ? (inheritedScope_ ? inheritedScope_ : &engine_.workspaceEnv())
+                                : frame.env.get();
+                            const bool hasImports =
+                                scopeForImports && scopeForImports->hasAnyActiveImports();
+                            const bool originStable =
+                                curChunk.originKnown || !engine_.currentScriptDir()
+                                || engine_.currentScriptDir()->empty();
+
+                            const BytecodeChunk *tc = nullptr;
+                            if (I.d < keel::as<keel::i32>(resolvedFuncs.size())
+                                && resolvedFuncs[I.d].epoch == curEpoch
+                                && resolvedFuncs[I.d].userChunk != nullptr) {
+                                tc = resolvedFuncs[I.d].userChunk;
+                            }
+                            if (!tc) {
+                                if (const BytecodeChunk *found = findCompiledFunc(funcName)) {
+                                    if (I.d >= keel::as<keel::i32>(resolvedFuncs.size()))
+                                        resolvedFuncs.resize(I.d + 1);
+                                    resolvedFuncs[I.d] = {found, nullptr, curEpoch};
+                                    tc = found;
+                                } else if (!engine_.findClass(funcName)) {
+                                    if (auto *uf = engine_.lookupUserFunction(
+                                            funcName, currentCallEnv())) {
+                                        const BytecodeChunk *mc = findCompiledFunc(uf->name);
+                                        if (!mc)
+                                            mc = engine_.ensureClassMethodChunk(*uf);
+                                        if (mc && !hasImports && originStable) {
+                                            if (I.d >= keel::as<keel::i32>(resolvedFuncs.size()))
+                                                resolvedFuncs.resize(I.d + 1);
+                                            resolvedFuncs[I.d] = {mc, nullptr, curEpoch};
+                                        }
+                                        tc = mc;
+                                    }
+                                }
+                            }
+                            if (tc && tc->sourceCode && !tc->sourceCode->empty()
+                                && tc->returnNames.size() == 1
+                                && tc->returnNames[0] != "varargout"
+                                && tc->upvalueParamRegs.empty()
+                                && (tc->paramNames.empty()
+                                    || tc->paramNames.back() != "varargin")
+                                && I.c == tc->numParams
+                                && tc->globalNames.empty()
+                                && tc->persistentNames.empty()
+                                && !tc->mayUseInputname) {
+                                Value smallArgs[16];
+                                for (keel::u16 k = 0; k < I.c; ++k)
+                                    smallArgs[k] = R[I.b + k];
+                                Value        outVal;
+                                keel::String tName = keel::format("{}#T", tc->name);
+                                if (engine_.tieredJitHook()(
+                                        engine_, tName.as_ref(), tc->sourceCode->as_ref(),
+                                        keel::ArrayRef<Value>(smallArgs, I.c), 1,
+                                        keel::MutArrayRef<Value>(&outVal, 1))) {
+                                    R       = frames_.back().R;
+                                    R_      = R;
+                                    R[I.a]  = keel::move(outVal);
+                                    ip     += keel::as<keel::i32>(I.f) + 1;
+                                    continue;
+                                }
+                                R  = frames_.back().R;
+                                R_ = R;
+                            }
+                        }
+                    }
+                }
+                break;
+            }
+
             case OpCode::CALL: {
                 frame.ip = ip;
                 if (execCallNamedSingleSpan(I.a, I.d, I.e,

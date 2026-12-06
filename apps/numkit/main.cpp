@@ -564,6 +564,7 @@ int main(int argc, char **argv)
             return 1;
         }
         numkit::ide::IdeSession session;
+        maybeAttachCliJit(session.engine());
         return session.runBlocking(ch.value());
     }
 

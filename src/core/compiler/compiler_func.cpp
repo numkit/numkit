@@ -967,6 +967,8 @@ keel::String Compiler::disassemble(const BytecodeChunk &chunk)
             return "CALL";
         case OpCode::CALL_FLATTEN:
             return "CALL_FLATTEN";
+        case OpCode::CALL_TRANSPOSED_TRY:
+            return "CALL_TRANSPOSED_TRY";
         case OpCode::CALL_FLATTEN_MULTI:
             return "CALL_FLATTEN_MULTI";
         case OpCode::CALL_BUILTIN:

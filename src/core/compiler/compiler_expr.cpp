@@ -937,6 +937,91 @@ keel::u16 Compiler::compileUnaryOp(const ASTNode *node)
         return dst;
     }
 
+    // Paired-transpose JIT fast-path: `(f(args...)).'` / `(f(args...))'` where >= 1
+    // argument is `X.'` / `X'`. Evaluates untransposed arguments once, attempts zero-
+    // transpose unit-stride native JIT dispatch (`CALL_TRANSPOSED_TRY`), and falls
+    // back seamlessly to in-place `TRANSPOSE + CALL + TRANSPOSE` when declined.
+    if ((op == ".'" || op == "'") && !mayInjectVars_ && !node->children.empty()
+        && node->children[0] && node->children[0]->type == NodeType::CALL) {
+        const ASTNode *callNode = node->children[0].get();
+        if (callNode->children.size() >= 2 && callNode->children.size() <= 16
+            && callNode->children[0] && callNode->children[0]->type == NodeType::IDENTIFIER) {
+            const keel::String &fn = callNode->children[0]->strValue;
+            const keel::usize nargs = callNode->children.size() - 1;
+            const bool calleeIsVar =
+                varRegisters_.contains(fn) || upvalueRegs_.contains(fn)
+                || nestedFuncInfo_.contains(fn)
+                || (isTopLevel_ && !engine_.isReservedName(fn)
+                    && engine_.getVariable(fn) != nullptr);
+            const keel::StringRef fileSub = calleeIsVar ? keel::StringRef{} : resolveFileSubfunc(fn);
+            const bool specialCmd =
+                (fn == "who" || fn == "whos" || fn == "clear" || fn == "eval"
+                 || fn == "evalin" || fn == "assignin" || fn == "load");
+            const bool isFastBuiltin =
+                fileSub.empty() && resolveBuiltinId(fn, nargs) != FastBuiltinId::None;
+            if (!calleeIsVar && !specialCmd && !isFastBuiltin) {
+                bool argsOk = true;
+                keel::u16 transMask = 0;
+                keel::u16 ctransMask = 0;
+                keel::usize numTransposed = 0;
+                for (keel::usize k = 0; k < nargs; ++k) {
+                    const ASTNode *arg = callNode->children[k + 1].get();
+                    if (!arg || arg->type == NodeType::CELL_INDEX || refsTopLevelEnd(arg)) {
+                        argsOk = false;
+                        break;
+                    }
+                    if (arg->type == NodeType::UNARY_OP && arg->children.size() == 1
+                        && arg->children[0]
+                        && (arg->strValue == ".'" || arg->strValue == "'")) {
+                        transMask |= keel::as<keel::u16>(1u << k);
+                        if (arg->strValue == "'")
+                            ctransMask |= keel::as<keel::u16>(1u << k);
+                        ++numTransposed;
+                    }
+                }
+                if (argsOk && numTransposed >= 1) {
+                    keel::Array<keel::u16> argRegs;
+                    argRegs.reserve(nargs);
+                    for (keel::usize k = 0; k < nargs; ++k) {
+                        const ASTNode *arg = callNode->children[k + 1].get();
+                        if ((transMask & keel::as<keel::u16>(1u << k)) != 0)
+                            argRegs.push_back(compileNode(arg->children[0].get()));
+                        else
+                            argRegs.push_back(compileNode(arg));
+                    }
+                    const keel::u16 argBase = nextReg_;
+                    for (keel::usize k = 0; k < nargs; ++k) {
+                        const keel::u16 slot = tempReg();
+                        if (argRegs[k] != slot)
+                            emitAB(OpCode::MOVE, slot, argRegs[k]);
+                    }
+                    const keel::u16 dst = tempReg();
+                    const keel::StringRef callTarget = fileSub.empty() ? fn.as_ref() : fileSub;
+                    const keel::i32 funcIdx = addStringConstant(callTarget);
+                    emit(Instruction::make_abcdef(
+                        OpCode::CALL_TRANSPOSED_TRY, dst, argBase,
+                        keel::as<keel::u16>(nargs), funcIdx, transMask,
+                        keel::as<keel::u16>(numTransposed + 2)));
+                    for (keel::usize k = 0; k < nargs; ++k) {
+                        if ((transMask & keel::as<keel::u16>(1u << k)) != 0) {
+                            const keel::u16 rSlot = keel::as<keel::u16>(argBase + k);
+                            emitAB((ctransMask & keel::as<keel::u16>(1u << k))
+                                       ? OpCode::CTRANSPOSE
+                                       : OpCode::TRANSPOSE,
+                                   rSlot, rSlot);
+                        }
+                    }
+                    const keel::usize callIdx = chunk_.code.size();
+                    emit(Instruction::make_abcde(
+                        OpCode::CALL, dst, argBase, keel::as<keel::u16>(nargs), funcIdx, 1));
+                    recordCallArgNames(callNode, callIdx);
+                    emitAB(op == "'" ? OpCode::CTRANSPOSE : OpCode::TRANSPOSE, dst, dst);
+                    return dst;
+                }
+            }
+        }
+    }
+
     keel::u16 src = compileNode(node->children[0].get());
     keel::u16 dst = tempReg();
 

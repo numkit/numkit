@@ -82,6 +82,10 @@ enum class OpCode : keel::u8 {
     // full CALL target dispatch (user fn / ctor / method / m-file / callback / external).
     // Emitted only when an arg could be a CSL, so the hot CALL is untouched.
     CALL_FLATTEN,  // dst, argBase, nargs, funcIdx, e=nargout
+    // Paired-transpose JIT fast-path `(f(args...)).'` / `(f(args...))'`:
+    // a=dst, b=argBase, c=nargs, d=funcIdx, e=transMask (bit k = arg k was transposed),
+    // f=skipCount (fallback instructions following: popcount(e) + 2).
+    CALL_TRANSPOSED_TRY,
     // Multi-output sibling of CALL_FLATTEN: a=outBase, b=argBase, c=nargs, d=funcIdx,
     // e=nout. Flattens any CSL arg, then runs the CALL_MULTI dispatch. ([a,b]=f(x,c{idx}))
     CALL_FLATTEN_MULTI,

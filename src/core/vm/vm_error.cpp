@@ -126,6 +126,7 @@ keel::String VM::describeInstruction(const Instruction &instr,
     // Function calls
     case OpCode::CALL:
     case OpCode::CALL_FLATTEN:
+    case OpCode::CALL_TRANSPOSED_TRY:
     case OpCode::CALL_MULTI:
     case OpCode::CALL_FLATTEN_MULTI: {
         keel::i32 funcIdx = instr.d;

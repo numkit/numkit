@@ -159,6 +159,18 @@ keel::i32 Compiler::tryCompileFused(const ASTNode *node)
         }
         return true;
     };
+    // Guard variable-indexed CALL nodes (`x(x >= c)`): if `node` is `CALL(ident, ...)`
+    // where `ident` is a known variable (not a builtin), ensure top-level workspace
+    // variables do not hijack a same-named builtin function unless `ident` is a local/
+    // upvalue register or no function with that name exists.
+    if (node->type == NodeType::CALL && !node->children.empty()
+        && node->children[0] && node->children[0]->type == NodeType::IDENTIFIER) {
+        const keel::String &nm = node->children[0]->strValue;
+        if (isKnownIdent(nm) && !varRegisters_.contains(nm) && !upvalueRegs_.contains(nm)
+            && (engine_.isKnownLeafName(nm) || engine_.hasFunction(nm))) {
+            return -1;
+        }
+    }
     const auto &rules = engine_.fusionRules();
     for (keel::usize ri = 0; ri < rules.size(); ++ri) {
         auto operands = rules[ri].match(node);
