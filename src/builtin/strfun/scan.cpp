@@ -13,7 +13,7 @@
 #include <keel/string.h>
 #include <keel/utf8.h>
 #include <numkit/builtin/strfun.hpp>
-#include "scan_core.hpp"
+#include <numkit/builtin/scan_core.hpp>
 
 #include <numkit/value/value.hpp>
 #include <numkit/value/error.hpp>

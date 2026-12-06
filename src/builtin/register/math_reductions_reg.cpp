@@ -22,7 +22,7 @@
 #include <numkit/value/error.hpp>
 #include <numkit/value/value.hpp>
 #include <numkit/builtin/detail/elfun/_unary_hint.hpp>  // 3-arg sin/cos/exp/log/abs hint overloads
-#include "support/reduce_vecdim.hpp"
+#include <numkit/ops/vecdim.hpp>
 #include <numkit/ops/helpers.hpp>
 #include <numkit/builtin/detail/datafun/var_reduction.hpp>  // for sumScan + addInto
 #include <numkit/ops/reductions.hpp>
