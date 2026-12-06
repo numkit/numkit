@@ -135,7 +135,7 @@ bool isPureScalarOrFusableSubexpr(const ASTNode *n, keel::i32 depth = 0) {
         const auto &s = fn->strValue;
         if (s == "max" || s == "min" || s == "abs" || s == "sqrt" ||
             s == "floor" || s == "ceil" || s == "fix" || s == "round" ||
-            s == "sum" || s == "mean" || s == "numel" || s == "length" || s == "eps" ||
+            s == "sum" || s == "mean" || s == "numel" || s == "length" || s == "size" || s == "eps" ||
             s == "reshape" || s == "real" || s == "imag" || s == "conj" || s == "angle" ||
             s == "sin" || s == "cos" || s == "exp") {
             for (keel::usize k = 1; k < n->children.size(); ++k)
@@ -2120,7 +2120,8 @@ bool execEulerExpProd(const Value *ops, keel::usize n, Value &out,
                                     dst[base + k] = keel::exp(keel::c64(0.0, th[k]));
                             }
                         }
-                    });
+                    },
+                    numkit::detail::kElementwiseMaxWorkers);
                 return true;
             }
             numkit::detail::parallel_for(N, numkit::detail::kTranscendentalThreshold,
@@ -2134,7 +2135,8 @@ bool execEulerExpProd(const Value *ops, keel::usize n, Value &out,
                         }
                         keel::vmath::exp<keel::c64>(tile, dst + base, blk);
                     }
-                });
+                },
+                numkit::detail::kElementwiseMaxWorkers);
             return true;
         }
         if (arr.type() == ValueType::SINGLE && !arr.isComplex() && csc.real() == 0.0) {
@@ -3372,6 +3374,194 @@ void registerFusionRules(Engine &engine) {
     addTransDiv("tan_div",   "tan",   TF::Tan);
 
     // Complex/real squared-magnitude abs(X).^2, sum(abs(X).^2, dim), Euler exp, mul_conj, and real(sum(conj(A) .* B, dim)).
+    {
+        FusionRule complexZeros;
+        complexZeros.name = "complex_zeros";
+        complexZeros.match = [](const ASTNode *node) -> keel::Optional<keel::Array<const ASTNode *>> {
+            const ASTNode *zArg = unaryCallArg(node, "complex");
+            if (!zArg) return keel::kNullOpt;
+            const ASTNode *zFn = calleeName(zArg);
+            if (!zFn || zFn->strValue != "zeros" || zArg->children.size() < 2)
+                return keel::kNullOpt;
+            keel::Array<const ASTNode *> ops;
+            for (keel::usize k = 1u; k < zArg->children.size(); ++k) {
+                const ASTNode *ak = zArg->children[k].get();
+                if (!isPureScalarOrFusableSubexpr(ak))
+                    return keel::kNullOpt;
+                ops.push_back(ak);
+            }
+            return ops;
+        };
+        complexZeros.execute = [](const Value *ops, keel::usize n, Value &out, keel::Allocator *mr) -> bool {
+            if (n == 0u || n > Dims::kMaxRank) return false;
+            keel::usize dimBuf[Dims::kMaxRank]{};
+            keel::i32 nd = 0;
+            auto parseDim = [](keel::f64 dv, keel::usize &dOut) noexcept -> bool {
+                if (!keel::is_finite(dv) || dv != keel::floor(dv)) return false;
+                dOut = (dv <= 0.0) ? 0u : keel::as<keel::usize>(dv);
+                return true;
+            };
+            if (n == 1u) {
+                const Value &a0 = ops[0];
+                if (a0.isChar() || a0.isString()) return false;
+                if (a0.isScalar() && a0.type() == ValueType::DOUBLE && !a0.isComplex()) {
+                    keel::usize d = 0u;
+                    if (!parseDim(a0.toScalar(), d)) return false;
+                    dimBuf[0] = d; dimBuf[1] = d; nd = 2;
+                } else if (a0.type() == ValueType::DOUBLE && !a0.isComplex()
+                           && a0.dims().isVector() && a0.numel() >= 2u && a0.numel() <= Dims::kMaxRank) {
+                    nd = keel::as<keel::i32>(a0.numel());
+                    const keel::f64 *dp = a0.doubleData();
+                    for (keel::i32 i = 0; i < nd; ++i)
+                        if (!parseDim(dp[i], dimBuf[i])) return false;
+                } else {
+                    return false;
+                }
+            } else {
+                nd = keel::as<keel::i32>(n);
+                for (keel::i32 i = 0; i < nd; ++i) {
+                    if (!isRealDoubleScalar(ops[i])) return false;
+                    if (!parseDim(ops[i].toScalar(), dimBuf[i])) return false;
+                }
+            }
+            const Dims targetD(dimBuf, nd);
+            if (targetD.numel() == 1u && targetD.ndim() <= 2) {
+                out = Value::complexScalar(0.0, 0.0, mr);
+                return true;
+            }
+            if (out.isHeapType(ValueType::COMPLEX) && !out.isSingleComplex()
+                && out.heapRefCount() == 1 && out.dims() == targetD) {
+                keel::mem_zero(out.complexDataMut(), targetD.numel() * sizeof(keel::c64));
+                return true;
+            }
+            out = ops::createForDimsUninit(targetD, ValueType::COMPLEX, mr);
+            if (targetD.numel() > 0u)
+                keel::mem_zero(out.complexDataMut(), targetD.numel() * sizeof(keel::c64));
+            return true;
+        };
+        engine.addFusionRule(keel::move(complexZeros));
+    }
+    for (bool isSub : {false, true}) {
+        FusionRule ewiseBlend;
+        ewiseBlend.name = isSub ? "ewise_blend_sub" : "ewise_blend_add";
+        ewiseBlend.match = [isSub](const ASTNode *node) -> keel::Optional<keel::Array<const ASTNode *>> {
+            const ASTNode *root = asBinOp(node, isSub ? "-" : "+");
+            if (!root) return keel::kNullOpt;
+            const ASTNode *p1 = asBinOp(root->children[0].get(), ".*");
+            const ASTNode *p2 = asBinOp(root->children[1].get(), ".*");
+            if (!p1 || !p2) return keel::kNullOpt;
+            // Skip pure-leaf scalar axpby (`a.*x ± b.*y`) which `axpby` already owns!
+            if (asPureProduct(p1) && asPureProduct(p2))
+                return keel::kNullOpt;
+            const ASTNode *x1 = p1->children[0].get(), *y1 = p1->children[1].get();
+            const ASTNode *x2 = p2->children[0].get(), *y2 = p2->children[1].get();
+            if (!isPureScalarOrFusableSubexpr(x1) || !isPureScalarOrFusableSubexpr(y1)
+                || !isPureScalarOrFusableSubexpr(x2) || !isPureScalarOrFusableSubexpr(y2))
+                return keel::kNullOpt;
+            return keel::Array<const ASTNode *>{x1, y1, x2, y2};
+        };
+        ewiseBlend.execute = [isSub](const Value *ops, keel::usize n, Value &out, keel::Allocator *mr) -> bool {
+            if (n != 4u) return false;
+            const Value &a0 = ops[0], &b0 = ops[1], &a1 = ops[2], &b1 = ops[3];
+            for (keel::usize k = 0u; k < 4u; ++k) {
+                if (ops[k].isEmpty() || ops[k].isSingleComplex()) return false;
+                if (!ops[k].isComplex() && ops[k].type() != ValueType::DOUBLE) return false;
+            }
+            const Dims *shape = nullptr;
+            for (keel::usize k = 0u; k < 4u; ++k) {
+                if (!ops[k].isScalar()) {
+                    if (shape && *shape != ops[k].dims()) return false;
+                    shape = &ops[k].dims();
+                }
+            }
+            if (!shape || shape->numel() < kFusionMinElems) return false;
+            const keel::usize len = shape->numel();
+            const bool anyCx = a0.isComplex() || b0.isComplex() || a1.isComplex() || b1.isComplex();
+            if (!anyCx) {
+                const keel::f64 s0 = a0.isScalar() ? a0.toScalar() : 0.0;
+                const keel::f64 t0 = b0.isScalar() ? b0.toScalar() : 0.0;
+                const keel::f64 s1 = a1.isScalar() ? a1.toScalar() : 0.0;
+                const keel::f64 t1 = b1.isScalar() ? b1.toScalar() : 0.0;
+                const keel::f64 *pa0 = a0.isScalar() ? nullptr : a0.doubleData();
+                const keel::f64 *pb0 = b0.isScalar() ? nullptr : b0.doubleData();
+                const keel::f64 *pa1 = a1.isScalar() ? nullptr : a1.doubleData();
+                const keel::f64 *pb1 = b1.isScalar() ? nullptr : b1.doubleData();
+                if (!out.isHeapDouble() || out.heapRefCount() != 1 || out.dims() != *shape
+                    || out.rawData() == pa0 || out.rawData() == pb0
+                    || out.rawData() == pa1 || out.rawData() == pb1) {
+                    out = ops::createForDimsUninit(*shape, ValueType::DOUBLE, mr);
+                }
+                keel::f64 *dst = out.doubleDataMut();
+                numkit::detail::parallel_for(len, numkit::detail::kCheapElementwiseThreshold,
+                    [=](keel::usize s, keel::usize e) {
+#if defined(__clang__)
+#pragma clang fp contract(off)
+#endif
+                        for (keel::usize i = s; i < e; ++i) {
+                            const keel::f64 u0 = pa0 ? pa0[i] : s0;
+                            const keel::f64 v0 = pb0 ? pb0[i] : t0;
+                            const keel::f64 u1 = pa1 ? pa1[i] : s1;
+                            const keel::f64 v1 = pb1 ? pb1[i] : t1;
+                            const keel::f64 p0 = u0 * v0;
+                            const keel::f64 p1 = u1 * v1;
+                            dst[i] = isSub ? (p0 - p1) : (p0 + p1);
+                        }
+                    },
+                    numkit::detail::kElementwiseMaxWorkers);
+                return true;
+            }
+            auto readCx = [](const Value &v) noexcept -> keel::c64 {
+                return v.isComplex() ? v.toComplex() : keel::c64(v.toScalar(), 0.0);
+            };
+            const keel::c64 sc0 = a0.isScalar() ? readCx(a0) : keel::c64{};
+            const keel::c64 tc0 = b0.isScalar() ? readCx(b0) : keel::c64{};
+            const keel::c64 sc1 = a1.isScalar() ? readCx(a1) : keel::c64{};
+            const keel::c64 tc1 = b1.isScalar() ? readCx(b1) : keel::c64{};
+            const keel::c64 *ca0 = (!a0.isScalar() && a0.isComplex())  ? a0.complexData() : nullptr;
+            const keel::f64 *ra0 = (!a0.isScalar() && !a0.isComplex()) ? a0.doubleData()  : nullptr;
+            const keel::c64 *cb0 = (!b0.isScalar() && b0.isComplex())  ? b0.complexData() : nullptr;
+            const keel::f64 *rb0 = (!b0.isScalar() && !b0.isComplex()) ? b0.doubleData()  : nullptr;
+            const keel::c64 *ca1 = (!a1.isScalar() && a1.isComplex())  ? a1.complexData() : nullptr;
+            const keel::f64 *ra1 = (!a1.isScalar() && !a1.isComplex()) ? a1.doubleData()  : nullptr;
+            const keel::c64 *cb1 = (!b1.isScalar() && b1.isComplex())  ? b1.complexData() : nullptr;
+            const keel::f64 *rb1 = (!b1.isScalar() && !b1.isComplex()) ? b1.doubleData()  : nullptr;
+
+            if (!out.isHeapType(ValueType::COMPLEX) || out.isSingleComplex()
+                || out.heapRefCount() != 1 || out.dims() != *shape
+                || out.rawData() == a0.rawData() || out.rawData() == b0.rawData()
+                || out.rawData() == a1.rawData() || out.rawData() == b1.rawData()) {
+                out = ops::createForDimsUninit(*shape, ValueType::COMPLEX, mr);
+            }
+            keel::c64 *dst = out.complexDataMut();
+            numkit::detail::parallel_for(len, numkit::detail::kCheapElementwiseThreshold,
+                [=](keel::usize s, keel::usize e) {
+#if defined(__clang__)
+#pragma clang fp contract(off)
+#endif
+                    if (ra0 && cb0 && ra1 && cb1) {
+                        // Hot `sample_at_delay` / `shift_fractional` shape: `(1-a) .* sig0 + a .* sig1`!
+                        for (keel::usize i = s; i < e; ++i) {
+                            const keel::c64 p0 = ra0[i] * cb0[i];
+                            const keel::c64 p1 = ra1[i] * cb1[i];
+                            dst[i] = isSub ? (p0 - p1) : (p0 + p1);
+                        }
+                    } else {
+                        for (keel::usize i = s; i < e; ++i) {
+                            const keel::c64 u0 = ca0 ? ca0[i] : (ra0 ? keel::c64(ra0[i], 0.0) : sc0);
+                            const keel::c64 v0 = cb0 ? cb0[i] : (rb0 ? keel::c64(rb0[i], 0.0) : tc0);
+                            const keel::c64 u1 = ca1 ? ca1[i] : (ra1 ? keel::c64(ra1[i], 0.0) : sc1);
+                            const keel::c64 v1 = cb1 ? cb1[i] : (rb1 ? keel::c64(rb1[i], 0.0) : tc1);
+                            const keel::c64 p0 = u0 * v0;
+                            const keel::c64 p1 = u1 * v1;
+                            dst[i] = isSub ? (p0 - p1) : (p0 + p1);
+                        }
+                    }
+                },
+                numkit::detail::kElementwiseMaxWorkers);
+            return true;
+        };
+        addNarrowing(engine, keel::move(ewiseBlend));
+    }
     {
         FusionRule absSqSumDim;
         absSqSumDim.name = "abs_sq_sum_dim";

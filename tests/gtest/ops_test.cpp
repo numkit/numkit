@@ -360,3 +360,72 @@ TEST_F(OpsTest, StageC4ComplexInPlaceFmaAndFusedRules) {
     engine->setFusion(true);
     EXPECT_LT(parityOk.toScalar(), 1e-11);
 }
+
+TEST_F(OpsTest, StageC5CowSliceViewsAndFastInterp1) {
+    // 1. COW Slice View: zero-copy read sharing, slice mutation detach, parent mutation detach,
+    //    nested slice + reshape of slice, and survival after `clear` of parent!
+    Value cowOk = engine->eval(R"(
+        A = reshape(1:(64 * 10 * 4), [64, 10, 4]);
+        s_col  = A(:, 3, 2);
+        s_page = A(:, :, 3);
+        s_nest = s_page(:, 5);
+        s_resh = reshape(s_page, [320, 2]);
+
+        % Mutate slice -> parent A and sibling slices MUST NOT change
+        orig_a1 = A(1, 3, 2);
+        s_col(1) = -777;
+        ok1 = (A(1, 3, 2) == orig_a1) && (s_col(1) == -777);
+
+        % Mutate parent A in-place -> existing slice views s_page, s_nest, s_resh MUST retain old values!
+        old_p1 = s_page(1, 5);
+        A(1, 5, 3) = -999;
+        ok2 = (s_page(1, 5) == old_p1) && (s_nest(1) == old_p1) && (s_resh(4 * 64 + 1, 1) == old_p1) && (A(1, 5, 3) == -999);
+
+        % Clear parent C while keeping complex slice view alive!
+        C = complex(randn(128, 8, 4), randn(128, 8, 4));
+        c_ref = C(:, 4, 2) + 0;
+        c_view = C(:, 4, 2);
+        clear C;
+        ok3 = max(abs(c_view - c_ref)) == 0;
+
+        % All-real slice of a complex 3D array must narrow to real double
+        Cz = complex(ones(64, 4, 2), zeros(64, 4, 2));
+        Cz(1, 1, 1) = 1 + 2i;
+        s_real = Cz(:, :, 2);
+        ok4 = isreal(s_real) && isa(s_real, 'double');
+
+        double(ok1 && ok2 && ok3 && ok4)
+    )");
+    EXPECT_DOUBLE_EQ(cowOk.toScalar(), 1.0);
+
+    // 2. Fast O(1) uniform-grid interp1 across double, single, complex, matrix Y, and N-D xq
+    Value interpOk = engine->eval(R"(
+        x_uni = linspace(0, 10, 1001).';
+        x_non = x_uni; x_non(800) = x_non(800) + 1e-4; % perturb 1 knot away from xq(1:200) to force general path
+        yc = exp(1i * 0.7 * x_uni) + 0.2 * x_uni;
+        xq = linspace(-0.5, 10.5, 400).';
+
+        % Uniform vs non-uniform away from knot 500 must match
+        u_lin = interp1(x_uni, yc, xq(1:200), 'linear', 0);
+        n_lin = interp1(x_non, yc, xq(1:200), 'linear', 0);
+        e_lin = max(abs(u_lin - n_lin));
+
+        u_near = interp1(x_uni, yc, xq(1:200), 'nearest', 0);
+        n_near = interp1(x_non, yc, xq(1:200), 'nearest', 0);
+        e_near = max(abs(u_near - n_near));
+
+        % Multi-column matrix Y + single precision + 2D query Xq
+        Ymat = [sin(x_uni), cos(x_uni), x_uni.^2];
+        Ym_q = interp1(x_uni, Ymat, [0.25; 1.5; 7.75], 'linear');
+        ys_q = interp1(single(x_uni), single(sin(x_uni)), single(reshape(linspace(0, 9, 24), [4, 6])), 'linear');
+        ok_s = isa(ys_q, 'single') && isequal(size(ys_q), [4, 6]) && max(abs(double(ys_q(:)) - sin(linspace(0, 9, 24).'))) < 1e-3;
+        ok_m = isequal(size(Ym_q), [3, 3]) && abs(Ym_q(2, 3) - 2.25) < 1e-4;
+
+        % Fused complex(zeros(size(t))) & ewise_blend
+        cz = complex(zeros(size(ys_q)));
+        ok_cz = ~isreal(cz) && isequal(size(cz), [4, 6]) && all(cz(:) == 0);
+
+        double(e_lin < 1e-14 && e_near == 0 && ok_s && ok_m && ok_cz)
+    )");
+    EXPECT_DOUBLE_EQ(interpOk.toScalar(), 1.0);
+}

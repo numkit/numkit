@@ -1644,8 +1644,9 @@ enter_frame:
                 } else if (ix.isLogical()) {
                     R[I.a] = mv.logicalIndex(ix.logicalData(), ix.numel(),
                                              engine_.mr_);
-                } else if (ix.type() == ValueType::DOUBLE && ix.numel() > 1 && ix.dims().ndim() <= 2
-                           && (mv.type() == ValueType::DOUBLE || mv.type() == ValueType::COMPLEX)) {
+                } else if (ix.type() == ValueType::DOUBLE && ix.numel() > 1
+                           && (mv.type() == ValueType::DOUBLE || mv.type() == ValueType::COMPLEX
+                               || mv.type() == ValueType::SINGLE || mv.type() == ValueType::LOGICAL)) {
                     R[I.a] = mv.indexGetByDouble(ix, engine_.mr_);
                 } else {
                     auto indices = Value::resolveIndices(ix, mv.numel(), engine_.mr_);
@@ -1787,7 +1788,7 @@ enter_frame:
                         break;
                     }
                     Value &dstVal = R[I.a];
-                    if (dstVal.isHeapDouble() && dstVal.heapRefCount() == 1
+                    if (rows < 512u && dstVal.isHeapDouble() && dstVal.heapRefCount() == 1
                         && dstVal.heapDims().ndim() == 2
                         && dstVal.heapDims().rows() == rows
                         && dstVal.heapDims().cols() == 1
@@ -1797,11 +1798,18 @@ enter_frame:
                                        rows * sizeof(keel::f64));
                         break;
                     }
-                    Value res = Value::matrixUninit(rows, 1, ValueType::DOUBLE, engine_.mr_);
-                    keel::mem_copy(res.doubleDataMutFast(),
-                                   mv.doubleDataFast() + col * rows,
-                                   rows * sizeof(keel::f64));
-                    R[I.a] = keel::move(res);
+                    R[I.a] = mv.makeSliceView(Dims(rows, 1u), col * rows, engine_.mr_);
+                    break;
+                }
+                if ((mv.isHeapType(ValueType::COMPLEX) || mv.isHeapType(ValueType::SINGLE))
+                    && mv.heapDims().ndim() <= 2 && R[I.c].isDoubleScalar()) {
+                    const auto &hd = mv.heapDims();
+                    const keel::usize rows = hd.rows();
+                    const keel::usize cols = hd.cols();
+                    const keel::usize col  = Value::checkedScalarIndex(R[I.c].scalarVal());
+                    if (col >= cols)
+                        throw numkit::Error("Index exceeds array dimensions");
+                    R[I.a] = mv.makeSliceView(Dims(rows, 1u), col * rows, engine_.mr_);
                     break;
                 }
                 if (mv.isFuncHandle()) {
@@ -2116,6 +2124,31 @@ enter_frame:
                     }
                 }
                 if (ndims == 3) {
+                    auto isColonSub = [](const Value &v) noexcept -> bool {
+                        return v.isChar() && v.numel() == 1u && v.charData()[0] == ':';
+                    };
+                    if (mv.hasHeap() && mv.heapDims().ndim() <= 3
+                        && !mv.isCell() && !mv.isStruct() && !mv.isString()
+                        && isColonSub(R[base]) && R[base + 2].isDoubleScalar()) {
+                        const auto &hd         = mv.heapDims();
+                        const keel::usize rows  = hd.rows();
+                        const keel::usize cols  = hd.cols();
+                        const keel::usize pages = hd.pages();
+                        const keel::usize page  = Value::checkedScalarIndex(R[base + 2].scalarVal());
+                        if (page >= pages)
+                            throw numkit::Error("Index exceeds array dimensions");
+                        if (R[base + 1].isDoubleScalar()) {
+                            const keel::usize col = Value::checkedScalarIndex(R[base + 1].scalarVal());
+                            if (col >= cols)
+                                throw numkit::Error("Index exceeds array dimensions");
+                            R[I.a] = mv.makeSliceView(Dims(rows, 1u), hd.sub2ind(0u, col, page), engine_.mr_);
+                            break;
+                        }
+                        if (isColonSub(R[base + 1])) {
+                            R[I.a] = mv.makeSliceView(Dims(rows, cols), hd.sub2ind(0u, 0u, page), engine_.mr_);
+                            break;
+                        }
+                    }
                     auto rowIds = ResolvedSubscript::resolve(R[base], mv.dims().rows(), engine_.mr_);
                     auto colIds = ResolvedSubscript::resolve(R[base + 1], mv.dims().cols(), engine_.mr_);
                     auto pageIds = ResolvedSubscript::resolve(R[base + 2], mv.dims().pages(), engine_.mr_);
