@@ -9,10 +9,10 @@
 #include <keel/memory.h>
 #include <keel/string.h>
 
+#include <keel/imagefile.h>
 #include <numkit/graphics/figure_render.hpp>
 #include <numkit/graphics/figure_render_state.hpp>
 #include <numkit/graphics/graphics_scene.hpp>
-#include <numkit/image/io/io.hpp>
 
 namespace numkit::gfx {
 bool projectSceneFigureToRenderState(
@@ -2451,19 +2451,20 @@ FigureExportResponse handleFigureExport(
         }
         case FigureExportFormat::Png: {
             const keel::Array<keel::u8> rgb = figrender::renderFigureRgb(fig, W, H);
-            const keel::usize Hp = keel::as<keel::usize>(H);
-            const keel::usize Wp = keel::as<keel::usize>(W);
-            Value img = Value::matrix3d(Hp, Wp, 3u, ValueType::UINT8, mr);
-            keel::u8* d = img.uint8DataMut();
-            for (keel::usize r = 0u; r < Hp; ++r) {
-                for (keel::usize c = 0u; c < Wp; ++c) {
-                    for (keel::usize ch = 0u; ch < 3u; ++ch) {
-                        d[r + c * Hp + ch * Hp * Wp] = rgb[(r * Wp + c) * 3u + ch];
-                    }
-                }
+            keel::imagefile::ImageView view{
+                .width = keel::as<keel::u32>(W),
+                .height = keel::as<keel::u32>(H),
+                .channels = 3u,
+                .sample_type = keel::imagefile::SampleType::U8,
+                .pixels = rgb.as_ref(),
+            };
+            auto enc = keel::imagefile::encode_png(view, {}, mr);
+            if (enc.is_err()) {
+                resp.ok = false;
+                resp.error_msg = keel::String::from("PNG encoding failed");
+                return resp;
             }
-            const keel::String png_bytes = image::imwriteToBytes(img, "png", mr);
-            payload.append(keel::ByteRef(reinterpret_cast<const keel::u8*>(png_bytes.data()), png_bytes.size()));
+            payload = keel::move(enc.value());
             break;
         }
         }

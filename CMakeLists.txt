@@ -261,6 +261,26 @@ if(NOT TARGET keel::ipc)
     FetchContent_MakeAvailable(keel_ipc)
 endif()
 
+# ── Dependency: keel::imagefile ─────────────────────────────────────────
+if(NOT TARGET keel::imagefile)
+    find_package(keel_imagefile QUIET CONFIG)
+    if(TARGET keel::keel_imagefile AND NOT TARGET keel::imagefile)
+        add_library(keel::imagefile ALIAS keel::keel_imagefile)
+    endif()
+endif()
+if(NOT TARGET keel::imagefile)
+    set(KEEL_IMAGEFILE_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../../../keelcpp/imagefile/CMakeLists.txt" AND NOT DEFINED FETCHCONTENT_SOURCE_DIR_KEEL_IMAGEFILE)
+        set(FETCHCONTENT_SOURCE_DIR_KEEL_IMAGEFILE "${CMAKE_CURRENT_SOURCE_DIR}/../../../keelcpp/imagefile" CACHE PATH "")
+    endif()
+    FetchContent_Declare(
+        keel_imagefile
+        GIT_REPOSITORY https://github.com/keelcpp/imagefile.git
+        GIT_TAG        7c9d02c5b098a6e21dc2d05d49abcf243e82fe4c
+    )
+    FetchContent_MakeAvailable(keel_imagefile)
+endif()
+
 # ── Gather Sources ───────────────────────────────────────────────────────
 file(GLOB_RECURSE NUMKIT_SOURCES CONFIGURE_DEPENDS
     "src/core/*.cpp"
@@ -292,6 +312,7 @@ target_include_directories(numkit
         ${CMAKE_CURRENT_SOURCE_DIR}/src/builtin
         ${CMAKE_CURRENT_SOURCE_DIR}/src/builtin/register
         ${CMAKE_CURRENT_SOURCE_DIR}/src/builtin/register/support
+        ${CMAKE_CURRENT_SOURCE_DIR}/include/numkit/builtin/detail/strfun
         ${CMAKE_CURRENT_SOURCE_DIR}/src/io
         ${CMAKE_CURRENT_SOURCE_DIR}/src/graphics
 )
@@ -301,6 +322,9 @@ target_link_libraries(numkit
         numkit_value
         numkit_sys
         numkit_ops
+        numkit_ode
+        numkit_optim
+        numkit_dsp
     PRIVATE
         keel::hdf5
         keel::matfile
@@ -309,6 +333,7 @@ target_link_libraries(numkit
         keel::http
         keel::font
         keel::ipc
+        keel::imagefile
 )
 
 

@@ -23,11 +23,11 @@
 #include <numkit/core/engine.hpp>
 #include <numkit/value/error.hpp>
 #include <numkit/core/types.hpp>
+#include <keel/imagefile.h>
 #include <numkit/graphics/figure_render_state.hpp>
 #include <numkit/graphics/figure_render.hpp>
 #include <numkit/graphics/graphics_handle.hpp>
 #include <numkit/graphics/graphics_scene.hpp>
-#include <numkit/image/io/io.hpp>
 #include <numkit/value/argcheck.hpp>
 
 #include <keel/number.h>
@@ -63,6 +63,46 @@ Value rgbBufferToValue(keel::ArrayRef<keel::u8> rgb, keel::i32 w, keel::i32 h, k
             for (keel::usize ch = 0; ch < 3; ++ch)
                 d[r + c * Hp + ch * Hp * Wp] = rgb[(r * Wp + c) * 3u + ch];
     return A;
+}
+
+// Encodes top-down row-major RGB buffer (H*W*3) directly via keel::imagefile.
+keel::Array<keel::u8> encodeRgbBuffer(keel::ArrayRef<keel::u8> rgb, keel::i32 w, keel::i32 h,
+                                      keel::StringRef ext, keel::Allocator *mr)
+{
+    keel::imagefile::ImageFormat fmt = keel::imagefile::ImageFormat::Unknown;
+    keel::imagefile::ImageWriteOptions wopts{};
+    if (ext == "png") fmt = keel::imagefile::ImageFormat::Png;
+    else if (ext == "jpg" || ext == "jpeg") fmt = keel::imagefile::ImageFormat::Jpeg;
+    else if (ext == "bmp") fmt = keel::imagefile::ImageFormat::Bmp;
+    else if (ext == "tga") fmt = keel::imagefile::ImageFormat::Tga;
+    else if (ext == "pnm" || ext == "ppm") {
+        fmt = keel::imagefile::ImageFormat::Pnm;
+        wopts.pnm_subformat = keel::imagefile::PnmSubformat::Ppm;
+    } else if (ext == "pgm") {
+        fmt = keel::imagefile::ImageFormat::Pnm;
+        wopts.pnm_subformat = keel::imagefile::PnmSubformat::Pgm;
+    } else if (ext == "pbm") {
+        fmt = keel::imagefile::ImageFormat::Pnm;
+        wopts.pnm_subformat = keel::imagefile::PnmSubformat::Pbm;
+    } else if (ext == "tif" || ext == "tiff") {
+        fmt = keel::imagefile::ImageFormat::Tiff;
+    } else {
+        throw numkit::Error(keel::format("imwrite: unsupported image extension '{}'", ext),
+                            0, 0, "imwrite", "", "numkit:imwrite:unsupportedFormat");
+    }
+    keel::imagefile::ImageView view{
+        .width = keel::as<keel::u32>(w),
+        .height = keel::as<keel::u32>(h),
+        .channels = 3u,
+        .sample_type = keel::imagefile::SampleType::U8,
+        .pixels = rgb,
+    };
+    auto res = keel::imagefile::encode_image(view, fmt, wopts, mr);
+    if (res.is_err()) {
+        throw numkit::Error(keel::format("imwrite: failed to encode '{}' image", ext),
+                            0, 0, "imwrite", "", "numkit:imwrite:encodeFailed");
+    }
+    return keel::move(res.value());
 }
 
 void figureExportSize(const FigureState &fig, keel::i32 dpi, keel::i32 &W, keel::i32 &H) noexcept
@@ -127,26 +167,22 @@ const char kBase64[] =
 figrender::SvgImageEmbedder svgPngEmbedder(keel::Allocator *mr)
 {
     return [mr](keel::ArrayRef<keel::u8> rgb, keel::i32 w, keel::i32 h) -> keel::String {
-        Value A = rgbBufferToValue(rgb, w, h, mr);
-        keel::String png = image::imwriteToBytes(A, "png", mr);
+        keel::Array<keel::u8> png = encodeRgbBuffer(rgb, w, h, "png", mr);
         keel::String b64 = keel::String::from("data:image/png;base64,");
         b64.reserve(b64.size() + (png.size() / 3 + 1) * 4);
         keel::usize i = 0;
         for (; i + 2 < png.size(); i += 3) {
-            // Cast through uint8_t FIRST: png[i] is signed char, so
-            // (char)0xFF << 16 sign-extends and corrupts every byte
-            // >= 0x80 (most of any PNG).
-            keel::u32 v = ((keel::u32)(keel::u8)png[i] << 16)
-                            | ((keel::u32)(keel::u8)png[i + 1] << 8)
-                            | (keel::u8)png[i + 2];
+            keel::u32 v = (keel::as<keel::u32>(png[i]) << 16)
+                            | (keel::as<keel::u32>(png[i + 1]) << 8)
+                            | keel::as<keel::u32>(png[i + 2]);
             b64.push_back(kBase64[(v >> 18) & 63]);
             b64.push_back(kBase64[(v >> 12) & 63]);
             b64.push_back(kBase64[(v >> 6) & 63]);
             b64.push_back(kBase64[v & 63]);
         }
         keel::usize rem = png.size() - i;
-        keel::u8 b0 = rem >= 1 ? (keel::u8)png[i] : 0;
-        keel::u8 b1 = rem >= 2 ? (keel::u8)png[i + 1] : 0;
+        keel::u8 b0 = rem >= 1 ? png[i] : 0;
+        keel::u8 b1 = rem >= 2 ? png[i + 1] : 0;
         if (rem == 1) {
             b64.push_back(kBase64[b0 >> 2]);
             b64.push_back(kBase64[(b0 & 3) << 4]);
@@ -365,9 +401,8 @@ void runExport(Engine &engine, const ExportArgs &ea, const char *who)
                                     : ea.cropPadPx;
         rgb = cropRgbToContent(rgb.as_ref(), W, H, targetFig->bgColor, padPx, outW, outH);
     }
-    Value A = rgbBufferToValue(rgb.as_ref(), outW, outH, engine.allocator());
-    keel::String bytes = image::imwriteToBytes(A, ea.ext, engine.allocator());
-    rp.fs->writeFileBytes(rp.path, bytes);
+    keel::Array<keel::u8> bytes = encodeRgbBuffer(rgb.as_ref(), outW, outH, ea.ext, engine.allocator());
+    rp.fs->writeFileBytes(rp.path, keel::StringRef(reinterpret_cast<const char *>(bytes.data()), bytes.size()));
 }
 
 void saveas_reg(keel::ArrayRef<Value> args, keel::usize,

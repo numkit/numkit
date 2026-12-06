@@ -16,10 +16,10 @@
 #include <numkit/value/value_type.hpp>
 #include <numkit/value/error.hpp>
 #include <numkit/ops/helpers.hpp>
-#include <numkit/signal/transforms/fft.hpp>
-#include <numkit/signal/transforms/transform_helpers.hpp>
-#include <numkit/signal/convolution/convolution.hpp>
-#include <numkit/signal/digital_filtering/filter.hpp>
+#include <numkit/dsp/fft.hpp>
+#include <numkit/dsp/transform_helpers.hpp>
+#include <numkit/dsp/convolution.hpp>
+#include <numkit/dsp/filter.hpp>
 
 
 namespace numkit::builtin::detail {

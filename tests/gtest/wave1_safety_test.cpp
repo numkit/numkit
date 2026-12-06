@@ -11,7 +11,7 @@
 #include "dual_engine_fixture.hpp"
 
 #include <numkit/ops/blas.hpp>
-#include <numkit/ops/deflate.hpp>
+#include <numkit/sys/deflate.hpp>
 #include <numkit/ops/matlab_mt19937.hpp>
 #include <numkit/ops/rng.hpp>
 #include <numkit/pkg/package_manager.hpp>
