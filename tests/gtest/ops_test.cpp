@@ -174,3 +174,41 @@ TEST_F(OpsTest, FunctionalAliases) {
     Value r3 = engine->eval("xor([1 0], [0 0]);");
     EXPECT_GT(r3.numel(), 0u);
 }
+
+TEST_F(OpsTest, StageC1ComplexSimdAndMixedBroadcast) {
+    // 1. Large 3D mixed COMPLEX .* DOUBLE and COMPLEX ./ DOUBLE (exceeds parallel threshold)
+    Value r3d = engine->eval(
+        "rng(42); A = complex(randn(64, 64, 24), randn(64, 64, 24)); "
+        "h = randn(64, 1, 1) + 2; "
+        "M = A .* h; Q = M ./ h; max(abs(Q(:) - A(:)))");
+    EXPECT_LT(r3d.toScalar(), 1e-13);
+
+    // 2. Complex ./ Complex Smith's SIMD division + non-coalescing 4D broadcast
+    Value div4d = engine->eval(
+        "A4 = complex(reshape(1:240, [5, 4, 3, 4]), reshape(241:480, [5, 4, 3, 4])); "
+        "B4 = complex(reshape(1:12, [1, 4, 1, 3])', reshape(13:24, [1, 4, 1, 3])'); "
+        "B4 = reshape(complex(1:16, 17:32), [1, 4, 1, 4]); "
+        "Q4 = (A4 .* B4) ./ B4; max(abs(Q4(:) - A4(:)))");
+    EXPECT_LT(div4d.toScalar(), 1e-12);
+
+    // 3. conj(Z) .* Z and Z - Z narrow to real DOUBLE and real SINGLE
+    Value narD = engine->eval("Z = complex(randn(128, 300), randn(128, 300)); P = Z .* conj(Z); isreal(P) && isa(P, 'double')");
+    EXPECT_TRUE(narD.toBool());
+    Value narS = engine->eval("Zs = complex(single(randn(128, 300)), single(randn(128, 300))); Ps = Zs .* conj(Zs); isreal(Ps) && isa(Ps, 'single')");
+    EXPECT_TRUE(narS.toBool());
+
+    // 4. Complex fast powers (.^2, .^3, .^(-1), .^0.5) and division edge cases (Inf/0/NaN)
+    Value powChk = engine->eval(
+        "Z = [3+4i, -2+5i, 1-1i, 0.5+0.25i]; "
+        "e1 = max(abs(Z.^2 - (Z .* Z))); "
+        "e2 = max(abs(Z.^3 - (Z .* Z .* Z))); "
+        "e3 = max(abs(Z.^(-1) - (1 ./ Z))); "
+        "e4 = max(abs((Z.^0.5).^2 - Z)); "
+        "max([e1, e2, e3, e4])");
+    EXPECT_LT(powChk.toScalar(), 1e-13);
+
+    Value edgeDiv = engine->eval("q = (1+2i) ./ [0, inf, nan]; [isinf(real(q(1))), q(2) == 0, isnan(real(q(3)))]");
+    EXPECT_TRUE(edgeDiv.elemAsDouble(0) == 1.0);
+    EXPECT_TRUE(edgeDiv.elemAsDouble(1) == 1.0);
+    EXPECT_TRUE(edgeDiv.elemAsDouble(2) == 1.0);
+}
