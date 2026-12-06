@@ -2493,17 +2493,21 @@ enter_frame:
                     throw numkit::Error("Cell indexing requires a cell array");
                 const Value &cell = R[I.b];
                 const Value &sub  = R[I.c];
+                auto readSlot = [&](keel::usize idx) -> Value {
+                    const Value &v = cell.cellAt(idx);
+                    return v.isUnset() ? Value::matrix(0, 0, ValueType::DOUBLE, engine_.mr_) : v;
+                };
                 if (sub.isDoubleScalar()) {
-                    R[I.a] = cell.cellAt(Value::checkedScalarIndex(sub.scalarVal()));
+                    R[I.a] = readSlot(Value::checkedScalarIndex(sub.scalarVal()));
                     break;
                 }
                 auto ids = Value::resolveIndices(sub, cell.numel());
                 if (ids.size() == 1) {
-                    R[I.a] = cell.cellAt(ids[0]);
+                    R[I.a] = readSlot(ids[0]);
                 } else {
                     Value csl = Value::csl(ids.size());
                     for (keel::usize k = 0; k < ids.size(); ++k)
-                        csl.cslAt(k) = cell.cellAt(ids[k]);
+                        csl.cslAt(k) = readSlot(ids[k]);
                     R[I.a] = keel::move(csl);
                 }
                 break;
@@ -2539,22 +2543,26 @@ enter_frame:
                 const Value &cell = R[I.b];
                 const Value &rsub = R[I.c];
                 const Value &csub = R[I.e];
+                auto readSlot2D = [&](keel::usize idx) -> Value {
+                    const Value &v = cell.cellAt(idx);
+                    return v.isUnset() ? Value::matrix(0, 0, ValueType::DOUBLE, engine_.mr_) : v;
+                };
                 if (rsub.isDoubleScalar() && csub.isDoubleScalar()) {
                     keel::usize r = Value::checkedScalarIndex(rsub.scalarVal());
                     keel::usize c = Value::checkedScalarIndex(csub.scalarVal());
-                    R[I.a] = cell.cellAt(cell.dims().sub2ind(r, c));
+                    R[I.a] = readSlot2D(cell.dims().sub2ind(r, c));
                     break;
                 }
                 auto rows = Value::resolveIndices(rsub, cell.dims().rows());
                 auto cols = Value::resolveIndices(csub, cell.dims().cols());
                 if (rows.size() * cols.size() == 1) {
-                    R[I.a] = cell.cellAt(cell.dims().sub2ind(rows[0], cols[0]));
+                    R[I.a] = readSlot2D(cell.dims().sub2ind(rows[0], cols[0]));
                 } else {
                     Value  csl = Value::csl(rows.size() * cols.size());
                     keel::usize k   = 0;
                     for (keel::usize c : cols)
                         for (keel::usize r : rows)
-                            csl.cslAt(k++) = cell.cellAt(cell.dims().sub2ind(r, c));
+                            csl.cslAt(k++) = readSlot2D(cell.dims().sub2ind(r, c));
                     R[I.a] = keel::move(csl);
                 }
                 break;
@@ -2564,8 +2572,10 @@ enter_frame:
                     throw numkit::Error("Cell indexing requires a cell array");
                 auto indices = Value::resolveIndices(R[I.c], R[I.b].numel());
                 keel::u16 outBase = I.a, nout = I.e;
-                for (keel::u16 i = 0; i < nout && i < indices.size(); ++i)
-                    R[outBase + i] = R[I.b].cellAt(indices[i]);
+                for (keel::u16 i = 0; i < nout && i < indices.size(); ++i) {
+                    const Value &v = R[I.b].cellAt(indices[i]);
+                    R[outBase + i] = v.isUnset() ? Value::matrix(0, 0, ValueType::DOUBLE, engine_.mr_) : v;
+                }
                 break;
             }
             case OpCode::CELL_GET_MULTI_2D: {
@@ -2579,7 +2589,8 @@ enter_frame:
                 for (keel::usize c : colIdx) {
                     for (keel::usize r : rowIdx) {
                         if (k >= nout) break;
-                        R[outBase + k++] = cell.cellAt(cell.dims().sub2ind(r, c));
+                        const Value &v = cell.cellAt(cell.dims().sub2ind(r, c));
+                        R[outBase + k++] = v.isUnset() ? Value::matrix(0, 0, ValueType::DOUBLE, engine_.mr_) : v;
                     }
                     if (k >= nout) break;
                 }
@@ -2689,7 +2700,8 @@ enter_frame:
                     keel::usize c = Value::checkedScalarIndex(R[base + 1].toScalar());
                     keel::usize p = Value::checkedScalarIndex(R[base + 2].toScalar());
                     keel::usize idx = R[I.b].dims().sub2ind(r, c, p);
-                    R[I.a] = R[I.b].cellAt(idx);
+                    const Value &v = R[I.b].cellAt(idx);
+                    R[I.a] = v.isUnset() ? Value::matrix(0, 0, ValueType::DOUBLE, engine_.mr_) : v;
                 } else {
                     // General ND (≥4): column-major linear index from
                     // per-axis subscripts using actual dim(i).
@@ -2700,7 +2712,8 @@ enter_frame:
                         idx += si * stride;
                         stride *= d.dim(i);
                     }
-                    R[I.a] = R[I.b].cellAt(idx);
+                    const Value &v = R[I.b].cellAt(idx);
+                    R[I.a] = v.isUnset() ? Value::matrix(0, 0, ValueType::DOUBLE, engine_.mr_) : v;
                 }
                 break;
             }

@@ -180,9 +180,14 @@ int runEval(keel::StringRef code)
     installCliOutputHandler(engine, false);
     SignalInterruptGuard sigGuard(engine);
     {
-        auto cwd = keel::fs_current_dir();
-        if (cwd.is_ok()) {
-            engine.pushScriptOrigin("native", *cwd, "");
+        keel::String dir = engine.cwd().clone();
+        if (dir.empty()) {
+            auto cwd = keel::fs_current_dir();
+            if (cwd.is_ok())
+                dir = keel::move(*cwd);
+        }
+        if (!dir.empty()) {
+            engine.pushScriptOrigin("native", dir, "");
         }
     }
     auto r = engine.evalSafe(code);

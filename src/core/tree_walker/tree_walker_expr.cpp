@@ -742,7 +742,8 @@ Value TreeWalker::execCellIndex(const ASTNode *node, Environment *env)
         keel::usize r = Value::checkedScalarIndex(ridx.toScalar());
         keel::usize c = Value::checkedScalarIndex(cidx.toScalar());
         keel::usize p = Value::checkedScalarIndex(pidx.toScalar());
-        return obj.cellAt(obj.dims().sub2indChecked(r, c, p));
+        const Value &v = obj.cellAt(obj.dims().sub2indChecked(r, c, p));
+        return v.isUnset() ? Value::matrix(0, 0, ValueType::DOUBLE, engine_.mr_) : v;
     }
     // ND brace-cell read (nidx ≥ 4): column-major linear index, bounds-checked.
     keel::Array<keel::usize> coords(nidx);
@@ -764,7 +765,8 @@ Value TreeWalker::execCellIndex(const ASTNode *node, Environment *env)
         idx += coords[i] * stride;
         stride *= lim;
     }
-    return obj.cellAt(idx);
+    const Value &v = obj.cellAt(idx);
+    return v.isUnset() ? Value::matrix(0, 0, ValueType::DOUBLE, engine_.mr_) : v;
 }
 
 keel::Array<Value> TreeWalker::cellBraceContents(const ASTNode *node, Environment *env)
@@ -798,24 +800,28 @@ keel::Array<Value> TreeWalker::cellBraceContents(const ASTNode *node, Environmen
         throw numkit::Error("Cell contents indexing requires a cell array");
     keel::Array<Value> out;
     keel::usize nidx = node->children.size() - 1;
+    auto readSlot = [&](keel::usize idx) -> Value {
+        const Value &v = obj.cellAt(idx);
+        return v.isUnset() ? Value::matrix(0, 0, ValueType::DOUBLE, engine_.mr_) : v;
+    };
     if (nidx == 1) {
         const ASTNode *sub = node->children[1].get();
         if (sub->type == NodeType::COLON_EXPR && sub->children.empty()) {
             out.reserve(obj.numel());
             for (keel::usize i = 0; i < obj.numel(); ++i)
-                out.push_back(obj.cellAt(i));
+                out.push_back(readSlot(i));
         } else {
             IndexContextGuard guard(indexContextStack_, {&obj, 0, 1});
             Value             idxv = execNode(sub, env);
             for (keel::usize id : Value::resolveIndices(idxv, obj.numel()))
-                out.push_back(obj.cellAt(id));
+                out.push_back(readSlot(id));
         }
     } else if (nidx == 2) {
         auto rowIdx = resolveIndex(node->children[1].get(), obj, 0, 2, env);
         auto colIdx = resolveIndex(node->children[2].get(), obj, 1, 2, env);
         for (keel::usize c : colIdx)
             for (keel::usize r : rowIdx)
-                out.push_back(obj.cellAt(obj.dims().sub2ind(r, c)));
+                out.push_back(readSlot(obj.dims().sub2ind(r, c)));
     } else {
         auto msg = keel::format("Cell CSL with {} indices not supported", nidx);
         throw numkit::Error(msg.c_str());

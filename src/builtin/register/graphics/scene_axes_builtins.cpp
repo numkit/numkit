@@ -1201,6 +1201,16 @@ void axis_scene_reg(keel::ArrayRef<Value> args, keel::usize nargout,
     const NodeId axId = resolveLeadingAxes(scene, args, idx);
 
     auto getLimVec = [&]() -> Value {
+        if (!scene.hasProperty(axId, "XLim") && scene.hasProperty(axId, "RLim")) {
+            const Value rl = scene.getProperty(axId, "RLim", mr);
+            const keel::f64 rmax = rl.numel() >= 2 ? rl.elemAsDouble(1) : 1.0;
+            Value v = Value::matrix(1, 4, ValueType::DOUBLE, mr);
+            v.doubleDataMut()[0] = -rmax;
+            v.doubleDataMut()[1] =  rmax;
+            v.doubleDataMut()[2] = -rmax;
+            v.doubleDataMut()[3] =  rmax;
+            return v;
+        }
         const Value xl = scene.getProperty(axId, "XLim", mr);
         const Value yl = scene.getProperty(axId, "YLim", mr);
         Value v = Value::matrix(1, 4, ValueType::DOUBLE, mr);
@@ -1219,6 +1229,18 @@ void axis_scene_reg(keel::ArrayRef<Value> args, keel::usize nargout,
     bool needsRecompute = false;
     for (keel::usize i = idx; i < args.size(); ++i) {
         if (args[i].isNumeric() && args[i].numel() >= 4) {
+            if (!scene.hasProperty(axId, "XLim") && scene.hasProperty(axId, "RLim")) {
+                const keel::f64 x0 = keel::abs(args[i].elemAsDouble(0));
+                const keel::f64 x1 = keel::abs(args[i].elemAsDouble(1));
+                const keel::f64 y0 = keel::abs(args[i].elemAsDouble(2));
+                const keel::f64 y1 = keel::abs(args[i].elemAsDouble(3));
+                const keel::f64 rmax = keel::max(keel::max(x0, x1), keel::max(y0, y1));
+                Value rl = Value::matrix(1, 2, ValueType::DOUBLE, mr);
+                rl.doubleDataMut()[0] = 0.0;
+                rl.doubleDataMut()[1] = rmax > 0.0 ? rmax : 1.0;
+                scene.setProperty(axId, "RLim", rl, mr);
+                continue;
+            }
             Value xl = Value::matrix(1, 2, ValueType::DOUBLE, mr);
             xl.doubleDataMut()[0] = args[i].elemAsDouble(0);
             xl.doubleDataMut()[1] = args[i].elemAsDouble(1);

@@ -206,19 +206,34 @@ void bsxfun_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value
     }
     keel::usize outR = keel::max(ar, br);
     keel::usize outC = keel::max(ac, bc);
-    auto res = Value::matrix(outR, outC, ValueType::DOUBLE, mr);
-    keel::f64 *outData = res.doubleDataMut();
+    Value res;
+    keel::f64 *outData = nullptr;
+    keel::u8 *outLog = nullptr;
     for (keel::usize c = 0; c < outC; ++c) {
         keel::usize acIdx = (ac == 1) ? 0 : c;
         keel::usize bcIdx = (bc == 1) ? 0 : c;
         for (keel::usize r = 0; r < outR; ++r) {
             keel::usize arIdx = (ar == 1) ? 0 : r;
             keel::usize brIdx = (br == 1) ? 0 : r;
-            Value elemA = Value::scalar(a.elemAsDouble(acIdx * ar + arIdx));
-            Value elemB = Value::scalar(b.elemAsDouble(bcIdx * br + brIdx));
+            Value elemA = a.isLogical() ? Value::logicalScalar(a.logicalData()[acIdx * ar + arIdx] != 0, mr)
+                                        : Value::scalar(a.elemAsDouble(acIdx * ar + arIdx), mr);
+            Value elemB = b.isLogical() ? Value::logicalScalar(b.logicalData()[bcIdx * br + brIdx] != 0, mr)
+                                        : Value::scalar(b.elemAsDouble(bcIdx * br + brIdx), mr);
             Value argsArr[2] = {elemA, elemB};
             Value callOut = ctx.engine->callFunctionHandle(fn, keel::ArrayRef<Value>(argsArr, 2));
-            outData[c * outR + r] = callOut.toScalar();
+            if (c == 0 && r == 0) {
+                if (callOut.isLogical()) {
+                    res = Value::matrix(outR, outC, ValueType::LOGICAL, mr);
+                    outLog = res.logicalDataMut();
+                } else {
+                    res = Value::matrix(outR, outC, ValueType::DOUBLE, mr);
+                    outData = res.doubleDataMut();
+                }
+            }
+            if (outLog != nullptr)
+                outLog[c * outR + r] = keel::as<keel::u8>(callOut.toScalar() != 0.0);
+            else
+                outData[c * outR + r] = callOut.toScalar();
         }
     }
     outs[0] = keel::move(res);

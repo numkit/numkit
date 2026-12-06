@@ -199,6 +199,9 @@ keel::Array<keel::usize> TreeWalker::resolveIndex(
         return indices;
     }
 
+    if (val.type() == ValueType::EMPTY)
+        return indices;
+
     if (val.isNumeric() || val.isChar()) {
         // Any numeric (double / single / int*) or char (code-point) index,
         // scalar OR array — read generically via elemAsDouble so A(int32(2))
@@ -761,6 +764,8 @@ void TreeWalker::execIndexedAssign(const ASTNode *lhs, const Value &rhs, Environ
         if (rhs.isScalar()) {
             keel::usize scalarIdx;
             if (tryResolveScalarIndex(lhs->children[1].get(), *var, 0, 1, env, scalarIdx)) {
+                if ((var->isUnset() || var->isDeleted()) && rhs.isCell())
+                    *var = Value::cell(0, 0, engine_.mr_);
                 var->ensureSize(scalarIdx, engine_.mr_);
                 var->elemSet(scalarIdx, rhs);
                 return;
@@ -789,6 +794,8 @@ void TreeWalker::execIndexedAssign(const ASTNode *lhs, const Value &rhs, Environ
             keel::usize ri, ci;
             if (tryResolveScalarIndex(lhs->children[1].get(), *var, 0, 2, env, ri)
                 && tryResolveScalarIndex(lhs->children[2].get(), *var, 1, 2, env, ci)) {
+                if ((var->isUnset() || var->isDeleted()) && rhs.isCell())
+                    *var = Value::cell(0, 0, engine_.mr_);
                 keel::usize needR = ri + 1, needC = ci + 1;
                 if (needR > var->dims().rows() || needC > var->dims().cols())
                     var->resize(keel::max(var->dims().rows(), needR),
@@ -831,8 +838,11 @@ void TreeWalker::execIndexedAssign(const ASTNode *lhs, const Value &rhs, Environ
         if (!rhs.isScalar() && rhs.numel() != target2D)
             throw numkit::Error(
                 "Unable to perform assignment because the left and right sides have a different number of elements");
-        if (maxR > curRows || maxC > curColDim)
+        if (maxR > curRows || maxC > curColDim) {
+            if ((var->isUnset() || var->isDeleted()) && rhs.isCell())
+                *var = Value::cell(0, 0, engine_.mr_);
             var->resize(maxR, maxC, engine_.mr_);
+        }
 
         const keel::usize finalRows = var->dims().rows();
         const keel::usize finalCols = var->dims().ndim() > 2
@@ -1251,16 +1261,20 @@ keel::Array<Value> TreeWalker::execCallMulti(const ASTNode *node, Environment *e
             auto indices = resolveIndex(node->children[1].get(), *cell, 0, 1, env);
             keel::Array<Value> out;
             out.reserve(indices.size());
-            for (keel::usize idx : indices)
-                out.push_back(cell->cellAt(idx));
+            for (keel::usize idx : indices) {
+                const Value &v = cell->cellAt(idx);
+                out.push_back(v.isUnset() ? Value::matrix(0, 0, ValueType::DOUBLE, engine_.mr_) : v);
+            }
             return out;
         } else if (nidx == 2) {
             auto rowIdx = resolveIndex(node->children[1].get(), *cell, 0, 2, env);
             auto colIdx = resolveIndex(node->children[2].get(), *cell, 1, 2, env);
             keel::Array<Value> out;
             for (keel::usize c : colIdx)
-                for (keel::usize r : rowIdx)
-                    out.push_back(cell->cellAt(cell->dims().sub2ind(r, c)));
+                for (keel::usize r : rowIdx) {
+                    const Value &v = cell->cellAt(cell->dims().sub2ind(r, c));
+                    out.push_back(v.isUnset() ? Value::matrix(0, 0, ValueType::DOUBLE, engine_.mr_) : v);
+                }
             return out;
         } else {
             auto msg = keel::format("Cell CSL with {} indices not supported", nidx);

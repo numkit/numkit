@@ -389,9 +389,14 @@ void Engine::popPropAccessor()
 
 void Engine::setCwd(keel::StringRef p)
 {
-    mFileReg_->mFileMissCache.clear();
-    bumpCallCacheEpoch();
+    const bool changed = (fsCtx_.cwd() != p);
     fsCtx_.setCwd(p);
+    if (changed) {
+        rehashMFiles();
+    } else {
+        mFileReg_->mFileMissCache.clear();
+        bumpCallCacheEpoch();
+    }
 }
 
 bool Engine::closeFile(keel::i32 fid)

@@ -3866,4 +3866,84 @@ TEST_P(FreadCharAndStackTest, UndefinedFunctionAndScriptCallStackOrigin)
     (void)keel::fs_remove_all(tmpDir.as_ref());
 }
 
+TEST_P(BuiltinTest, RfsTrackingCompatSuite)
+{
+    // 1. C{k} = [] stores empty double into cell k (not DELETE_ASSIGN).
+    eval("C = {10, 20, 30}; C{2} = []; s = struct(); s.L = cell(2, 1); s.L{1} = [];");
+    EXPECT_DOUBLE_EQ(evalScalar("numel(C);"), 3.0);
+    EXPECT_TRUE(evalBool("isempty(C{2})"));
+    EXPECT_DOUBLE_EQ(evalScalar("C{3};"), 30.0);
+    EXPECT_DOUBLE_EQ(evalScalar("numel(s.L);"), 2.0);
+    EXPECT_TRUE(evalBool("isempty(s.L{1})"));
+
+    // 2. Parenthesized cell slice assignment into unset variable & varargout(1) = {val}.
+    eval("function [d, varargout] = ospa_like(x)\n"
+         "  d = x * 2;\n"
+         "  if nargout == 2\n"
+         "    varargout(1) = {x + 5};\n"
+         "  elseif nargout == 3\n"
+         "    varargout(1) = {x + 5};\n"
+         "    varargout(2) = {x + 10};\n"
+         "  end\n"
+         "end\n"
+         "[d1, e1, e2] = ospa_like(7);\n"
+         "ed = {16}; ed(end+1:3) = {32};");
+    EXPECT_DOUBLE_EQ(evalScalar("d1;"), 14.0);
+    EXPECT_DOUBLE_EQ(evalScalar("e1;"), 12.0);
+    EXPECT_DOUBLE_EQ(evalScalar("e2;"), 17.0);
+    EXPECT_DOUBLE_EQ(evalScalar("numel(ed);"), 3.0);
+    EXPECT_DOUBLE_EQ(evalScalar("ed{3};"), 32.0);
+
+    // 3. Unassigned cell elements behave as 0x0 double in max/min, comparisons, & indexing.
+    eval("tl = cell(3, 1); tl{2} = [1 4 2]; hit = 0; kd = zeros(4, 1);\n"
+         "for k = 1:3\n"
+         "  if max(tl{k}) > 2\n"
+         "    hit = hit + k;\n"
+         "  end\n"
+         "  kd(tl{k}) = k;\n"
+         "end\n"
+         "emp_sub = kd(tl{1});");
+    EXPECT_DOUBLE_EQ(evalScalar("hit;"), 2.0);
+    EXPECT_DOUBLE_EQ(evalScalar("kd(4);"), 2.0);
+    EXPECT_TRUE(evalBool("isempty(emp_sub)"));
+
+    // 4. PolarAxes supports axis([-R R 0 R]) and v = axis().
+    eval("fig = figure('Visible', 'off'); polar([0 pi/2], [1 5], 'k-'); axis([-10 10 0 10]); lims = axis(); close(fig);");
+    EXPECT_DOUBLE_EQ(evalScalar("lims(2);"), 10.0);
+    EXPECT_DOUBLE_EQ(evalScalar("lims(4);"), 10.0);
+
+    // 5. cumsum strict monotonicity on positive weights + 3-arg histc(x, edges, dim).
+    eval("p = [4.60277, 1.72638, -4.64431, 45.9208, 104.77, 71.2545];\n"
+         "ts = exp(-p(:));\n"
+         "edg = [0; cumsum(ts) / sum(ts)];\n"
+         "[cnt, bidx] = histc(0.5, edg, 1);");
+    EXPECT_TRUE(evalBool("all(diff(edg) >= 0)"));
+    EXPECT_DOUBLE_EQ(evalScalar("size(cnt, 1);"), 7.0);
+    EXPECT_DOUBLE_EQ(evalScalar("bidx;"), 3.0);
+
+    // 6. assignmentoptimal rectangular Munkres with Inf forbidden edges.
+    eval("[asgn, cst] = assignmentoptimal([10 Inf 5; 2 3 Inf; Inf 1 4]);\n"
+         "[asgn_inf, cst_inf] = assignmentoptimal([Inf Inf; Inf Inf]);");
+    EXPECT_TRUE(evalBool("isequal(asgn, [3; 1; 2])"));
+    EXPECT_DOUBLE_EQ(evalScalar("cst;"), 8.0);
+    EXPECT_TRUE(evalBool("isequal(asgn_inf, [0; 0])"));
+    EXPECT_DOUBLE_EQ(evalScalar("cst_inf;"), 0.0);
+    EXPECT_THROW(eval("assignmentoptimal([1 -2; 3 4]);"), numkit::Error);
+
+    // 7. bsxfun(@xor, ...) returns LOGICAL + min/max(..., 'includenan') propagates NaN.
+    eval("bx = bsxfun(@xor, [true; false], [true false]);\n"
+         "mn_inc = min(100, [3 NaN], 'includenan');\n"
+         "mn_om  = min(100, [3 NaN], 'omitnan');");
+    EXPECT_TRUE(evalBool("islogical(bx)"));
+    EXPECT_TRUE(evalBool("isequal(bx, [false true; true false])"));
+    EXPECT_TRUE(evalBool("isnan(mn_inc(2))"));
+    EXPECT_DOUBLE_EQ(evalScalar("mn_om(2);"), 100.0);
+
+    // 8. mtimes scalar x shaped-empty (0xN, Mx0, 0x0) preserves empty dims without crash.
+    eval("e02 = 2.0 * zeros(0, 2); e20 = zeros(2, 0) * 3.0; e00 = 5.0 * [];");
+    EXPECT_TRUE(evalBool("isequal(size(e02), [0 2])"));
+    EXPECT_TRUE(evalBool("isequal(size(e20), [2 0])"));
+    EXPECT_TRUE(evalBool("isequal(size(e00), [0 0])"));
+}
+
 INSTANTIATE_DUAL(FreadCharAndStackTest);

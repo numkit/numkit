@@ -258,13 +258,15 @@ bool VM::execIndexSet1DSlow(const Instruction &I, Value *R,
                 dst.setField(i, name, rhs.field(name));
             return false;
         }
-        if (rhs.isScalar() && !rhs.isComplex()
+        if ((rhs.isDoubleScalar() || (rhs.isScalar() && rhs.isNumeric() && !rhs.isComplex()))
             && i == dst.numel()
             && dst.heapRefCount() == 1
             && (dst.isEmpty() || (dst.isHeapDouble() && dst.dims().rows() == 1))) {
             dst.appendScalar(rhs.toScalar(), engine_.mr_);
             return false;
         }
+        if ((dst.isUnset() || dst.isDeleted()) && rhs.isCell())
+            dst = Value::cell(0, 0, engine_.mr_);
         if (rhs.isScalar() && (dst.isEmpty() || dst.isScalar() || i >= dst.numel()))
             dst.ensureSize(i, engine_.mr_);
         dst.elemSet(i, rhs);
@@ -373,8 +375,11 @@ bool VM::execIndexSet2DValues(keel::u16 dstReg, const Value &ri, const Value &ci
         const keel::usize propC = keel::max(curColDim, maxC);
         const keel::usize targetCnt =
             (riIsColon ? propR : rowIds.count) * (ciIsColon ? propC : colIds.count);
-        if (val.isScalar() || val.numel() == targetCnt)
+        if (val.isScalar() || val.numel() == targetCnt) {
+            if ((R[dstReg].isUnset() || R[dstReg].isDeleted()) && val.isCell())
+                R[dstReg] = Value::cell(0, 0, engine_.mr_);
             R[dstReg].resize(maxR, maxC, engine_.mr_);
+        }
     }
 
     const keel::usize finalRows = R[dstReg].dims().rows();
@@ -462,8 +467,11 @@ bool VM::execIndexSetND(const Instruction &I, Value *R,
                             val.dims(), val.isScalar(), val.isEmpty(),
                             colons3, counts3, 3, need3);
         if (need3[0] > R[I.a].dims().rows() || need3[1] > R[I.a].dims().cols()
-            || need3[2] > R[I.a].dims().pages())
+            || need3[2] > R[I.a].dims().pages()) {
+            if ((R[I.a].isUnset() || R[I.a].isDeleted()) && val.isCell())
+                R[I.a] = Value::cell(0, 0, engine_.mr_);
             R[I.a].resize3d(need3[0], need3[1], need3[2], engine_.mr_);
+        }
 
         R[I.a].indexSet3D(rowIds.data(),
                           riColon ? R[I.a].dims().rows() : rowIds.count,
@@ -513,8 +521,11 @@ bool VM::execIndexSetND(const Instruction &I, Value *R,
     bool grow = (newNd > curNd);
     for (keel::i32 i = 0; i < curNd && !grow; ++i)
         if (need[keel::as<keel::usize>(i)] > R[I.a].dims().dim(i)) grow = true;
-    if (grow)
+    if (grow) {
+        if ((R[I.a].isUnset() || R[I.a].isDeleted()) && val.isCell())
+            R[I.a] = Value::cell(0, 0, engine_.mr_);
         R[I.a].resizeND(need.data(), newNd, engine_.mr_);
+    }
 
     keel::SmallArray<const keel::usize *, 8> idxPtrs(ndu, engine_.mr_);
     keel::SmallArray<keel::usize, 8> idxCounts(ndu, engine_.mr_);

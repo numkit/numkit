@@ -657,9 +657,9 @@ ASTNodePtr Parser::parseExpressionStatement()
         }
 
         // FIX #12: Distinguish `A(idx) = []` (delete elements, only when `[]`
-        // is the entire RHS expression) from `x = []` / `x = []'` (normal
-        // expression assignment handled by parseExpression()).
-        bool isIndexedLhs = (expr->type == NodeType::CALL || expr->type == NodeType::CELL_INDEX);
+        // is the entire RHS expression) from `x = []`, `x = []'`, or `C{k} = []`
+        // (normal expression / cell-content assignment handled by parseExpression()).
+        bool isIndexedLhs = (expr->type == NodeType::CALL);
         if (isIndexedLhs && check(TokenType::LBRACKET) && peekToken(1).type == TokenType::RBRACKET) {
             TokenType afterEmpty = peekToken(2).type;
             if (afterEmpty == TokenType::SEMICOLON || afterEmpty == TokenType::COMMA

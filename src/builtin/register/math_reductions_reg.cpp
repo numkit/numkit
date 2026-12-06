@@ -1020,6 +1020,65 @@ Value toLinearMaxMinIndex(const Value &idx, const Value &a0,
     return out;
 }
 
+template <bool IsMax>
+Value binaryIncludeNanReal(const Value &a, const Value &b, keel::Allocator *mr)
+{
+    Value r = IsMax ? max(a, b, mr) : min(a, b, mr);
+    if (a.isComplex() || b.isComplex())
+        return r;
+    if ((a.type() != ValueType::DOUBLE && a.type() != ValueType::SINGLE)
+        && (b.type() != ValueType::DOUBLE && b.type() != ValueType::SINGLE))
+        return r;
+    // Propagate NaNs from either operand when 'includenan' was explicitly requested.
+    const auto &od = r.dims();
+    const keel::usize total = r.numel();
+    if (total == 0u)
+        return r;
+    auto hasNanAt = [](const Value &v, const Dims &outDims, keel::usize lin) -> bool {
+        if (v.type() != ValueType::DOUBLE && v.type() != ValueType::SINGLE)
+            return false;
+        if (v.isScalar())
+            return keel::is_nan(v.toScalar());
+        if (v.dims() == outDims) {
+            return (v.type() == ValueType::DOUBLE)
+                ? keel::is_nan(v.doubleData()[lin])
+                : keel::is_nan(v.singleData()[lin]);
+        }
+        keel::usize rem = lin;
+        keel::usize off = 0u;
+        keel::usize stride = 1u;
+        const keel::i32 nd = outDims.ndim();
+        for (keel::i32 d = 0; d < nd; ++d) {
+            const keel::usize osz = outDims.dim(d);
+            const keel::usize coord = (osz > 0u) ? (rem % osz) : 0u;
+            rem = (osz > 0u) ? (rem / osz) : 0u;
+            const keel::usize vsz = (d < v.dims().ndim()) ? v.dims().dim(d) : 1u;
+            if (vsz > 1u)
+                off += coord * stride;
+            stride *= vsz;
+        }
+        return (v.type() == ValueType::DOUBLE)
+            ? keel::is_nan(v.doubleData()[off])
+            : keel::is_nan(v.singleData()[off]);
+    };
+    if (r.type() == ValueType::DOUBLE) {
+        keel::f64 *dst = r.doubleDataMut();
+        const keel::f64 qnan = keel::Limits<keel::f64>::quiet_nan();
+        for (keel::usize i = 0u; i < total; ++i) {
+            if (hasNanAt(a, od, i) || hasNanAt(b, od, i))
+                dst[i] = qnan;
+        }
+    } else if (r.type() == ValueType::SINGLE) {
+        keel::f32 *dst = r.singleDataMut();
+        const keel::f32 qnan = keel::Limits<keel::f32>::quiet_nan();
+        for (keel::usize i = 0u; i < total; ++i) {
+            if (hasNanAt(a, od, i) || hasNanAt(b, od, i))
+                dst[i] = qnan;
+        }
+    }
+    return r;
+}
+
 } // namespace
 
 void max_reg(keel::ArrayRef<Value> args, keel::usize nargout, keel::MutArrayRef<Value> outs, CallContext &ctx)
@@ -1039,7 +1098,7 @@ void max_reg(keel::ArrayRef<Value> args, keel::usize nargout, keel::MutArrayRef<
         // Elementwise max(A, B) — single-return form. NaN-aware variant
         // when 'omitnan' was passed.
         const Value a1 = args[1].isChar() ? toDoubleValue(args[1], mr) : args[1];
-        outs[0] = omitNan ? maxOmitNanBinary(a0, a1, mr) : max(a0, a1, mr);
+        outs[0] = omitNan ? maxOmitNanBinary(a0, a1, mr) : binaryIncludeNanReal<true>(a0, a1, mr);
         return;
     }
     // max(A, [], 'all'[, 'linear']) — reduce over EVERY element. Flatten to
@@ -1103,7 +1162,7 @@ void min_reg(keel::ArrayRef<Value> args, keel::usize nargout, keel::MutArrayRef<
     const Value a0 = args[0].isChar() ? toDoubleValue(args[0], mr) : args[0];
     if (n >= 2 && !args[1].isEmpty()) {
         const Value a1 = args[1].isChar() ? toDoubleValue(args[1], mr) : args[1];
-        outs[0] = omitNan ? minOmitNanBinary(a0, a1, mr) : min(a0, a1, mr);
+        outs[0] = omitNan ? minOmitNanBinary(a0, a1, mr) : binaryIncludeNanReal<false>(a0, a1, mr);
         return;
     }
     // min(A, [], 'all'[, 'linear']) — reduce over every element (see max_reg).

@@ -366,6 +366,15 @@ void matchpairs_reg(keel::ArrayRef<Value> args, keel::usize nargout,
     if (nargout > 2) outs[2] = keel::move(r.uC);
 }
 
+void assignmentoptimal_reg(keel::ArrayRef<Value> args, keel::usize nargout,
+                           keel::MutArrayRef<Value> outs, CallContext &ctx)
+{
+    argcheck::checkNargin(args.size(), 1, 1, "assignmentoptimal");
+    auto r = assignmentoptimal(args[0], ctx.engine->allocator());
+    outs[0] = keel::move(r.assignment);
+    if (nargout > 1) outs[1] = keel::move(r.cost);
+}
+
 void dsearchn_reg(keel::ArrayRef<Value> args, keel::usize nargout,
                   keel::MutArrayRef<Value> outs, CallContext &ctx)
 {

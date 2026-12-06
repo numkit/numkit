@@ -59,6 +59,7 @@ void ismembertol_reg(keel::ArrayRef<Value>, keel::usize, keel::MutArrayRef<Value
 void linspace_reg(keel::ArrayRef<Value>, keel::usize, keel::MutArrayRef<Value>, CallContext&);
 void log1p_reg(keel::ArrayRef<Value>, keel::usize, keel::MutArrayRef<Value>, CallContext&);
 void logspace_reg(keel::ArrayRef<Value>, keel::usize, keel::MutArrayRef<Value>, CallContext&);
+void assignmentoptimal_reg(keel::ArrayRef<Value>, keel::usize, keel::MutArrayRef<Value>, CallContext&);
 void matchpairs_reg(keel::ArrayRef<Value>, keel::usize, keel::MutArrayRef<Value>, CallContext&);
 void max_reg(keel::ArrayRef<Value>, keel::usize, keel::MutArrayRef<Value>, CallContext&);
 void mean_reg(keel::ArrayRef<Value>, keel::usize, keel::MutArrayRef<Value>, CallContext&);
@@ -803,6 +804,7 @@ void register_datafun(Engine &engine) {
     engine.registerFunction("griddata",   &::numkit::builtin::detail::griddata_reg);
     engine.registerFunction("griddatan",  &::numkit::builtin::detail::griddatan_reg);
     engine.registerFunction("matchpairs", &::numkit::builtin::detail::matchpairs_reg);
+    engine.registerFunction("assignmentoptimal", &::numkit::builtin::detail::assignmentoptimal_reg);
     engine.registerFunction("findgroups", &::numkit::builtin::detail::findgroups_reg);
     engine.registerFunction("splitapply", &::numkit::builtin::detail::splitapply_reg);
     engine.registerFunction("groupcounts",&::numkit::builtin::detail::groupcounts_reg);

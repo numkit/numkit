@@ -425,9 +425,18 @@ void histc_reg(keel::ArrayRef<Value> args, keel::usize nargout, keel::MutArrayRe
     argcheck::checkNargin(args.size(), 1, 3, "histc");
     argcheck::checkNargin(args.size(), 2, 3, "histc");
     auto *mr = ctx.engine->allocator();
-    outs[0] = histc(args[0], args[1], mr);
+    if (args.size() >= 3) {
+        const keel::i32 dim = argcheck::dimArg(args[2], "histc");
+        outs[0] = histc(args[0], args[1], dim, mr);
+    } else {
+        outs[0] = histc(args[0], args[1], mr);
+    }
     if (nargout > 1) {
         const Value &x = args[0], &edges = args[1];
+        if (x.isEmpty()) {
+            outs[1] = createLike(x, ValueType::DOUBLE, mr);
+            return;
+        }
         const keel::usize nE = edges.numel();
         const keel::f64 *e = edges.doubleData();
         Value binOut = createLike(x, ValueType::DOUBLE, mr);
