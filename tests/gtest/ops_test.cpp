@@ -287,6 +287,22 @@ TEST_F(OpsTest, StageC3TransposeGemmSingleBlasPagemtimesAndComplexReduce) {
         "D = dot(Z(:,:,1), Z(:,:,2)); Dref = sum(conj(Z(:,:,1)) .* Z(:,:,2), 1); "
         "max([max(abs(S2(:) - Sref(:))), max(abs(M2(:) - Sref(:)/32)), max(abs(D(:) - Dref(:)))])");
     EXPECT_LT(cxRed.toScalar(), 1e-12);
+
+    // 5. Tall-skinny K-split parallel GEMM (M, N <= 64, K >= 1024) for double, single, and complex
+    Value kSplitChk = engine->eval(
+        "rng(19); "
+        "Ak = complex(randn(2300, 32), randn(2300, 32)); "
+        "Bk = complex(randn(2300, 24), randn(2300, 24)); "
+        "G1 = Ak.' * Bk; G1ref = Ak(1:1000,:).' * Bk(1:1000,:) + Ak(1001:end,:).' * Bk(1001:end,:); "
+        "G2 = Ak' * Bk;  G2ref = Ak(1:1000,:)' * Bk(1:1000,:) + Ak(1001:end,:)' * Bk(1001:end,:); "
+        "Cacc = complex(ones(32, 24), -ones(32, 24)); Cref = Cacc + G1ref; Cacc = Cacc + Ak.' * Bk; "
+        "Ad = real(Ak); Bd = real(Bk); Gd = (Ad.') * Bd; "
+        "Gdref = Ad(1:1000,:).' * Bd(1:1000,:) + Ad(1001:end,:).' * Bd(1001:end,:); "
+        "As = single(Ad); Bs = single(Bd); Gs = (As.') * Bs; "
+        "double(max([max(abs(G1(:) - G1ref(:))), max(abs(G2(:) - G2ref(:))), "
+        "            max(abs(Cacc(:) - Cref(:))), max(abs(Gd(:) - Gdref(:)))]) < 1e-10 "
+        "       && max(abs(Gs(:) - single(Gdref(:)))) < 2e-3)");
+    EXPECT_DOUBLE_EQ(kSplitChk.toScalar(), 1.0);
 }
 
 TEST_F(OpsTest, StageC4ComplexInPlaceFmaAndFusedRules) {
