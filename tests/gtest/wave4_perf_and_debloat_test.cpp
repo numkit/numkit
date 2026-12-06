@@ -800,6 +800,54 @@ TEST_P(Wave4PerfTest, Stage2ParallelRadixSortAccumAndMedianParity) {
     EXPECT_DOUBLE_EQ(getVar("med_ok"), 1.0);
 }
 
+TEST_P(Wave4PerfTest, Stage3Parallel2DReductionsBroadcastAndFusionParity) {
+    const char *script = R"(
+        function [s1, s2, sq2, eq, bl, u8a, u16c, u16s, lsum2, m2] = run_s3(X, B, M, w1, w2)
+            s1  = sum(X .* M, 1);
+            s2  = sum(X .* M, 2);
+            sq2 = sum((X .^ 2) .* M, 2);
+            eq  = min(max(X ./ B - 1, -1), 1) .* 32767.5;
+            bl  = (X .* w1 + eq .* w2) ./ (w1 + w2);
+            nv  = min(max((X - 10) ./ max(500 - 10, 1), 0), 1);
+            u8a = uint8(255 * (1 - nv));
+            u16c = uint16(floor(min(max(X * 100, 0), 65535)));
+            u16s = uint16(floor(bl - min(bl(:))));
+            lsum2 = sum(X > 250, 2);
+            m2 = mean(X, 2);
+        end
+        idx = reshape(1:(263*311), 263, 311);
+        X = mod(idx * 17 + 5, 600);
+        B = mod(idx * 13 + 7, 500) + 1;
+        M = double(X > 100);
+        w1 = (1:263).' * 0.5;
+        w2 = (263:-1:1).' * 0.25 + 1;
+        [s1, s2, sq2, eq, bl, u8a, u16c, u16s, lsum2, m2] = run_s3(X, B, M, w1, w2);
+    )";
+
+    engine.setFusion(true);
+    engine.resetFusionHits();
+    eval(script);
+    EXPECT_GE(engine.fusionHits(), static_cast<keel::usize>(8));
+    eval(R"(
+        f_s1 = s1; f_s2 = s2; f_sq2 = sq2; f_eq = eq; f_bl = bl;
+        f_u8a = u8a; f_u16c = u16c; f_u16s = u16s; f_lsum2 = lsum2; f_m2 = m2;
+        clear run_s3;
+    )");
+
+    engine.setFusion(false);
+    eval(script);
+    engine.setFusion(true);
+
+    eval(R"(
+        exact_ok = isequal(f_s1, s1) && isequal(f_s2, s2) && isequal(f_sq2, sq2) && ...
+                   isequal(f_eq, eq) && isequal(f_bl, bl) && isequal(f_u8a, u8a) && ...
+                   isequal(f_u16c, u16c) && isequal(f_u16s, u16s) && ...
+                   isequal(f_lsum2, sum(double(X > 250), 2)) && ...
+                   max(abs(f_m2 - sum(X, 2) / 311)) == 0;
+    )");
+    EXPECT_DOUBLE_EQ(getVar("exact_ok"), 1.0);
+}
+
 INSTANTIATE_DUAL(Wave4PerfTest);
 
 } // namespace

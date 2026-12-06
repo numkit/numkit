@@ -87,6 +87,46 @@ const ASTNode *calleeName(const ASTNode *node) {
     return callee->type == NodeType::IDENTIFIER ? callee : nullptr;
 }
 
+// Pure scalar/array subexpression safe to pre-evaluate once into a register for FUSE_EWISE
+// (leaves, pure arithmetic, x(:), and pure math/reduction builtins like max/min/abs/sum).
+bool isPureScalarOrFusableSubexpr(const ASTNode *n, keel::i32 depth = 0) {
+    if (!n || depth > 8) return false;
+    if (isPureLeaf(n)) return true;
+    if (n->type == NodeType::UNARY_OP && n->children.size() == 1) {
+        const auto &op = n->strValue;
+        if (op == "-" || op == "+" || op == "'" || op == ".'")
+            return isPureScalarOrFusableSubexpr(n->children[0].get(), depth + 1);
+        return false;
+    }
+    if (n->type == NodeType::BINARY_OP && n->children.size() == 2) {
+        const auto &op = n->strValue;
+        if (op == "+" || op == "-" || op == "*" || op == ".*" || op == "/" || op == "./")
+            return isPureScalarOrFusableSubexpr(n->children[0].get(), depth + 1)
+                && isPureScalarOrFusableSubexpr(n->children[1].get(), depth + 1);
+        return false;
+    }
+    if (n->type == NodeType::INDEX && n->children.size() == 2 &&
+        n->children[1]->type == NodeType::COLON_EXPR && n->children[1]->children.empty())
+        return isPureLeaf(n->children[0].get());
+    if (n->type == NodeType::CALL && !n->children.empty()) {
+        if (n->children.size() == 2 && n->children[1]->type == NodeType::COLON_EXPR &&
+            n->children[1]->children.empty())
+            return isPureLeaf(n->children[0].get());
+        const ASTNode *fn = calleeName(n);
+        if (!fn) return false;
+        const auto &s = fn->strValue;
+        if (s == "max" || s == "min" || s == "abs" || s == "sqrt" ||
+            s == "floor" || s == "ceil" || s == "fix" || s == "round" ||
+            s == "sum" || s == "mean" || s == "numel" || s == "length" || s == "eps") {
+            for (keel::usize k = 1; k < n->children.size(); ++k)
+                if (!isPureScalarOrFusableSubexpr(n->children[k].get(), depth + 1))
+                    return false;
+            return true;
+        }
+    }
+    return false;
+}
+
 // node iff it is a binary operator `op` with two children, else null.
 const ASTNode *asBinOp(const ASTNode *node, const char *op) {
     if (node->type == NodeType::BINARY_OP && node->children.size() == 2 &&
@@ -210,15 +250,34 @@ keel::Optional<ClampShape> peelClamp(const ASTNode *node, bool minOuter) {
     const ASTNode *o = calleeName(node);
     if (!o || o->strValue != outerFn || node->children.size() != 3)
         return keel::kNullOpt;
-    const ASTNode *innerCall = node->children[2].get();
-    const ASTNode *ic = calleeName(innerCall);
-    if (!ic || ic->strValue != innerFn || innerCall->children.size() != 3)
+    const ASTNode *o1 = node->children[1].get();
+    const ASTNode *o2 = node->children[2].get();
+    const ASTNode *ic2 = calleeName(o2);
+    const ASTNode *ic1 = calleeName(o1);
+    const ASTNode *innerCall = nullptr;
+    const ASTNode *boundO = nullptr;
+    if (ic2 && ic2->strValue == innerFn && o2->children.size() == 3) {
+        innerCall = o2;
+        boundO = o1;
+    } else if (ic1 && ic1->strValue == innerFn && o1->children.size() == 3) {
+        innerCall = o1;
+        boundO = o2;
+    } else {
         return keel::kNullOpt;
-    // outer = OUTER(boundO, INNER(boundI, x)); max-outer → boundO=lo, boundI=hi;
-    // min-outer → boundO=hi, boundI=lo.
-    const ASTNode *boundO = node->children[1].get();
-    const ASTNode *boundI = innerCall->children[1].get();
-    const ASTNode *x = innerCall->children[2].get();
+    }
+    const ASTNode *i1 = innerCall->children[1].get();
+    const ASTNode *i2 = innerCall->children[2].get();
+    const ASTNode *boundI = i1;
+    const ASTNode *x = i2;
+    // If i1 is a compound expression (or an identifier while i2 is a literal), i1 is `x`!
+    if (!isPureLeaf(i1) && isPureScalarOrFusableSubexpr(i2)) {
+        x = i1;
+        boundI = i2;
+    } else if (isPureLeaf(i1) && isPureLeaf(i2) &&
+               i1->type == NodeType::IDENTIFIER && i2->type != NodeType::IDENTIFIER) {
+        x = i1;
+        boundI = i2;
+    }
     return ClampShape{minOuter ? boundI : boundO, minOuter ? boundO : boundI, x};
 }
 
@@ -226,26 +285,36 @@ keel::Optional<keel::Array<const ASTNode *>> matchClamp(const ASTNode *node,
                                                         bool minOuter) {
     auto cs = peelClamp(node, minOuter);
     if (!cs) return keel::kNullOpt;
-    if (!isPureLeaf(cs->lo) || !isPureLeaf(cs->hi) || !isPureLeaf(cs->inner))
+    if (!isPureScalarOrFusableSubexpr(cs->lo) || !isPureScalarOrFusableSubexpr(cs->hi) || !isPureLeaf(cs->inner))
         return keel::kNullOpt;
     return keel::Array<const ASTNode *>{cs->inner, cs->lo, cs->hi};
 }
 
 // Fast path for a real-double array x and real-double scalar lo/hi. Bit-
 // identical to the matched clamp spelling; declines (false → fall back) else.
+// Also handles `min(max(x_var, lo_var), hi_var)` when both inner args were identifiers!
 bool execClamp(const Value *ops, keel::usize n, Value &out,
                keel::Allocator *mr, bool minOuter) {
     if (n != 3) return false;
-    const Value &x = ops[0], &lo = ops[1], &hi = ops[2];
-    if (x.type() != ValueType::DOUBLE || x.isComplex()) return false;
-    const keel::usize N = x.numel();
-    if (N < kFusionMinElems) return false;
-    if (!isRealDoubleScalar(lo) || !isRealDoubleScalar(hi)) return false;
+    const Value *xPtr = nullptr;
+    const Value *loPtr = nullptr;
+    const Value *hiPtr = nullptr;
+    if (isFusibleArray(ops[0]) && isRealDoubleScalar(ops[1]) && isRealDoubleScalar(ops[2])) {
+        xPtr = &ops[0]; loPtr = &ops[1]; hiPtr = &ops[2];
+    } else if (minOuter && isRealDoubleScalar(ops[0]) && isFusibleArray(ops[1]) && isRealDoubleScalar(ops[2])) {
+        // Inner max(x_var, lo_var) had two identifiers so peelClamp placed x_var into cs->lo!
+        xPtr = &ops[1]; loPtr = &ops[0]; hiPtr = &ops[2];
+    } else if (!minOuter && isRealDoubleScalar(ops[0]) && isRealDoubleScalar(ops[1]) && isFusibleArray(ops[2])) {
+        // Inner min(x_var, hi_var) had two identifiers so peelClamp placed x_var into cs->hi!
+        xPtr = &ops[2]; loPtr = &ops[0]; hiPtr = &ops[1];
+    } else {
+        return false;
+    }
 
-    allocOrStealFused(out, x, ValueType::DOUBLE, mr);
+    allocOrStealFused(out, *xPtr, ValueType::DOUBLE, mr);
     auto kernel = minOuter ? ops::fusedAffineClampMinOuter : ops::fusedAffineClamp;
-    kernel(x.doubleData(), 1.0, 0.0, lo.toScalar(), hi.toScalar(),
-           out.doubleDataMut(), N);
+    kernel(xPtr->doubleData(), 1.0, 0.0, loPtr->toScalar(), hiPtr->toScalar(),
+           out.doubleDataMut(), xPtr->numel());
     return true;
 }
 
@@ -496,6 +565,14 @@ bool execShiftScale(const Value *ops, keel::usize n, Value &out,
         else
             ops::fusedShiftScaleMul(A.doubleData(), B.toScalar(), s.toScalar(),
                                     out.doubleDataMut(), A.numel());
+        return true;
+    }
+    // Reversed `(c - x) .* s` / `s .* (c - x)` (e.g. `255 * (1 - nv)`):
+    if (!isDiv && isRealDoubleScalar(A) && B.type() == ValueType::DOUBLE &&
+        !B.isComplex() && B.numel() >= kFusionMinElems && isRealDoubleScalar(s)) {
+        allocOrStealFused(out, B, ValueType::DOUBLE, mr);
+        ops::fusedRevShiftScaleMul(B.doubleData(), A.toScalar(), s.toScalar(),
+                                   out.doubleDataMut(), B.numel());
         return true;
     }
     // complex: (z - c) .* s / (z - c) ./ d, z complex array, c/s/d real or complex.
@@ -861,12 +938,13 @@ constexpr InnerKind kInnerKindsNoShiftSub[] = {
 // routes to the dedicated fusedUnaryShiftDiv / fusedTransShiftDiv kernels.
 
 // `(A-B)./d` → [A,B,d]; `x./d` → [x,d]. `/` accepted (scalar d ≡ `./`).
+// Also accepts pure scalar expressions for `d` (such as `max(hi - lo, 1)`).
 keel::Optional<keel::Array<const ASTNode *>> matchDivArg(const ASTNode *node) {
     const ASTNode *div = asBinOp(node, "./");
     if (!div) div = asBinOp(node, "/");
     if (!div) return keel::kNullOpt;
     const ASTNode *dd = div->children[1].get();
-    if (!isPureLeaf(dd)) return keel::kNullOpt;
+    if (!isPureScalarOrFusableSubexpr(dd)) return keel::kNullOpt;
     const ASTNode *left = div->children[0].get();
     if (const ASTNode *s = asPureSub(left))
         return keel::Array<const ASTNode *>{s->children[0].get(),
@@ -1605,6 +1683,319 @@ bool execRealSumConjMul(const Value *ops, keel::usize n, Value &out, keel::Alloc
     return false;
 }
 
+// ---- Stage 3: sum(A.*B, dim), sum((A.^2).*B, dim), ratio-clamp-scale,
+//               2D broadcast blend, and direct uint8 / uint16 narrowing ------
+
+// Match `sum((A.^2) .* B [, dim])` or `sum(B .* (A.^2) [, dim])`.
+keel::Optional<keel::Array<const ASTNode *>> matchSqMulSumDim(const ASTNode *node) {
+    const ASTNode *sumCallee = calleeName(node);
+    if (!sumCallee || sumCallee->strValue != "sum") return keel::kNullOpt;
+    if (node->children.size() != 2 && node->children.size() != 3)
+        return keel::kNullOpt;
+    const ASTNode *prod = asBinOp(node->children[1].get(), ".*");
+    if (!prod) return keel::kNullOpt;
+    const ASTNode *lhs = prod->children[0].get();
+    const ASTNode *rhs = prod->children[1].get();
+    const ASTNode *aNode = nullptr;
+    const ASTNode *bNode = nullptr;
+    if (const ASTNode *sqL = asSquare(lhs)) {
+        aNode = sqL;
+        bNode = rhs;
+    } else if (const ASTNode *sqR = asSquare(rhs)) {
+        aNode = sqR;
+        bNode = lhs;
+    } else {
+        return keel::kNullOpt;
+    }
+    if (!isPureScalarOrFusableSubexpr(aNode) || !isPureScalarOrFusableSubexpr(bNode))
+        return keel::kNullOpt;
+    if (node->children.size() == 3) {
+        const ASTNode *dimNode = node->children[2].get();
+        if (!isPureLeaf(dimNode)) return keel::kNullOpt;
+        return keel::Array<const ASTNode *>{aNode, bNode, dimNode};
+    }
+    return keel::Array<const ASTNode *>{aNode, bNode};
+}
+
+// Match `sum(A .* B [, dim])`.
+keel::Optional<keel::Array<const ASTNode *>> matchMulSumDim(const ASTNode *node) {
+    const ASTNode *sumCallee = calleeName(node);
+    if (!sumCallee || sumCallee->strValue != "sum") return keel::kNullOpt;
+    if (node->children.size() != 2 && node->children.size() != 3)
+        return keel::kNullOpt;
+    const ASTNode *prod = asBinOp(node->children[1].get(), ".*");
+    if (!prod) return keel::kNullOpt;
+    const ASTNode *aNode = prod->children[0].get();
+    const ASTNode *bNode = prod->children[1].get();
+    if (!isPureScalarOrFusableSubexpr(aNode) || !isPureScalarOrFusableSubexpr(bNode))
+        return keel::kNullOpt;
+    if (node->children.size() == 3) {
+        const ASTNode *dimNode = node->children[2].get();
+        if (!isPureLeaf(dimNode)) return keel::kNullOpt;
+        return keel::Array<const ASTNode *>{aNode, bNode, dimNode};
+    }
+    return keel::Array<const ASTNode *>{aNode, bNode};
+}
+
+bool execMulSumDim(const Value *ops, keel::usize n, Value &out,
+                   keel::Allocator *mr, bool squareA) {
+    if (n != 2 && n != 3) return false;
+    const Value &a = ops[0], &b = ops[1];
+    if (a.type() != ValueType::DOUBLE || b.type() != ValueType::DOUBLE) return false;
+    if (a.isComplex() || b.isComplex()) return false;
+    if (a.isEmpty() || b.isEmpty() || a.dims() != b.dims()) return false;
+    if (a.dims().is3D() || a.dims().ndim() != 2 || a.numel() < kFusionMinElems) return false;
+
+    const keel::usize R = a.dims().rows();
+    const keel::usize C = a.dims().cols();
+    keel::i32 dim = 1;
+    if (n == 3) {
+        if (!isRealDoubleScalar(ops[2])) return false;
+        const keel::f64 dv = ops[2].toScalar();
+        if (dv == 1.0) dim = 1;
+        else if (dv == 2.0) dim = 2;
+        else return false;
+    } else {
+        dim = (R > 1) ? 1 : ((C > 1) ? 2 : 1);
+    }
+
+    if (dim == 1) {
+        if (C == 1) {
+            keel::f64 s = 0.0;
+            if (squareA) ops::fusedSqMulSumDim1(a.doubleData(), b.doubleData(), &s, R, 1);
+            else         ops::fusedMulSumDim1  (a.doubleData(), b.doubleData(), &s, R, 1);
+            out = Value::scalar(s, mr);
+        } else {
+            out = Value::matrixUninit(1, C, ValueType::DOUBLE, mr);
+            if (squareA) ops::fusedSqMulSumDim1(a.doubleData(), b.doubleData(), out.doubleDataMut(), R, C);
+            else         ops::fusedMulSumDim1  (a.doubleData(), b.doubleData(), out.doubleDataMut(), R, C);
+        }
+        return true;
+    }
+
+    if (R == 1) {
+        keel::f64 s = 0.0;
+        if (squareA) ops::fusedSqMulSumDim2(a.doubleData(), b.doubleData(), &s, 1, C);
+        else         ops::fusedMulSumDim2  (a.doubleData(), b.doubleData(), &s, 1, C);
+        out = Value::scalar(s, mr);
+    } else {
+        out = Value::matrixUninit(R, 1, ValueType::DOUBLE, mr);
+        if (squareA) ops::fusedSqMulSumDim2(a.doubleData(), b.doubleData(), out.doubleDataMut(), R, C);
+        else         ops::fusedMulSumDim2  (a.doubleData(), b.doubleData(), out.doubleDataMut(), R, C);
+    }
+    return true;
+}
+
+// Match `clamp(x ./ y [± shift], lo, hi) [.* scale]` (e.g. `min(max(x./b - 1, -1), 1) .* 32767.5`).
+keel::Optional<keel::Array<const ASTNode *>>
+matchRatioShiftClampScale(const ASTNode *node, bool minOuter, bool hasOuterScale) {
+    const ASTNode *clampNode = node;
+    const ASTNode *scaleNode = nullptr;
+    if (hasOuterScale) {
+        const ASTNode *mul = asBinOp(node, ".*");
+        if (!mul) mul = asBinOp(node, "*");
+        if (!mul) return keel::kNullOpt;
+        const ASTNode *l = mul->children[0].get();
+        const ASTNode *r = mul->children[1].get();
+        if (l->type == NodeType::CALL && isPureScalarOrFusableSubexpr(r)) {
+            clampNode = l; scaleNode = r;
+        } else if (r->type == NodeType::CALL && isPureScalarOrFusableSubexpr(l)) {
+            clampNode = r; scaleNode = l;
+        } else {
+            return keel::kNullOpt;
+        }
+    }
+
+    auto cs = peelClamp(clampNode, minOuter);
+    if (!cs || !isPureScalarOrFusableSubexpr(cs->lo) || !isPureScalarOrFusableSubexpr(cs->hi))
+        return keel::kNullOpt;
+
+    const ASTNode *divNode = nullptr;
+    const ASTNode *shiftNode = nullptr;
+    // Accept `x ./ y`, `x ./ y - sh`, `x ./ y + sh`
+    if (const ASTNode *sub = asBinOp(cs->inner, "-")) {
+        divNode = asBinOp(sub->children[0].get(), "./");
+        shiftNode = sub->children[1].get();
+        if (!divNode || !isPureScalarOrFusableSubexpr(shiftNode)) return keel::kNullOpt;
+        const ASTNode *xN = divNode->children[0].get();
+        const ASTNode *yN = divNode->children[1].get();
+        if (!isPureLeaf(xN) || !isPureLeaf(yN)) return keel::kNullOpt;
+        // Encode subtract via a 6/5-arg layout distinguished by sign flag in executor!
+        if (hasOuterScale)
+            return keel::Array<const ASTNode *>{xN, yN, shiftNode, cs->lo, cs->hi, scaleNode};
+        return keel::Array<const ASTNode *>{xN, yN, shiftNode, cs->lo, cs->hi};
+    }
+    return keel::kNullOpt;
+}
+
+bool execRatioSubClampScale(const Value *ops, keel::usize n, Value &out,
+                            keel::Allocator *mr, bool minOuter, bool hasOuterScale) {
+    const keel::usize expected = hasOuterScale ? 6u : 5u;
+    if (n != expected) return false;
+    const Value &x = ops[0], &y = ops[1], &sh = ops[2], &lo = ops[3], &hi = ops[4];
+    if (!isFusibleArray(x) || !isFusibleArray(y) || x.dims() != y.dims())
+        return false;
+    if (!isRealDoubleScalar(sh) || !isRealDoubleScalar(lo) || !isRealDoubleScalar(hi))
+        return false;
+    keel::f64 scale = 1.0;
+    if (hasOuterScale) {
+        if (!isRealDoubleScalar(ops[5])) return false;
+        scale = ops[5].toScalar();
+    }
+    allocOrStealFused(out, x, ValueType::DOUBLE, mr, &y);
+    ops::fusedRatioShiftClampScale(x.doubleData(), y.doubleData(),
+                                   -sh.toScalar(), lo.toScalar(), hi.toScalar(),
+                                   scale, minOuter, out.doubleDataMut(), x.numel());
+    return true;
+}
+
+bool execBlend2DDiv(const Value *ops, keel::usize n, Value &out,
+                    keel::Allocator *mr, keel::f64 sign2,
+                    bool p1Star, bool p2Star, bool slashDiv) {
+    if (n != 5) return false;
+    for (keel::usize k = 0; k < 5; ++k) {
+        if (ops[k].type() != ValueType::DOUBLE || ops[k].isComplex() || ops[k].isEmpty())
+            return false;
+        if (ops[k].dims().is3D() || ops[k].dims().ndim() > 2)
+            return false;
+    }
+    if (p1Star && !ops[0].isScalar() && !ops[1].isScalar()) return false;
+    if (p2Star && !ops[2].isScalar() && !ops[3].isScalar()) return false;
+    if (slashDiv && !ops[4].isScalar()) return false;
+
+    keel::usize outR = 1, outC = 1;
+    for (keel::usize k = 0; k < 5; ++k) {
+        const keel::usize r = ops[k].dims().rows();
+        const keel::usize c = ops[k].dims().cols();
+        if (r != 1) {
+            if (outR == 1) outR = r;
+            else if (outR != r) return false;
+        }
+        if (c != 1) {
+            if (outC == 1) outC = c;
+            else if (outC != c) return false;
+        }
+    }
+    if (outR * outC < kFusionMinElems) return false;
+
+    out = Value::matrixUninit(outR, outC, ValueType::DOUBLE, mr);
+    ops::fusedBlend2D(
+        ops[0].doubleData(), ops[0].dims().rows(), ops[0].dims().cols(),
+        ops[1].doubleData(), ops[1].dims().rows(), ops[1].dims().cols(),
+        ops[2].doubleData(), ops[2].dims().rows(), ops[2].dims().cols(),
+        ops[3].doubleData(), ops[3].dims().rows(), ops[3].dims().cols(),
+        ops[4].doubleData(), ops[4].dims().rows(), ops[4].dims().cols(),
+        sign2, out.doubleDataMut(), outR, outC);
+    return true;
+}
+
+// Match `uint8((A - B) .* s)` / `uint8(s .* (A - B))` (covers both `uint8(255 * (1 - nv))` and `uint8((x - c) * s)`).
+keel::Optional<keel::Array<const ASTNode *>> matchUInt8ShiftScale(const ASTNode *node) {
+    const ASTNode *arg = unaryCallArg(node, "uint8");
+    if (!arg) return keel::kNullOpt;
+    return matchShiftScaleMul(arg);
+}
+
+bool execUInt8ShiftScale(const Value *ops, keel::usize n, Value &out, keel::Allocator *mr) {
+    if (n != 3) return false;
+    const Value &A = ops[0], &B = ops[1], &s = ops[2];
+    if (!isRealDoubleScalar(s)) return false;
+    if (isFusibleArray(A) && isRealDoubleScalar(B)) {
+        out = ops::createLikeUninit(A, ValueType::UINT8, mr);
+        ops::fusedRevShiftScaleToUInt8(A.doubleData(), B.toScalar(), -s.toScalar(),
+                                       out.uint8DataMut(), A.numel());
+        return true;
+    }
+    if (isRealDoubleScalar(A) && isFusibleArray(B)) {
+        out = ops::createLikeUninit(B, ValueType::UINT8, mr);
+        ops::fusedRevShiftScaleToUInt8(B.doubleData(), A.toScalar(), s.toScalar(),
+                                       out.uint8DataMut(), B.numel());
+        return true;
+    }
+    return false;
+}
+
+// Match `uint8(<inner>)` (`uint8(a.*x + b)`, `uint8(a.*x)`, `uint8(x + c)`).
+keel::Optional<keel::Array<const ASTNode *>> matchUInt8Affine(const ASTNode *node, InnerKind kind) {
+    const ASTNode *arg = unaryCallArg(node, "uint8");
+    if (!arg) return keel::kNullOpt;
+    return matchInner(arg, kind);
+}
+
+bool execUInt8Affine(const Value *ops, keel::usize n, Value &out,
+                     keel::Allocator *mr, InnerKind kind) {
+    keel::f64 scale = 0.0, offset = 0.0;
+    const Value *x = nullptr;
+    if (!bindInner(ops, n, kind, scale, offset, x)) return false;
+    out = ops::createLikeUninit(*x, ValueType::UINT8, mr);
+    ops::fusedAffineToUInt8(x->doubleData(), scale, offset, out.uint8DataMut(), x->numel());
+    return true;
+}
+
+// Match `uint16(floor(clamp(x, lo, hi)))` (e.g. `uint16(floor(min(max(bgf, 0), 65535)))`).
+keel::Optional<keel::Array<const ASTNode *>>
+matchUInt16FloorClamp(const ASTNode *node, bool minOuter) {
+    const ASTNode *flArg = unaryCallArg(node, "uint16");
+    if (!flArg) return keel::kNullOpt;
+    const ASTNode *clArg = unaryCallArg(flArg, "floor");
+    if (!clArg) return keel::kNullOpt;
+    return matchClamp(clArg, minOuter);
+}
+
+bool execUInt16FloorClamp(const Value *ops, keel::usize n, Value &out,
+                          keel::Allocator *mr, bool minOuter) {
+    if (n != 3) return false;
+    const Value *xPtr = nullptr, *loPtr = nullptr, *hiPtr = nullptr;
+    if (isFusibleArray(ops[0]) && isRealDoubleScalar(ops[1]) && isRealDoubleScalar(ops[2])) {
+        xPtr = &ops[0]; loPtr = &ops[1]; hiPtr = &ops[2];
+    } else if (minOuter && isRealDoubleScalar(ops[0]) && isFusibleArray(ops[1]) && isRealDoubleScalar(ops[2])) {
+        xPtr = &ops[1]; loPtr = &ops[0]; hiPtr = &ops[2];
+    } else if (!minOuter && isRealDoubleScalar(ops[0]) && isRealDoubleScalar(ops[1]) && isFusibleArray(ops[2])) {
+        xPtr = &ops[2]; loPtr = &ops[0]; hiPtr = &ops[1];
+    } else {
+        return false;
+    }
+    out = ops::createLikeUninit(*xPtr, ValueType::UINT16, mr);
+    ops::fusedClampFloorToUInt16(xPtr->doubleData(), loPtr->toScalar(), hiPtr->toScalar(),
+                                 minOuter, out.uint16DataMut(), xPtr->numel());
+    return true;
+}
+
+// Match `uint16(floor(A - B))` or `uint16(floor(A + B))` where B may even be a pure scalar call (e.g. `min(buf(:))`)!
+keel::Optional<keel::Array<const ASTNode *>>
+matchUInt16FloorShift(const ASTNode *node, const char *op) {
+    const ASTNode *flArg = unaryCallArg(node, "uint16");
+    if (!flArg) return keel::kNullOpt;
+    const ASTNode *binArg = unaryCallArg(flArg, "floor");
+    if (!binArg) return keel::kNullOpt;
+    const ASTNode *bin = asBinOp(binArg, op);
+    if (!bin) return keel::kNullOpt;
+    const ASTNode *l = bin->children[0].get();
+    const ASTNode *r = bin->children[1].get();
+    if (!isPureScalarOrFusableSubexpr(l) || !isPureScalarOrFusableSubexpr(r))
+        return keel::kNullOpt;
+    return keel::Array<const ASTNode *>{l, r};
+}
+
+bool execUInt16FloorShift(const Value *ops, keel::usize n, Value &out,
+                          keel::Allocator *mr, keel::f64 rSign) {
+    if (n != 2) return false;
+    const Value &l = ops[0], &r = ops[1];
+    if (isFusibleArray(l) && isRealDoubleScalar(r)) {
+        out = ops::createLikeUninit(l, ValueType::UINT16, mr);
+        ops::fusedAffineFloorToUInt16(l.doubleData(), 1.0, rSign * r.toScalar(),
+                                      out.uint16DataMut(), l.numel());
+        return true;
+    }
+    if (isRealDoubleScalar(l) && isFusibleArray(r)) {
+        out = ops::createLikeUninit(r, ValueType::UINT16, mr);
+        ops::fusedAffineFloorToUInt16(r.doubleData(), rSign, l.toScalar(),
+                                      out.uint16DataMut(), r.numel());
+        return true;
+    }
+    return false;
+}
+
 // Wrap a rule's execute so an all-real complex fused result narrows to real,
 // matching the per-op path (elementwiseComplex / unaryComplex narrow). Keeps
 // fused==unfused parity AND MATLAB-correctness; no-op for real (DOUBLE) results.
@@ -1940,6 +2331,101 @@ void registerFusionRules(Engine &engine) {
         realSumConjMul.match = matchRealSumConjMul;
         realSumConjMul.execute = execRealSumConjMul;
         engine.addFusionRule(keel::move(realSumConjMul));
+    }
+
+    // ---- Stage 3 general-purpose reduction, blend, ratio-clamp, & cast rules --
+    {
+        FusionRule r;
+        r.name = "sq_mul_sum_dim";
+        r.match = matchSqMulSumDim;
+        r.execute = [](const Value *ops, keel::usize n, Value &out, keel::Allocator *mr) {
+            return execMulSumDim(ops, n, out, mr, /*squareA=*/true);
+        };
+        engine.addFusionRule(keel::move(r));
+    }
+    {
+        FusionRule r;
+        r.name = "mul_sum_dim";
+        r.match = matchMulSumDim;
+        r.execute = [](const Value *ops, keel::usize n, Value &out, keel::Allocator *mr) {
+            return execMulSumDim(ops, n, out, mr, /*squareA=*/false);
+        };
+        engine.addFusionRule(keel::move(r));
+    }
+    for (bool minOuter : {false, true}) {
+        for (bool hasScale : {true, false}) {
+            FusionRule r;
+            r.name = "ratio_shift_clamp_scale";
+            r.match = [minOuter, hasScale](const ASTNode *node) {
+                return matchRatioShiftClampScale(node, minOuter, hasScale);
+            };
+            r.execute = [minOuter, hasScale](const Value *ops, keel::usize n, Value &out, keel::Allocator *mr) {
+                return execRatioSubClampScale(ops, n, out, mr, minOuter, hasScale);
+            };
+            engine.addFusionRule(keel::move(r));
+        }
+    }
+    for (bool isSub : {false, true}) {
+        FusionRule r;
+        r.name = isSub ? "blend_2d_sub_div" : "blend_2d_add_div";
+        r.match = [isSub](const ASTNode *node) -> keel::Optional<keel::Array<const ASTNode *>> {
+            const ASTNode *div = asBinOp(node, "./");
+            if (!div) return keel::kNullOpt;
+            const ASTNode *num = asBinOp(div->children[0].get(), isSub ? "-" : "+");
+            const ASTNode *den = div->children[1].get();
+            if (!num || !isPureScalarOrFusableSubexpr(den)) return keel::kNullOpt;
+            const ASTNode *p1 = asBinOp(num->children[0].get(), ".*");
+            const ASTNode *p2 = asBinOp(num->children[1].get(), ".*");
+            if (!p1 || !p2) return keel::kNullOpt;
+            const ASTNode *x  = p1->children[0].get();
+            const ASTNode *w1 = p1->children[1].get();
+            const ASTNode *y  = p2->children[0].get();
+            const ASTNode *w2 = p2->children[1].get();
+            if (!isPureScalarOrFusableSubexpr(x) || !isPureScalarOrFusableSubexpr(w1) ||
+                !isPureScalarOrFusableSubexpr(y) || !isPureScalarOrFusableSubexpr(w2))
+                return keel::kNullOpt;
+            return keel::Array<const ASTNode *>{x, w1, y, w2, den};
+        };
+        r.execute = [isSub](const Value *ops, keel::usize n, Value &out, keel::Allocator *mr) {
+            return execBlend2DDiv(ops, n, out, mr, isSub ? -1.0 : +1.0, false, false, false);
+        };
+        engine.addFusionRule(keel::move(r));
+    }
+    {
+        FusionRule r;
+        r.name = "uint8_shift_scale";
+        r.match = matchUInt8ShiftScale;
+        r.execute = execUInt8ShiftScale;
+        engine.addFusionRule(keel::move(r));
+    }
+    for (InnerKind kind : kAllInnerKinds) {
+        FusionRule r;
+        r.name = "uint8_affine";
+        r.match = [kind](const ASTNode *node) { return matchUInt8Affine(node, kind); };
+        r.execute = [kind](const Value *ops, keel::usize n, Value &out, keel::Allocator *mr) {
+            return execUInt8Affine(ops, n, out, mr, kind);
+        };
+        engine.addFusionRule(keel::move(r));
+    }
+    for (bool minOuter : {false, true}) {
+        FusionRule r;
+        r.name = "uint16_floor_clamp";
+        r.match = [minOuter](const ASTNode *node) { return matchUInt16FloorClamp(node, minOuter); };
+        r.execute = [minOuter](const Value *ops, keel::usize n, Value &out, keel::Allocator *mr) {
+            return execUInt16FloorClamp(ops, n, out, mr, minOuter);
+        };
+        engine.addFusionRule(keel::move(r));
+    }
+    for (bool isSub : {true, false}) {
+        FusionRule r;
+        r.name = isSub ? "uint16_floor_sub" : "uint16_floor_add";
+        r.match = [isSub](const ASTNode *node) {
+            return matchUInt16FloorShift(node, isSub ? "-" : "+");
+        };
+        r.execute = [isSub](const Value *ops, keel::usize n, Value &out, keel::Allocator *mr) {
+            return execUInt16FloorShift(ops, n, out, mr, isSub ? -1.0 : +1.0);
+        };
+        engine.addFusionRule(keel::move(r));
     }
 }
 

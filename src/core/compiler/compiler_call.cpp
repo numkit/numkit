@@ -118,20 +118,46 @@ keel::i32 Compiler::tryCompileFused(const ASTNode *node)
 {
     if (inFusionFallback_ || !engine_.fusionEnabled() || nextReg_ >= 65000)
         return -1;
-    auto isKnownVarOrConst = [&](const ASTNode *op) -> bool {
-        while (op && (op->type == NodeType::UNARY_OP || op->type == NodeType::FIELD_ACCESS)
-               && !op->children.empty()) {
-            op = op->children[0].get();
-        }
-        if (!op || op->type != NodeType::IDENTIFIER)
-            return true;
-        const keel::String &name = op->strValue;
+    auto isKnownIdent = [&](const keel::String &name) -> bool {
         if (varRegisters_.contains(name) || upvalueRegs_.contains(name)
             || engine_.isReservedName(name))
             return true;
         if (isTopLevel_ && engine_.getVariable(name) != nullptr)
             return true;
         return false;
+    };
+    auto isKnownSubtree = [&](auto &self, const ASTNode *op, keel::i32 depth) -> bool {
+        if (!op || depth > 12)
+            return depth <= 12;
+        while (op && (op->type == NodeType::UNARY_OP || op->type == NodeType::FIELD_ACCESS)
+               && !op->children.empty()) {
+            op = op->children[0].get();
+        }
+        if (!op)
+            return true;
+        if (op->type == NodeType::IDENTIFIER)
+            return isKnownIdent(op->strValue);
+        if (op->type == NodeType::BINARY_OP && op->children.size() == 2)
+            return self(self, op->children[0].get(), depth + 1)
+                && self(self, op->children[1].get(), depth + 1);
+        if (op->type == NodeType::INDEX && op->children.size() == 2 &&
+            op->children[1]->type == NodeType::COLON_EXPR && op->children[1]->children.empty())
+            return self(self, op->children[0].get(), depth + 1);
+        if (op->type == NodeType::CALL && !op->children.empty()) {
+            const ASTNode *head = op->children[0].get();
+            if (op->children.size() == 2 && op->children[1]->type == NodeType::COLON_EXPR &&
+                op->children[1]->children.empty())
+                return self(self, head, depth + 1);
+            if (!head || head->type != NodeType::IDENTIFIER)
+                return false;
+            if (isKnownIdent(head->strValue) || !engine_.hasCallableName(head->strValue))
+                return false;
+            for (keel::usize k = 1; k < op->children.size(); ++k)
+                if (!self(self, op->children[k].get(), depth + 1))
+                    return false;
+            return true;
+        }
+        return true;
     };
     const auto &rules = engine_.fusionRules();
     for (keel::usize ri = 0; ri < rules.size(); ++ri) {
@@ -140,7 +166,7 @@ keel::i32 Compiler::tryCompileFused(const ASTNode *node)
             continue;
         bool allPure = true;
         for (const ASTNode *op : *operands) {
-            if (!isKnownVarOrConst(op)) {
+            if (!isKnownSubtree(isKnownSubtree, op, 0)) {
                 allPure = false;
                 break;
             }
