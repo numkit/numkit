@@ -13,7 +13,8 @@
 
 namespace numkit {
 
-keel::u16 Compiler::compileFunctionDef(const ASTNode *node)
+keel::u16 Compiler::compileFunctionDef(const ASTNode *node,
+                                       keel::Arc<const keel::String> sourceCode)
 {
     // Nested functions inside an enclosing function body are pre-compiled
     // into scoped "outer>inner" chunks by compileFunction's prologue and must
@@ -25,7 +26,7 @@ keel::u16 Compiler::compileFunctionDef(const ASTNode *node)
     // bucket it lands in depends on whether we're inside a script
     // scope — script-local functions live in their own store so
     // `clear all` can't touch them (MATLAB parity).
-    BytecodeChunk funcChunk = compileFunction(node);
+    BytecodeChunk funcChunk = compileFunction(node, keel::move(sourceCode));
 
     UserFunction uf;
     uf.name = node->strValue.clone();
@@ -45,31 +46,34 @@ keel::u16 Compiler::compileFunctionDef(const ASTNode *node)
     return 0;
 }
 
-void Compiler::registerFunction(const ASTNode *funcDef)
+void Compiler::registerFunction(const ASTNode *funcDef,
+                                keel::Arc<const keel::String> sourceCode)
 {
     // compileFunction (invoked by compileFunctionDef) already saves and
     // restores chunk_/varRegisters_/… so this is safe on an otherwise-idle
     // Compiler.
-    compileFunctionDef(funcDef);
+    compileFunctionDef(funcDef, keel::move(sourceCode));
 }
 
 void Compiler::registerFunctionAs(keel::StringRef qualifiedName,
-                                   const ASTNode *funcDef)
+                                   const ASTNode *funcDef,
+                                   keel::Arc<const keel::String> sourceCode)
 {
     AnonOriginSentry sentry(*this, /*known=*/false, keel::String{}, keel::String{}, keel::String{});
-    registerFunctionAsImpl_(qualifiedName, funcDef);
+    registerFunctionAsImpl_(qualifiedName, funcDef, keel::move(sourceCode));
 }
 
 void Compiler::registerFunctionAs(keel::StringRef qualifiedName,
                                    const ASTNode *funcDef, keel::StringRef fsName,
                                    keel::StringRef scriptDir,
                                    keel::StringRef scriptFile,
-                                   keel::Arc<keel::HashMap<keel::String, keel::String>> fileSubfuncs)
+                                   keel::Arc<keel::HashMap<keel::String, keel::String>> fileSubfuncs,
+                                   keel::Arc<const keel::String> sourceCode)
 {
     AnonOriginSentry sentry(*this, /*known=*/true, keel::String::from(fsName),
                             keel::String::from(scriptDir), keel::String::from(scriptFile),
                             keel::move(fileSubfuncs));
-    registerFunctionAsImpl_(qualifiedName, funcDef);
+    registerFunctionAsImpl_(qualifiedName, funcDef, keel::move(sourceCode));
 }
 
 Compiler::AnonOriginSentry::AnonOriginSentry(
@@ -99,7 +103,8 @@ Compiler::AnonOriginSentry::~AnonOriginSentry()
 }
 
 void Compiler::registerFunctionAsImpl_(keel::StringRef qualifiedName,
-                                        const ASTNode *funcDef)
+                                        const ASTNode *funcDef,
+                                        keel::Arc<const keel::String> sourceCode)
 {
     // registerFunctionAs is exclusively for global functions (m-files and
     // embedded builtin .m sources). Force scriptDepth_ == 0 during compilation
@@ -115,7 +120,7 @@ void Compiler::registerFunctionAsImpl_(keel::StringRef qualifiedName,
 
     BytecodeChunk funcChunk;
     if (funcDef->strValue == qualifiedName) {
-        funcChunk = compileFunction(funcDef);
+        funcChunk = compileFunction(funcDef, keel::move(sourceCode));
     } else {
         ASTNode fn(NodeType::FUNCTION_DEF);
         fn.strValue = keel::String::from(qualifiedName);
@@ -126,7 +131,7 @@ void Compiler::registerFunctionAsImpl_(keel::StringRef qualifiedName,
         fn.endLine = funcDef->endLine;
         if (!funcDef->children.empty())
             fn.children.push_back(cloneNode(funcDef->children[0].get()));
-        funcChunk = compileFunction(&fn);
+        funcChunk = compileFunction(&fn, keel::move(sourceCode));
     }
 
     UserFunction uf;

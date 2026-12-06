@@ -1305,13 +1305,15 @@ const UserFunction *Engine::resolveMFile_(keel::StringRef name)
         // engine_.funcReg_->userFuncs[qualified] — but we still set it
         // explicitly below so non-VM-backed calls work even when the
         // compiler is unavailable or rejects the chunk.
+        auto srcArc = keel::make_arc<const keel::String>(keel::move(content));
+
         if (compiler_) {
             try {
                 // Provenance rides along so anonymous functions compiled
                 // inside the body capture THIS file (their origin frame
                 // is not active yet at resolve-time compilation).
                 compiler_->registerFunctionAs(name, funcDef, rpFsName,
-                                              scriptDir, rpPath, fileSubfuncs);
+                                              scriptDir, rpPath, fileSubfuncs, srcArc);
             } catch (const std::exception &) {
                 // Defer compile errors (e.g. bare 'end') until actual invocation.
             }
@@ -1328,7 +1330,7 @@ const UserFunction *Engine::resolveMFile_(keel::StringRef name)
             e.mtimeNs = st->mtimeNs;
             e.fileSize = st->size;
         }
-        e.sourceCode = keel::make_arc<const keel::String>(keel::move(content));
+        e.sourceCode = srcArc;
         mFileReg_->mFileCache.put(keel::String::from(name), keel::move(e));
         bumpCallCacheEpoch();
 
@@ -1339,7 +1341,7 @@ const UserFunction *Engine::resolveMFile_(keel::StringRef name)
             if (compiler_) {
                 try {
                     compiler_->registerFunctionAs(subKey, sf, rpFsName,
-                                                  scriptDir, rpPath, fileSubfuncs);
+                                                  scriptDir, rpPath, fileSubfuncs, srcArc);
                 } catch (const std::exception &) {
                     /* TW still dispatches via funcReg_->userFuncs */
                 }

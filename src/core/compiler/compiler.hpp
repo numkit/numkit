@@ -36,7 +36,8 @@ public:
     // it. Used by Engine::beginScript to pre-compile a script's
     // local functions into the script-scope bucket, and by the
     // split-mode driver so forward references resolve.
-    void registerFunction(const ASTNode *funcDef);
+    void registerFunction(const ASTNode *funcDef,
+                          keel::Arc<const keel::String> sourceCode = nullptr);
 
     // Same as above but binds the function under an explicit name
     // instead of funcDef->strValue. resolveMFile_ uses this for
@@ -44,7 +45,8 @@ public:
     // "pkg.foo", not the leaf "foo", so two packages with the same
     // leaf don't collide in compiledFuncs_).
     void registerFunctionAs(keel::StringRef qualifiedName,
-                             const ASTNode *funcDef);
+                             const ASTNode *funcDef,
+                             keel::Arc<const keel::String> sourceCode = nullptr);
 
     // Same, with the function file's provenance (m-file resolver path).
     // Anonymous functions compiled inside the body capture THAT file —
@@ -53,7 +55,8 @@ public:
     void registerFunctionAs(keel::StringRef qualifiedName,
                              const ASTNode *funcDef, keel::StringRef fsName,
                              keel::StringRef scriptDir, keel::StringRef scriptFile,
-                             keel::Arc<keel::HashMap<keel::String, keel::String>> fileSubfuncs = nullptr);
+                             keel::Arc<keel::HashMap<keel::String, keel::String>> fileSubfuncs = nullptr,
+                             keel::Arc<const keel::String> sourceCode = nullptr);
 
     // Stamp m-file provenance onto an already-registered chunk. The
     // engine's m-file resolver compiles first and learns the concrete
@@ -234,7 +237,8 @@ private:
     friend class AnonOriginSentry;
 
     void registerFunctionAsImpl_(keel::StringRef qualifiedName,
-                                  const ASTNode *funcDef);
+                                  const ASTNode *funcDef,
+                                  keel::Arc<const keel::String> sourceCode = nullptr);
 
     // Index context for END_VAL compilation (kInvalidReg when outside indexing)
     keel::u16 indexContextArr_ = kInvalidReg;
@@ -348,7 +352,8 @@ private:
                           keel::ArrayRef<const ASTNode *> operands);
     keel::u16 compileCommandCall(const ASTNode *node);
     void recordCallArgNames(const ASTNode *callNode, keel::usize callInstrIdx);
-    keel::u16 compileFunctionDef(const ASTNode *node);
+    keel::u16 compileFunctionDef(const ASTNode *node,
+                                 keel::Arc<const keel::String> sourceCode = nullptr);
     keel::u16 compileReturn(const ASTNode *node);
     void emitVarargoutReturn();
     keel::u16 compileDeleteAssign(const ASTNode *node);

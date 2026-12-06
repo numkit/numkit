@@ -747,7 +747,7 @@ void Engine::clearUserFunctions()
     bumpCallCacheEpoch();
 }
 
-void Engine::beginScript(const ASTNode *ast)
+void Engine::beginScript(const ASTNode *ast, keel::Arc<const keel::String> sourceCode)
 {
     funcReg_->savedScriptLocalUserFuncs.push_back(keel::move(funcReg_->scriptLocalUserFuncs));
     funcReg_->scriptLocalUserFuncs.clear();
@@ -764,7 +764,7 @@ void Engine::beginScript(const ASTNode *ast)
             return;
         if (backend_ == Backend::VM && compiler_) {
             try {
-                compiler_->registerFunction(f);
+                compiler_->registerFunction(f, sourceCode);
                 return;
             } catch (const std::exception &) {
                 // Defer compile-time errors (e.g. bare 'end') until called.
@@ -1039,7 +1039,7 @@ Value Engine::eval(keel::StringRef code, bool suppressTopLevelDisplay)
     }
     const bool isScript = hasFunc && hasStmt;
     if (isScript)
-        beginScript(ast.get());
+        beginScript(ast.get(), src);
     struct ScriptEndGuard {
         Engine &e;
         bool armed;
@@ -1061,7 +1061,7 @@ Value Engine::eval(keel::StringRef code, bool suppressTopLevelDisplay)
         if (!isScript) {
             for (auto &c : ast->children) {
                 if (c && c->type == NodeType::FUNCTION_DEF)
-                    compiler_->registerFunction(c.get());
+                    compiler_->registerFunction(c.get(), src);
             }
         }
         return executeBatchedTopLevelBlock(*this, *ast, src, callerDepth() == 0);

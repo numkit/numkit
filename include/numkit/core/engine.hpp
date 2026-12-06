@@ -458,6 +458,19 @@ public:
     keel::usize fusionHits() const;
     void resetFusionHits();
 
+    // Optional Tiered Native JIT hook (installed by `numkit::codegen::jit::JitSession`
+    // without coupling `numkit` core to `codegen`). Invoked on pure user-function
+    // and file-private subfunction entries when no debugger is attached; returns
+    // `true` with `outs` populated if executed natively, or `false` to run on VM.
+    using TieredJitHook = keel::Function<bool(Engine &engine,
+                                              keel::StringRef funcName,
+                                              keel::StringRef sourceText,
+                                              keel::ArrayRef<Value> args,
+                                              keel::usize nargout,
+                                              keel::MutArrayRef<Value> outs)>;
+    void setTieredJitHook(TieredJitHook hook) { tieredJitHook_ = keel::move(hook); }
+    const TieredJitHook &tieredJitHook() const noexcept { return tieredJitHook_; }
+
     using OutputFunc = keel::Function<void(keel::StringRef)>;
     void setOutputFunc(OutputFunc f);
     OutputFunc swapOutputFunc(OutputFunc f);
@@ -660,7 +673,7 @@ public:
     //
     // The AST pointer must outlive the matching endScript() — the
     // caller (eval, DebugSession) owns lifetime.
-    void beginScript(const ASTNode *ast);
+    void beginScript(const ASTNode *ast, keel::Arc<const keel::String> sourceCode = nullptr);
     void endScript();
 
     // Copy the current script-scope user/compiled function buckets
@@ -946,6 +959,7 @@ private:
 
     OutputFunc outputFunc_;
     InputProvider inputProvider_;   // empty → input() reads stdin
+    TieredJitHook tieredJitHook_;   // optional Tiered Native JIT dispatcher
     keel::UniquePtr<gfx::GraphicsScene> graphicsScene_;
     keel::UniquePtr<PluginLoader> pluginLoader_;
 

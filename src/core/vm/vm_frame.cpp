@@ -968,6 +968,36 @@ void VM::pushCallFrame(const BytecodeChunk &funcChunk, const Value *args, keel::
     for (keel::usize i = 0; i < pc; ++i)
         argsPtr[i] = args[i];
 
+    // Tiered Native JIT fast-path: intercept pure user functions & file-private
+    // subfunctions when a TieredJitHook is attached and no debugger is active.
+    if (engine_.tieredJitHook() && !frames_.empty() && debugCtl() == nullptr
+        && funcChunk.sourceCode && !funcChunk.sourceCode->empty()
+        && ownerClass.empty() && !isCtor && ctorSeed == nullptr
+        && !va && nUpvals == 0 && userNargs == keel::as<keel::usize>(funcChunk.numParams)
+        && funcChunk.globalNames.empty() && funcChunk.persistentNames.empty()
+        && !funcChunk.mayUseInputname
+        && (!isMulti || funcChunk.returnNames.size() >= keel::as<keel::usize>(nout))) {
+        const keel::usize reqOuts = isMulti ? keel::as<keel::usize>(nout) : keel::usize{1};
+        Value             smallOuts[8];
+        keel::Array<Value> bigOuts;
+        Value *outsPtr = (reqOuts <= 8) ? smallOuts : (bigOuts.resize(reqOuts), bigOuts.data());
+        if (engine_.tieredJitHook()(engine_, funcChunk.name, funcChunk.sourceCode->as_ref(),
+                                    keel::ArrayRef<Value>(argsPtr, pc),
+                                    isMulti ? keel::as<keel::usize>(nout) : nargout,
+                                    keel::MutArrayRef<Value>(outsPtr, reqOuts))) {
+            CallFrame &caller = frames_.back();
+            R_                = caller.R;
+            if (isMulti) {
+                for (keel::usize i = 0; i < reqOuts; ++i)
+                    caller.R[outBase + i] = keel::move(outsPtr[i]);
+            } else {
+                caller.R[destReg] = keel::move(outsPtr[0]);
+            }
+            returnBuf_.clear();
+            return;
+        }
+    }
+
     Value smallUpvals[8];
     keel::Array<Value> bigUpvals;
     Value *upvalsPtr = (nUpvals <= 8) ? smallUpvals : (bigUpvals.resize(nUpvals), bigUpvals.data());

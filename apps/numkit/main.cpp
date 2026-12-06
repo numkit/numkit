@@ -26,6 +26,9 @@
 #include <numkit/sys/env.hpp>
 #include <numkit/pkg/package_manager.hpp>
 #include <numkit/core/build_info.hpp>
+#ifdef NUMKIT_CLI_WITH_JIT
+#include <numkit/codegen/jit.hpp>
+#endif
 
 #include <cstdio>
 #include <cstdlib>
@@ -154,9 +157,26 @@ void installCliOutputHandler(Engine &engine, bool interactive)
     });
 }
 
+void maybeAttachCliJit(Engine &engine)
+{
+#ifdef NUMKIT_CLI_WITH_JIT
+    const keel::String jitEnv = numkit::sys::envGet("NUMKIT_JIT");
+    if (jitEnv == "0" || jitEnv == "off" || jitEnv == "false")
+        return;
+    numkit::codegen::jit::JitOptions opts;
+    if (jitEnv == "eager" || jitEnv == "1")
+        opts.hotThreshold = 1;
+    numkit::codegen::jit::JitSession session(keel::move(opts));
+    session.attachToEngine(engine);
+#else
+    (void)engine;
+#endif
+}
+
 int runEval(keel::StringRef code)
 {
     StandardEngine engine;
+    maybeAttachCliJit(engine);
     installCliOutputHandler(engine, false);
     SignalInterruptGuard sigGuard(engine);
     {
@@ -177,6 +197,7 @@ int runEval(keel::StringRef code)
 int runScript(keel::StringRef path)
 {
     StandardEngine engine;
+    maybeAttachCliJit(engine);
     installCliOutputHandler(engine, false);
     SignalInterruptGuard sigGuard(engine);
     auto textRes = keel::fs_read_text(path);
@@ -239,6 +260,7 @@ bool readStdinLine(keel::String &line)
 int runRepl()
 {
     StandardEngine engine;
+    maybeAttachCliJit(engine);
     installCliOutputHandler(engine, true);
     SignalInterruptGuard sigGuard(engine);
 
