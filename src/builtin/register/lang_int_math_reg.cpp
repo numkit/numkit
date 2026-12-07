@@ -43,7 +43,7 @@ void gcd_reg(keel::ArrayRef<Value> args, keel::usize nargout, keel::MutArrayRef<
 {
     argcheck::checkNargin(args.size(), 2, 2, "gcd");
     const keel::usize nOut = keel::min<keel::usize>(outs.size(), keel::max<keel::usize>(nargout, 1u));
-    gcd(outs.slice(0, nOut), args[0], args[1], ctx.engine->allocator());
+    gcd(args[0], args[1], outs.slice(0, nOut), ctx.engine->allocator());
 }
 
 void bitcmp_reg(keel::ArrayRef<Value> args, keel::usize /*nargout*/, keel::MutArrayRef<Value> outs,
