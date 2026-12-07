@@ -6,6 +6,7 @@
 #include <keel/ref.h>
 #include <keel/smart_ptr.h>
 #include <keel/string.h>
+#include <numkit/builtin/datatypes.hpp>
 #include <numkit/builtin/elmat.hpp>
 #include <numkit/value/error.hpp>
 #include <numkit/core/engine.hpp>
@@ -241,69 +242,9 @@ void bsxfun_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value
 
 void eps_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs,
              CallContext &ctx) {
+    argcheck::checkNargin(args.size(), 0, 1, "eps");
     auto *mr = ctx.engine->allocator();
-    if (args.empty()) {
-        outs[0] = Value::scalar(keel::Limits<keel::f64>::kEpsilon, mr);
-        return;
-    }
-    const Value &x = args[0];
-    if (x.isChar() || x.isString()) {
-        keel::String s = x.toString();
-        if (s == "single") {
-            Value out = Value::matrix(1, 1, ValueType::SINGLE, mr);
-            out.singleDataMut()[0] = keel::Limits<keel::f32>::kEpsilon;
-            outs[0] = keel::move(out);
-        } else if (s == "double") {
-            outs[0] = Value::scalar(keel::Limits<keel::f64>::kEpsilon, mr);
-        } else {
-            throw Error("eps: class name must be 'double' or 'single'",
-                        0, 0, "eps", "", "numkit:eps:invalidClassName");
-        }
-        return;
-    }
-    const ValueType outType = (x.type() == ValueType::SINGLE) ? ValueType::SINGLE : ValueType::DOUBLE;
-    if (x.isEmpty()) {
-        keel::usize dArr[Dims::kMaxRank];
-        keel::i32 nd = x.dims().ndims();
-        for (keel::i32 d = 0; d < nd; ++d) dArr[d] = x.dims().dim(d);
-        outs[0] = Value::matrixND(dArr, nd, outType, mr);
-        return;
-    }
-    keel::usize dArr[Dims::kMaxRank];
-    keel::i32 nd = x.dims().ndims();
-    for (keel::i32 d = 0; d < nd; ++d) dArr[d] = x.dims().dim(d);
-    Value out = Value::matrixND(dArr, nd, outType, mr);
-    const keel::usize n = x.numel();
-    if (outType == ValueType::SINGLE) {
-        keel::f32 *dst = out.singleDataMut();
-        for (keel::usize i = 0; i < n; ++i) {
-            keel::f32 v = x.isComplex()
-                ? keel::as<keel::f32>(keel::abs(x.complexData()[i]))
-                : keel::abs(keel::as<keel::f32>(x.elemAsDouble(i)));
-            if (keel::is_nan(v) || keel::is_inf(v)) {
-                dst[i] = keel::Limits<keel::f32>::quiet_nan();
-            } else if (v <= keel::Limits<keel::f32>::kMin) {
-                dst[i] = keel::Limits<keel::f32>::kDenormMin;
-            } else {
-                dst[i] = keel::nextafter(v, keel::Limits<keel::f32>::infinity()) - v;
-            }
-        }
-    } else {
-        keel::f64 *dst = out.doubleDataMut();
-        for (keel::usize i = 0; i < n; ++i) {
-            keel::f64 v = x.isComplex()
-                ? keel::abs(x.complexData()[i])
-                : keel::abs(x.elemAsDouble(i));
-            if (keel::is_nan(v) || keel::is_inf(v)) {
-                dst[i] = keel::Limits<keel::f64>::quiet_nan();
-            } else if (v <= keel::Limits<keel::f64>::kMin) {
-                dst[i] = keel::Limits<keel::f64>::kDenormMin;
-            } else {
-                dst[i] = keel::nextafter(v, keel::Limits<keel::f64>::infinity()) - v;
-            }
-        }
-    }
-    outs[0] = keel::move(out);
+    outs[0] = args.empty() ? builtin::eps(mr) : builtin::eps(args[0], mr);
 }
 
 } // namespace

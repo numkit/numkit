@@ -1,41 +1,6 @@
-// bundle/src/register/ode/ode45_reg.cpp — Engine adapter + embedded-.m registration relocated from the
-// ode toolbox in Phase D (solver 3-way split): the toolbox keeps the
-// Engine-free FnHandle kernel; this core-coupled glue lives in bundle.
-#include <keel/core.h>
-#include <keel/memory.h>
-#include <keel/ref.h>
-#include <numkit/ode/solvers.hpp>
-#include <numkit/ode/options.hpp>
 #include <numkit/core/engine.hpp>
-#include <numkit/core/types.hpp>
-#include <numkit/value/argcheck.hpp>
-#include <numkit/value/error.hpp>
-#include <numkit/value/value.hpp>
 
 namespace numkit::ode {
-
-namespace detail {
-
-void ode45_reg(keel::ArrayRef<Value> args, keel::usize nargout,
-               keel::MutArrayRef<Value> outs, CallContext &ctx)
-{
-    argcheck::checkNargin(args.size(), 3, 4, "ode45");
-    auto *mr = ctx.engine->allocator();
-    const Value opts_v = (args.size() > 3) ? args[3] : Value::Empty;
-    // Bridge the MATLAB function-handle into an Engine-free FnHandle: the
-    // engine dispatches it (single output dy/dt), the library core just calls.
-    const Value handle = args[0];
-    auto cb = [&ctx, &handle](keel::ArrayRef<Value> a, keel::MutArrayRef<Value> o,
-                              keel::Allocator * /*mr*/) {
-        Value r = ctx.engine->callFunctionHandle(handle, a);
-        if (!o.empty()) o[0] = keel::move(r);
-    };
-    auto [tv, yv] = ode45(cb, args[1], args[2], opts_v, mr);
-    outs[0] = keel::move(tv);
-    if (nargout >= 2) outs[1] = keel::move(yv);
-}
-
-} // namespace detail
 
 // ── ode45 as an embedded `.m` wrapper (vm_callbacks_plan.md) ──────────────────
 // The registered ode45 is implemented in `.m`: the RHS `f(t,y)` is evaluated
