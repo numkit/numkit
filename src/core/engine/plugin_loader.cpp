@@ -42,10 +42,64 @@ public:
         return engine_.allocator();
     }
 
-    void registerFunction(keel::StringRef ns, keel::StringRef name, ExternalFunc func) override {
-        auto makeSharedWrapper = [](const keel::Arc<ExternalFunc> &fn) -> ExternalFunc {
-            return [fn](keel::ArrayRef<Value> a, keel::usize n, keel::MutArrayRef<Value> o, CallContext &c) {
-                (*fn)(a, n, o, c);
+    void registerFunction(keel::StringRef ns, keel::StringRef name, BuiltinFn fn) override {
+        if (name.empty() || !fn) return;
+        if (!prefixNs_.empty()) {
+            keel::StringRef sub = ns;
+            keel::usize dot = sub.find('.');
+            if (dot != keel::kInvalidIndex) {
+                sub = sub.substr(dot + 1);
+            }
+            if (!sub.empty() && sub != prefixNs_.as_ref()) {
+                engine_.registerFunctionIfAbsent(prefixNs_, name, fn);
+                keel::String fullSub = keel::format("{}.{}", prefixNs_, sub);
+                engine_.registerFunctionIfAbsent(fullSub, name, fn);
+            } else {
+                engine_.registerFunctionIfAbsent(prefixNs_, name, fn);
+            }
+        } else if (ns.empty()) {
+            if (!defaultNs_.empty()) {
+                engine_.registerFunctionIfAbsent(defaultNs_, name, fn);
+            } else {
+                engine_.registerFunctionIfAbsent(name, fn);
+            }
+        } else {
+            keel::usize dot = ns.find('.');
+            keel::StringRef topNs = (dot != keel::kInvalidIndex) ? ns.substr(0, dot) : ns;
+            engine_.markPluginNamespace(topNs, /*isolated=*/false);
+            if (dot != keel::kInvalidIndex) {
+                engine_.registerFunctionIfAbsent(ns, name, fn);
+                engine_.registerFunctionIfAbsent(topNs, name, fn);
+            } else {
+                engine_.registerFunctionIfAbsent(ns, name, fn);
+            }
+        }
+    }
+
+    void registerFunction(keel::StringRef name, BuiltinFn fn) override {
+        if (name.empty() || !fn) return;
+        if (!prefixNs_.empty()) {
+            engine_.registerFunctionIfAbsent(prefixNs_, name, fn);
+        } else if (!defaultNs_.empty()) {
+            engine_.registerFunctionIfAbsent(defaultNs_, name, fn);
+        } else {
+            engine_.registerFunctionIfAbsent(name, fn);
+        }
+    }
+
+    void registerHostCallback(keel::StringRef ns, keel::StringRef name,
+                              HostCallbackFn fn, OpaqueFnPtr targetFn,
+                              void *userData) override {
+        if (name.empty() || !fn) return;
+        ExternalFunc func([fn, targetFn, userData](keel::ArrayRef<Value> args,
+                                                 keel::usize nargout,
+                                                 keel::MutArrayRef<Value> outs,
+                                                 CallContext &ctx) {
+            fn(targetFn, userData, args, nargout, outs, ctx);
+        });
+        auto makeSharedWrapper = [](const keel::Arc<ExternalFunc> &sharedFn) -> ExternalFunc {
+            return [sharedFn](keel::ArrayRef<Value> a, keel::usize n, keel::MutArrayRef<Value> o, CallContext &c) {
+                (*sharedFn)(a, n, o, c);
             };
         };
         if (!prefixNs_.empty()) {
@@ -56,19 +110,17 @@ public:
             }
             if (!sub.empty() && sub != prefixNs_.as_ref()) {
                 auto sharedFn = keel::make_arc<ExternalFunc>(keel::move(func));
-                engine_.registerFunctionIfAbsent(prefixNs_, name, makeSharedWrapper(sharedFn));
+                engine_.registerDynamicFunctionIfAbsent(prefixNs_, name, makeSharedWrapper(sharedFn));
                 keel::String fullSub = keel::format("{}.{}", prefixNs_, sub);
-                engine_.registerFunctionIfAbsent(fullSub, name, makeSharedWrapper(sharedFn));
+                engine_.registerDynamicFunctionIfAbsent(fullSub, name, makeSharedWrapper(sharedFn));
             } else {
-                engine_.registerFunctionIfAbsent(prefixNs_, name, keel::move(func));
+                engine_.registerDynamicFunctionIfAbsent(prefixNs_, name, keel::move(func));
             }
         } else if (ns.empty()) {
-            // Never register bare names into core root from a plugin: keep inside defaultNs_
-            // (shortNameIndex_ resolves bare calls in Compat mode; Isolated mode stays clean).
             if (!defaultNs_.empty()) {
-                engine_.registerFunctionIfAbsent(defaultNs_, name, keel::move(func));
+                engine_.registerDynamicFunctionIfAbsent(defaultNs_, name, keel::move(func));
             } else {
-                engine_.registerFunctionIfAbsent(name, keel::move(func));
+                engine_.registerDynamicFunctionIfAbsent(name, keel::move(func));
             }
         } else {
             keel::usize dot = ns.find('.');
@@ -76,21 +128,11 @@ public:
             engine_.markPluginNamespace(topNs, /*isolated=*/false);
             if (dot != keel::kInvalidIndex) {
                 auto sharedFn = keel::make_arc<ExternalFunc>(keel::move(func));
-                engine_.registerFunctionIfAbsent(ns, name, makeSharedWrapper(sharedFn));
-                engine_.registerFunctionIfAbsent(topNs, name, makeSharedWrapper(sharedFn));
+                engine_.registerDynamicFunctionIfAbsent(ns, name, makeSharedWrapper(sharedFn));
+                engine_.registerDynamicFunctionIfAbsent(topNs, name, makeSharedWrapper(sharedFn));
             } else {
-                engine_.registerFunctionIfAbsent(ns, name, keel::move(func));
+                engine_.registerDynamicFunctionIfAbsent(ns, name, keel::move(func));
             }
-        }
-    }
-
-    void registerFunction(keel::StringRef name, ExternalFunc func) override {
-        if (!prefixNs_.empty()) {
-            engine_.registerFunctionIfAbsent(prefixNs_, name, keel::move(func));
-        } else if (!defaultNs_.empty()) {
-            engine_.registerFunctionIfAbsent(defaultNs_, name, keel::move(func));
-        } else {
-            engine_.registerFunctionIfAbsent(name, keel::move(func));
         }
     }
 
@@ -104,6 +146,10 @@ public:
 
     ops::RngContext &rng() override {
         return engine_.rng();
+    }
+
+    const FsContext *fsContextPtr() const noexcept override {
+        return &engine_.fsContext();
     }
 
     FsContext::ResolvedPath resolvePath(keel::StringRef userPath) const override {

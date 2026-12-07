@@ -121,13 +121,11 @@ void LinalgLibrary::install(Engine &engine)
     //      after `import linalg.*` or as a fully qualified call.
     //   3. `compat.<name>`                     — picked up by the standard
     //      `import compat.*` test fixture (toolboxes/{stats,signal} pattern).
-    using RegFn = void (*)(keel::ArrayRef<Value>, keel::usize,
-                           keel::MutArrayRef<Value>, CallContext &);
-    auto reg = [&](const char *sub, const char *name, RegFn fn) {
-        engine.registerFunction(name, ExternalFunc(fn));                                    // 1
+    auto reg = [&](const char *sub, const char *name, BuiltinFn fn) {
+        engine.registerFunction(name, fn);                                               // 1
         keel::SmallString<64> ns("linalg.");
         ns.append(sub);
-        engine.registerFunction(ns, name, ExternalFunc(fn));                                // 2
+        engine.registerFunction(ns, name, fn);                                           // 2
         // compat.* registration removed — bare-name resolver replaces it                          // 3
     };
 

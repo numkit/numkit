@@ -61,23 +61,41 @@ public:
     void registerBinaryOp(keel::StringRef op, BinaryOpFunc func);
     void registerUnaryOp(keel::StringRef op, UnaryOpFunc func);
 
-    // Register a builtin function. Two forms:
+    // Register a stateless builtin function pointer. Two forms:
     //   1-arg: registers in core (flat namespace, no prefix). The full
     //          name in the registry equals `name`.
     //   3-arg: registers under a namespace. `ns` is dot-separated
-    //          (e.g. "signal.transforms"). The full name in the
-    //          registry equals "ns.name". `ns=""` is equivalent to the
+    //          (e.g. "signal.transforms") or flat ("audio"). The full name
+    //          in the registry equals "ns.name". `ns=""` is equivalent to the
     //          1-arg form.
     // Both forms throw numkit::Error on duplicate full names.
-    // See namespace_design.md for the rules.
-    void registerFunction(keel::StringRef name, ExternalFunc func) override;
+    // Capturing lambdas are intentionally disallowed on the BuiltinFn path;
+    // internal engine hooks (classdef/script/JIT) use registerDynamicFunction.
+    void registerFunction(keel::StringRef name, BuiltinFn fn) override;
     void registerFunction(keel::StringRef ns,
                           keel::StringRef name,
-                          ExternalFunc func) override;
-    bool registerFunctionIfAbsent(keel::StringRef name, ExternalFunc func);
+                          BuiltinFn fn) override;
+    using PluginContext::registerFunctions;
+    bool registerFunctionIfAbsent(keel::StringRef name, BuiltinFn fn);
     bool registerFunctionIfAbsent(keel::StringRef ns,
                                   keel::StringRef name,
-                                  ExternalFunc func);
+                                  BuiltinFn fn);
+    void registerHostCallback(keel::StringRef ns,
+                              keel::StringRef name,
+                              HostCallbackFn fn,
+                              OpaqueFnPtr targetFn,
+                              void *userData) override;
+
+    // Internal engine dynamic registration (for stateful runtime hooks:
+    // classdef static/const/enum/ctor, script wrappers, JIT specializations).
+    void registerDynamicFunction(keel::StringRef name, ExternalFunc func);
+    void registerDynamicFunction(keel::StringRef ns,
+                                 keel::StringRef name,
+                                 ExternalFunc func);
+    bool registerDynamicFunctionIfAbsent(keel::StringRef name, ExternalFunc func);
+    bool registerDynamicFunctionIfAbsent(keel::StringRef ns,
+                                         keel::StringRef name,
+                                         ExternalFunc func);
 
     // ── Class registry (object model — see object_model.md) ──────
     // Register a builtin (C++-backed) class. Later, user classdef
@@ -852,6 +870,7 @@ public:
     // Engine-free C++ API surface. Registration adapters pass engine.fsContext().
     FsContext &fsContext() noexcept { return fsCtx_; }
     const FsContext &fsContext() const noexcept { return fsCtx_; }
+    const FsContext *fsContextPtr() const noexcept override { return &fsCtx_; }
 
     // Subsystem attachment registry (graphics scene, reactive hooks, etc.) — keeps
     // libnumkit 100% decoupled from higher-layer graphics/UI modules.

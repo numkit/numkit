@@ -25,7 +25,41 @@ namespace numkit {
 
 void Engine::registerFunction(keel::StringRef ns,
                               keel::StringRef name,
-                              ExternalFunc func)
+                              BuiltinFn fn)
+{
+    registerDynamicFunction(ns, name, ExternalFunc(fn));
+}
+
+bool Engine::registerFunctionIfAbsent(keel::StringRef ns,
+                                      keel::StringRef name,
+                                      BuiltinFn fn)
+{
+    return registerDynamicFunctionIfAbsent(ns, name, ExternalFunc(fn));
+}
+
+void Engine::registerHostCallback(keel::StringRef ns,
+                                  keel::StringRef name,
+                                  HostCallbackFn fn,
+                                  OpaqueFnPtr targetFn,
+                                  void *userData)
+{
+    if (name.empty() || !fn) return;
+    ExternalFunc wrapped([fn, targetFn, userData](keel::ArrayRef<Value> args,
+                                                keel::usize nargout,
+                                                keel::MutArrayRef<Value> outs,
+                                                CallContext &ctx) {
+        fn(targetFn, userData, args, nargout, outs, ctx);
+    });
+    if (ns.empty()) {
+        registerDynamicFunction(name, keel::move(wrapped));
+    } else {
+        registerDynamicFunction(ns, name, keel::move(wrapped));
+    }
+}
+
+void Engine::registerDynamicFunction(keel::StringRef ns,
+                                     keel::StringRef name,
+                                     ExternalFunc func)
 {
     if (ns.empty()) {
         registerFunctionImpl_(name, name, keel::move(func), false);
@@ -35,9 +69,9 @@ void Engine::registerFunction(keel::StringRef ns,
     }
 }
 
-bool Engine::registerFunctionIfAbsent(keel::StringRef ns,
-                                      keel::StringRef name,
-                                      ExternalFunc func)
+bool Engine::registerDynamicFunctionIfAbsent(keel::StringRef ns,
+                                             keel::StringRef name,
+                                             ExternalFunc func)
 {
     if (ns.empty()) {
         return registerFunctionImpl_(name, name, keel::move(func), true);
@@ -1177,7 +1211,7 @@ const UserFunction *Engine::resolveMFile_(keel::StringRef name)
                 // three now agree (clear/rehash evict cleanly).
                 registerClassDefFrom(classDef, name, rpFsName, scriptDir, rpPath);
                 keel::String cn = keel::String::from(name);
-                registerFunction(name, [cn = keel::move(cn)](keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs,
+                registerDynamicFunction(name, [cn = keel::move(cn)](keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs,
                                             CallContext &ctx) {
                     const BuiltinClass *c = ctx.engine->findClass(cn);
                     if (!c || !c->construct) {
@@ -1205,7 +1239,7 @@ const UserFunction *Engine::resolveMFile_(keel::StringRef name)
                 keel::String sDir = scriptDir.clone();
                 keel::String sPath = keel::String::from(rpPath);
                 auto srcPtr = keel::make_arc<const keel::String>(keel::move(content));
-                registerFunction(name, [scriptName = keel::move(scriptName),
+                registerDynamicFunction(name, [scriptName = keel::move(scriptName),
                                         fsName = keel::move(fsName),
                                         sDir = keel::move(sDir),
                                         sPath = keel::move(sPath),

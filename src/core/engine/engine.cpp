@@ -595,13 +595,23 @@ bool Engine::registerFunctionImpl_(keel::StringRef fullName,
     return true;
 }
 
-void Engine::registerFunction(keel::StringRef name, ExternalFunc func)
+void Engine::registerFunction(keel::StringRef name, BuiltinFn fn)
+{
+    registerFunctionImpl_(name, name, ExternalFunc(fn), false);
+}
+
+bool Engine::registerFunctionIfAbsent(keel::StringRef name, BuiltinFn fn)
+{
+    return registerFunctionImpl_(name, name, ExternalFunc(fn), true);
+}
+
+void Engine::registerDynamicFunction(keel::StringRef name, ExternalFunc func)
 {
     // 1-arg form: equivalent to namespace = "" (core). full name == leaf name.
     registerFunctionImpl_(name, name, keel::move(func), false);
 }
 
-bool Engine::registerFunctionIfAbsent(keel::StringRef name, ExternalFunc func)
+bool Engine::registerDynamicFunctionIfAbsent(keel::StringRef name, ExternalFunc func)
 {
     return registerFunctionImpl_(name, name, keel::move(func), true);
 }

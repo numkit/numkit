@@ -61,10 +61,10 @@ void IoLibrary::install(Engine &engine)
 {
     // io is a MATLAB-mirror library — every function dual-registered
     // (io.<sub>.<name> + compat.<name>).
-    auto reg = [&](const char *sub, const char *name, ExternalFunc fn) {
+    auto reg = [&](const char *sub, const char *name, BuiltinFn fn) {
         keel::SmallString<64> ns("io.");
         ns.append(sub);
-        engine.registerFunction(ns, name, keel::move(fn));
+        engine.registerFunction(ns, name, fn);
         // compat.* registration removed — bare-name resolver replaces it
     };
 

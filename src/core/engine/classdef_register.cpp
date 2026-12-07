@@ -859,7 +859,7 @@ void Engine::registerClassDefImpl_(const ASTNode *cd, keel::StringRef qualifiedN
             classInvokeStatic(*desc, *ufPtr, args, nargout, outs, ctx);
         };
         static_assert(sizeof(staticHook) <= 32, "staticHook must fit in SmallFunction SBO");
-        registerFunction(desc->name, sname, keel::move(staticHook));
+        registerDynamicFunction(desc->name, sname, keel::move(staticHook));
     }
     for (keel::usize propIdx = 0; propIdx < desc->props.size(); ++propIdx) {
         if (!desc->props[propIdx].isConstant)
@@ -869,7 +869,7 @@ void Engine::registerClassDefImpl_(const ASTNode *cd, keel::StringRef qualifiedN
             classReadConstant(*desc, propIdx, outs, ctx);
         };
         static_assert(sizeof(constHook) <= 32, "constHook must fit in SmallFunction SBO");
-        registerFunction(desc->name, desc->props[propIdx].name, keel::move(constHook));
+        registerDynamicFunction(desc->name, desc->props[propIdx].name, keel::move(constHook));
     }
 
     // 4. Synthesize and register runtime BuiltinClass.
@@ -890,11 +890,11 @@ void Engine::registerClassDefImpl_(const ASTNode *cd, keel::StringRef qualifiedN
                 if (inst.isObject())
                     inst.objectStateMut()->enumName = child->strValue.clone();
                 auto instPtr = keel::make_arc<Value>(keel::move(inst));
-                registerFunction(desc->name, child->strValue,
-                                 [instPtr](keel::ArrayRef<Value>, keel::usize,
-                                           keel::MutArrayRef<Value> outs, CallContext &) {
-                                     outs[0] = *instPtr;
-                                 });
+                registerDynamicFunction(desc->name, child->strValue,
+                                        [instPtr](keel::ArrayRef<Value>, keel::usize,
+                                                  keel::MutArrayRef<Value> outs, CallContext &) {
+                                            outs[0] = *instPtr;
+                                        });
             }
         }
     }
