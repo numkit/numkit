@@ -321,12 +321,7 @@ Value solveRawValue(const DecompositionPayload &p, bool effectiveConjTrans,
 
     // Complex factors (with real or complex RHS).
     keel::Array<keel::c64> Bbuf(opRows * nrhs, scratch.allocator());
-    if (B.isComplex()) {
-        keel::copy(B.complexData(), B.complexData() + opRows * nrhs, Bbuf.begin());
-    } else {
-        for (keel::usize i = 0; i < opRows * nrhs; ++i)
-            Bbuf[i] = keel::c64(B.elemAsDouble(i), 0.0);
-    }
+    B.copyAsComplex(Bbuf.as_mut_ref());
     Value out = Value::complexMatrix(opCols, nrhs, mr);
     solveFactorsTyped<keel::c64>(f, effectiveConjTrans, Bbuf.data(), nrhs,
                                  out.complexDataMut(), scratch.allocator());
@@ -423,13 +418,8 @@ void extractScaleScalar(const Value &s, keel::c64 &valOut, bool &isComplexOut,
         auto msg = keel::format("{}: decomposition scaling requires a numeric scalar", caller);
         throw Error(msg.c_str(), 0, 0, caller, "", errId);
     }
-    if (s.isComplex()) {
-        valOut = s.complexData()[0];
-        isComplexOut = (valOut.imag() != 0.0);
-    } else {
-        valOut = keel::c64(s.elemAsDouble(0), 0.0);
-        isComplexOut = false;
-    }
+    valOut = s.elemAsComplex(0);
+    isComplexOut = s.isComplex() && (valOut.imag() != 0.0);
 }
 
 Value doMldivide(const Value &lhs, const Value &rhs, CallContext &ctx)

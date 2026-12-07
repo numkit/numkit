@@ -697,7 +697,7 @@ void topkrows_reg(keel::ArrayRef<Value> args, keel::usize nargout, keel::MutArra
         const bool isCplx = A.isComplex();
         const bool useReal = (compMethod == "real") || (compMethod == "auto" && !isCplx);
         auto getCplx = [&](keel::usize r, keel::usize c) -> keel::c64 {
-            return isCplx ? A.complexData()[r + c * m] : keel::c64(A.elemAsDouble(r + c * m), 0.0);
+            return A.elemAsComplex(r + c * m);
         };
         keel::stable_sort(ord.begin(), ord.end(), [&](keel::usize a, keel::usize b) {
             for (keel::usize k2 = 0; k2 < cols.size(); ++k2) {

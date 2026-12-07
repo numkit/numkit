@@ -440,8 +440,7 @@ void latc2tf_reg(keel::ArrayRef<Value> args, keel::usize nargout, keel::MutArray
     const bool isCx = K.isComplex() || (hasLadder && args[1].isComplex());
 
     auto readCx = [](const Value &v, keel::usize idx) -> keel::c64 {
-        return v.isComplex() ? v.complexData()[idx]
-                             : keel::c64(v.elemAsDouble(idx), 0.0);
+        return v.elemAsComplex(idx);
     };
 
     // Step-up Levinson recursion:

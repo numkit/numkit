@@ -344,7 +344,7 @@ Value reduceAllElementsScalar(const Value &x, ValueType outType, keel::Allocator
 inline keel::c64 readElemAsComplex(const Value &x, keel::usize i, bool typeMatches)
 {
     if (typeMatches) return x.complexData()[i];
-    return keel::c64(x.elemAsDouble(i), 0.0);
+    return x.elemAsComplex(i);
 }
 
 inline Value allocComplexReduceOutput(const Value &x, keel::i32 redDim, keel::Allocator *mr)
