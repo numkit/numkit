@@ -23,7 +23,6 @@
 #include <numkit/value/argcheck.hpp>
 #include <numkit/value/value.hpp>
 #include <numkit/ops/helpers.hpp>
-#include <numkit/builtin/detail/elmat/matrix_detail.hpp>
 #include <numkit/ops/coercions.hpp>
 #include <numkit/ops/reductions.hpp>
 
@@ -395,10 +394,9 @@ void builtin_find(keel::ArrayRef<Value> args, keel::usize nargout, keel::MutArra
     const Value &x = args[0];
 
     // Optional count K (args[1]) and direction (args[2]: 'first' default /
-    // 'last'). MATLAB: K must be a positive scalar integer; K exceeding the
-    // nonzero count returns all. 'last' returns the last K nonzeros, still in
-    // ascending index order. Applies to BOTH the single-output (linear
-    // indices) and the [r,c] / [r,c,v] subscript forms.
+    // 'last'). Reference engine: K must be a positive scalar integer; K
+    // exceeding the nonzero count returns all. 'last' returns the last K
+    // nonzeros, still in ascending index order.
     bool haveK = args.size() >= 2 && !args[1].isEmpty();
     keel::usize kReq = 0;
     if (haveK) {
@@ -426,63 +424,13 @@ void builtin_find(keel::ArrayRef<Value> args, keel::usize nargout, keel::MutArra
                          0, 0, "find", "", "numkit:find:badDir");
     }
 
-    keel::ArenaTemp scratch = keel::get_scratch(mr);
-    auto lin = keel::Array<keel::usize>(scratch.allocator());
-    forEachNonzero(x, [&](keel::usize i) { lin.push_back(i); });
-
-    // Window of [start, start+count) into the ascending nonzero-index list.
-    keel::usize start = 0, count = lin.size();
-    if (haveK && kReq < lin.size()) {
-        count = kReq;
-        start = fromLast ? lin.size() - kReq : 0;
-    }
-
-    const keel::usize R = x.dims().rows() == 0 ? 1 : x.dims().rows();
-    const bool rowResult = !x.dims().is3D() && x.dims().rows() == 1;
-    auto mk = [&](ValueType t) {
-        return rowResult ? Value::matrix(1, count, t, mr)
-                         : Value::matrix(count, 1, t, mr);
-    };
-
+    const keel::usize kArg = haveK ? kReq : 0u;
     if (nargout <= 1) {
-        Value r = mk(ValueType::DOUBLE);
-        keel::f64 *rd = r.doubleDataMut();
-        for (keel::usize t = 0; t < count; ++t)
-            rd[t] = keel::as<keel::f64>(lin[start + t] + 1);
-        outs[0] = keel::move(r);
+        outs[0] = find(x, kArg, fromLast, mr);
         return;
     }
-
-    // [r, c] = find(X) / [r, c, v] = find(X): row/column subscripts (and the
-    // nonzero values). Subscripts/values inherit X's vector orientation (row
-    // vector → row results, otherwise column results), matching MATLAB.
-    Value rowV = mk(ValueType::DOUBLE);
-    Value colV = mk(ValueType::DOUBLE);
-    keel::f64 *rd = rowV.doubleDataMut();
-    keel::f64 *cd = colV.doubleDataMut();
-    for (keel::usize t = 0; t < count; ++t) {
-        const keel::usize i = lin[start + t];
-        rd[t] = keel::as<keel::f64>(i % R + 1);
-        cd[t] = keel::as<keel::f64>(i / R + 1);
-    }
-    outs[0] = keel::move(rowV);
-    outs[1] = keel::move(colV);
-
-    if (nargout >= 3) {
-        if (x.type() == ValueType::COMPLEX) {
-            Value valV = mk(ValueType::COMPLEX);
-            const keel::c64 *src = x.complexData();
-            keel::c64 *vd = valV.complexDataMut();
-            for (keel::usize t = 0; t < count; ++t) vd[t] = src[lin[start + t]];
-            outs[2] = keel::move(valV);
-        } else {
-            Value valV = mk(ValueType::DOUBLE);
-            keel::f64 *vd = valV.doubleDataMut();
-            const keel::ArrayRef<keel::f64> xv = x.viewDouble(scratch);
-            for (keel::usize t = 0; t < count; ++t) vd[t] = xv[lin[start + t]];
-            outs[2] = keel::move(valV);
-        }
-    }
+    const keel::usize nOut = keel::min<keel::usize>(nargout, 3u);
+    find(x, kArg, fromLast, keel::MutArrayRef<Value>(outs.data(), nOut), mr);
 }
 
 void builtin_nnz(keel::ArrayRef<Value> args, keel::usize /*nargout*/, keel::MutArrayRef<Value> outs, CallContext &ctx)

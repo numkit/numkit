@@ -21,7 +21,7 @@
 #include <numkit/value/argcheck.hpp>
 #include <numkit/value/error.hpp>
 #include <numkit/value/value.hpp>
-#include <numkit/builtin/detail/elfun/_unary_hint.hpp>  // 3-arg sin/cos/exp/log/abs hint overloads
+#include <numkit/ops/unary_hint.hpp>  // 3-arg sin/cos/exp/log/abs hint overloads
 #include <numkit/ops/vecdim.hpp>
 #include <numkit/ops/coercions.hpp>
 #include <numkit/ops/helpers.hpp>

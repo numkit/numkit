@@ -16,9 +16,6 @@
 #include <numkit/value/error.hpp>
 #include <numkit/value/value.hpp>
 #include <numkit/ops/helpers.hpp>
-#include <numkit/builtin/detail/datatypes/types_detail.hpp>
-#include <numkit/value/error.hpp>
-
 
 namespace numkit::builtin {
 using namespace numkit::builtin;  // C4c localized (umbrella removed)
@@ -160,19 +157,21 @@ void builtin_anynan(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<V
 void builtin_isequal(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs, CallContext &ctx)
 {
     argcheck::checkNargin(args.size(), 2, "isequal");
+    auto *mr = ctx.engine->allocator();
     bool eq = true;
     for (keel::usize i = 1; i < args.size() && eq; ++i)
-        eq = valuesEqual(args[0], args[i], false);
-    outs[0] = Value::logicalScalar(eq, ctx.engine->allocator());
+        eq = valuesEqual(args[0], args[i], false, mr);
+    outs[0] = Value::logicalScalar(eq, mr);
 }
 
 void builtin_isequaln(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs, CallContext &ctx)
 {
     argcheck::checkNargin(args.size(), 2, "isequaln");
+    auto *mr = ctx.engine->allocator();
     bool eq = true;
     for (keel::usize i = 1; i < args.size() && eq; ++i)
-        eq = valuesEqual(args[0], args[i], true);
-    outs[0] = Value::logicalScalar(eq, ctx.engine->allocator());
+        eq = valuesEqual(args[0], args[i], true, mr);
+    outs[0] = Value::logicalScalar(eq, mr);
 }
 
 void builtin_class(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs, CallContext &ctx)

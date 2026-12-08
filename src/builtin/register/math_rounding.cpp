@@ -4,7 +4,7 @@
 #include <keel/ref.h>
 #include <keel/string.h>
 #include <keel/utf8.h>
-#include <numkit/builtin/detail/elfun/_unary_hint.hpp>
+#include <numkit/ops/unary_hint.hpp>
 #include <numkit/builtin/elfun.hpp>
 #include <numkit/core/engine.hpp>
 #include <numkit/ops/helpers.hpp>

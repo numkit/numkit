@@ -23,7 +23,6 @@
 #include <numkit/value/argcheck.hpp>
 #include <numkit/value/value.hpp>
 #include <numkit/ops/helpers.hpp>
-#include <numkit/builtin/detail/elmat/matrix_detail.hpp>
 #include <numkit/ops/reductions.hpp>
 
 
@@ -614,9 +613,9 @@ void builtin_topkrows(keel::ArrayRef<Value> args, keel::usize nargout, keel::Mut
     };
 
     keel::ArenaTemp scratch = keel::get_scratch(mr);
-    keel::Array<keel::usize> cols(mr);
-    keel::Array<keel::u8> desc(mr);
-    keel::String compMethod = keel::String::from("auto", mr);
+    keel::Array<keel::i32> cols(scratch.allocator());
+    keel::Array<bool> desc(scratch.allocator());
+    keel::String compMethod = keel::String::from("auto", scratch.allocator());
     keel::usize i = 2;
     if (i < args.size() && !args[i].isText() && !args[i].isCell()) {
         // Numeric col vector.
@@ -625,20 +624,26 @@ void builtin_topkrows(keel::ArrayRef<Value> args, keel::usize nargout, keel::Mut
         cols.reserve(cv.size());
         for (keel::usize kk = 0; kk < cv.size(); ++kk) {
             const keel::f64 v = cv[kk];
-            if (v < 1.0 || v != keel::floor(v))
+            if (v < 1.0 || v != keel::floor(v) || v > keel::as<keel::f64>(keel::Limits<keel::i32>::kMax))
                 throw Error("topkrows: col must be a positive integer "
                             "or vector of positive integers",
                             0, 0, "topkrows", "", "numkit:topkrows:badCol");
-            cols.push_back(keel::as<keel::usize>(v) - 1);
+            cols.push_back(keel::as<keel::i32>(v));
         }
         ++i;
     }
     if (i < args.size()) {
-        if (args[i].isCell() || (args[i].isString() && args[i].numel() > 1)) {
+        if (args[i].isCell()) {
             const auto &vec = args[i].cellDataVec();
             desc.reserve(vec.size());
             for (const auto &el : vec)
-                desc.push_back(parseDirStr(el.toString()));
+                desc.push_back(parseDirStr(el.toString()) != 0u);
+            ++i;
+        } else if (args[i].isString() && args[i].numel() > 1) {
+            const keel::usize nStr = args[i].numel();
+            desc.reserve(nStr);
+            for (keel::usize idx = 0; idx < nStr; ++idx)
+                desc.push_back(parseDirStr(args[i].stringElemRef(idx)) != 0u);
             ++i;
         } else if (args[i].isText()) {
             const keel::String s = toLower(args[i].toString());
@@ -652,7 +657,7 @@ void builtin_topkrows(keel::ArrayRef<Value> args, keel::usize nargout, keel::Mut
                                 0, 0, "topkrows", "", "numkit:topkrows:badCompMethod");
                 i += 2;
             } else {
-                desc.push_back(parseDirStr(s));
+                desc.push_back(parseDirStr(s) != 0u);
                 ++i;
             }
         }
@@ -675,92 +680,13 @@ void builtin_topkrows(keel::ArrayRef<Value> args, keel::usize nargout, keel::Mut
                     0, 0, "topkrows", "", "numkit:topkrows:badArg");
     }
 
-    const Value &A = args[0];
-    if (A.isComplex() || compMethod == "abs") {
-        if (A.dims().ndim() != 2)
-            throw Error("topkrows: input must be a 2D matrix",
-                        0, 0, "topkrows", "", "numkit:topkrows:notMatrix");
-        const keel::usize m = A.dims().rows();
-        const keel::usize n = A.dims().cols();
-        const keel::usize kk = keel::min(keel::as<keel::usize>(kd), m);
-        if (cols.empty()) {
-            cols.reserve(n);
-            for (keel::usize j = 0; j < n; ++j) cols.push_back(j);
-        }
-        for (keel::usize j : cols)
-            if (j >= n)
-                throw Error("topkrows: column index out of range",
-                            0, 0, "topkrows", "", "numkit:topkrows:badCol");
-        if (desc.empty()) desc.assign(cols.size(), 1u);
-        else if (desc.size() == 1) desc.assign(cols.size(), desc[0]);
-        else if (desc.size() != cols.size())
-            throw Error("topkrows: direction must be a scalar or match the length of col",
-                        0, 0, "topkrows", "", "numkit:topkrows:dirSize");
-
-        keel::Array<keel::usize> ord(mr);
-        ord.resize(m);
-        for (keel::usize r = 0; r < m; ++r) ord[r] = r;
-        const bool isCplx = A.isComplex();
-        const bool useReal = (compMethod == "real") || (compMethod == "auto" && !isCplx);
-        const keel::ArrayRef<keel::c64> acv = A.viewComplex(scratch);
-        auto getCplx = [&](keel::usize r, keel::usize c) -> keel::c64 {
-            return acv[r + c * m];
-        };
-        keel::stable_sort(ord.begin(), ord.end(), [&](keel::usize a, keel::usize b) {
-            for (keel::usize k2 = 0; k2 < cols.size(); ++k2) {
-                const keel::usize j = cols[k2];
-                const keel::c64 za = getCplx(a, j);
-                const keel::c64 zb = getCplx(b, j);
-                keel::f64 ka1, ka2, kb1, kb2;
-                if (useReal) {
-                    ka1 = za.real(); ka2 = za.imag();
-                    kb1 = zb.real(); kb2 = zb.imag();
-                } else {
-                    ka1 = keel::abs(za); ka2 = keel::atan2(za.imag(), za.real());
-                    kb1 = keel::abs(zb); kb2 = keel::atan2(zb.imag(), zb.real());
-                }
-                if (ka1 != kb1) return desc[k2] ? (ka1 > kb1) : (ka1 < kb1);
-                if (ka2 != kb2) return desc[k2] ? (ka2 > kb2) : (ka2 < kb2);
-            }
-            return false;
-        });
-
-        Value out = (n == 0) ? Value::matrix(kk, 0, A.type(), mr)
-                             : Value::matrix(kk, n, A.type(), mr);
-        for (keel::usize r = 0; r < kk; ++r) {
-            const keel::usize srcR = ord[r];
-            for (keel::usize j = 0; j < n; ++j) {
-                const keel::usize srcLin = srcR + j * m;
-                const keel::usize dstLin = r + j * kk;
-                if (isCplx)
-                    out.complexDataMut()[dstLin] = acv[srcLin];
-                else
-                    out.doubleDataMut()[dstLin] = acv[srcLin].real();
-            }
-        }
-        outs[0] = keel::move(out);
-        if (nargout >= 2) {
-            auto I = Value::matrix(kk, 1, ValueType::DOUBLE, mr);
-            keel::f64 *id = I.doubleDataMut();
-            for (keel::usize k2 = 0; k2 < kk; ++k2)
-                id[k2] = keel::as<keel::f64>(ord[k2] + 1);
-            outs[1] = keel::move(I);
-        }
-        return;
-    }
-
-    keel::Array<keel::usize> idx_out(mr);
-    auto B = topkrows_full(args[0], keel::as<keel::usize>(kd),
-                            keel::ArrayRef<keel::usize>(cols.data(), cols.size()),
-                            keel::ArrayRef<keel::u8>(desc.data(), desc.size()),
-                            (nargout >= 2) ? &idx_out : nullptr, mr);
-    outs[0] = keel::move(B);
+    const keel::usize kReq = keel::as<keel::usize>(kd);
     if (nargout >= 2) {
-        auto I = Value::matrix(idx_out.size(), 1, ValueType::DOUBLE, mr);
-        keel::f64 *id = I.doubleDataMut();
-        for (keel::usize k2 = 0; k2 < idx_out.size(); ++k2)
-            id[k2] = keel::f64(idx_out[k2] + 1);  // 1-indexed
+        auto [B, I] = topkrows(args[0], kReq, cols.as_ref(), desc.as_ref(), compMethod.as_ref(), mr);
+        outs[0] = keel::move(B);
         outs[1] = keel::move(I);
+    } else {
+        outs[0] = topkrowsValues(args[0], kReq, cols.as_ref(), desc.as_ref(), compMethod.as_ref(), mr);
     }
 }
 

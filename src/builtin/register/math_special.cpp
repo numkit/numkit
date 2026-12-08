@@ -9,7 +9,7 @@
 #include <keel/ref.h>
 #include <numkit/core/engine.hpp>
 #include <numkit/core/engine.hpp>
-#include <numkit/builtin/detail/elfun/_unary_hint.hpp>
+#include <numkit/ops/unary_hint.hpp>
 #include <numkit/builtin/specfun.hpp>
 #include <numkit/value/argcheck.hpp>
 #include <numkit/value/error.hpp>
