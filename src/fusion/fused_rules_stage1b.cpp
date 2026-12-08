@@ -9,21 +9,21 @@ namespace {
 
 bool execUnaryAffine(const Value *ops, keel::usize n, Value &out,
                      keel::Allocator *mr, InnerKind kind,
-                     numkit::ops::UnaryAffineFn fn) {
+                     keel::vmath::UnaryOp fn) {
     keel::f64 scale = 0.0, offset = 0.0;
     const Value *x = nullptr;
     if (bindInner(ops, n, kind, scale, offset, x)) {
         const keel::usize N = x->numel();
         allocOrStealFused(out, *x, ValueType::DOUBLE, mr);
-        if (fn == numkit::ops::UnaryAffineFn::Sqrt) {
-            if (!ops::tryFusedUnaryAffine(x->doubleData(), scale, offset, fn,
-                                          out.doubleDataMut(), N)) {
+        if (fn == keel::vmath::UnaryOp::Sqrt) {
+            if (!keel::vmath::try_unary_affine(fn, x->doubleData(), scale, offset,
+                                               out.doubleDataMut(), N)) {
                 out = Value();
                 return false;  // negative real → complex per-op path
             }
         } else {
-            ops::fusedUnaryAffine(x->doubleData(), scale, offset, fn,
-                                  out.doubleDataMut(), N);
+            keel::vmath::unary_affine(fn, x->doubleData(), scale, offset,
+                                      out.doubleDataMut(), N);
         }
         return true;
     }
@@ -33,15 +33,15 @@ bool execUnaryAffine(const Value *ops, keel::usize n, Value &out,
         if (bindInnerF32(ops, n, kind, fscale, foffset, sx)) {
             const keel::usize N = sx->numel();
             allocOrStealFused(out, *sx, ValueType::SINGLE, mr);
-            if (fn == numkit::ops::UnaryAffineFn::Sqrt) {
-                if (!ops::tryFusedUnaryAffine(sx->singleData(), fscale, foffset, fn,
-                                              out.singleDataMut(), N)) {
+            if (fn == keel::vmath::UnaryOp::Sqrt) {
+                if (!keel::vmath::try_unary_affine(fn, sx->singleData(), fscale, foffset,
+                                                   out.singleDataMut(), N)) {
                     out = Value();
                     return false;
                 }
             } else {
-                ops::fusedUnaryAffine(sx->singleData(), fscale, foffset, fn,
-                                      out.singleDataMut(), N);
+                keel::vmath::unary_affine(fn, sx->singleData(), fscale, foffset,
+                                          out.singleDataMut(), N);
             }
             return true;
         }
@@ -54,13 +54,13 @@ bool execUnaryAffine(const Value *ops, keel::usize n, Value &out,
         const Value *cx = nullptr;
         if (bindInnerCx(ops, n, kind, cscale, coffset, affine, cx)) {
             allocOrStealFused(out, *cx, ValueType::COMPLEX, mr);
-            if (fn == numkit::ops::UnaryAffineFn::Sqrt)
-                ops::fusedSqrtAffineCx(cx->complexData(), cscale, coffset, affine,
-                                       out.complexDataMut(), cx->numel());
+            if (fn == keel::vmath::UnaryOp::Sqrt)
+                keel::vmath::fused_sqrt_affine_cx(cx->complexData(), cscale, coffset, affine,
+                                                  out.complexDataMut(), cx->numel());
             else
-                ops::fusedRoundLikeAffineCx(cx->complexData(), cscale, coffset,
-                                            affine, fn, out.complexDataMut(),
-                                            cx->numel());
+                keel::vmath::fused_round_like_affine_cx(cx->complexData(), cscale, coffset,
+                                                        affine, fn, out.complexDataMut(),
+                                                        cx->numel());
             return true;
         }
     }
@@ -69,21 +69,21 @@ bool execUnaryAffine(const Value *ops, keel::usize n, Value &out,
 
 // f((x-sub)/div) for f ∈ {sqrt, floor, ceil}. sqrt declines on a negative inner.
 bool execUnaryDiv(const Value *ops, keel::usize n, Value &out,
-                  keel::Allocator *mr, numkit::ops::UnaryAffineFn fn) {
+                  keel::Allocator *mr, keel::vmath::UnaryOp fn) {
     keel::f64 sub = 0.0, div = 0.0;
     const Value *x = nullptr;
     if (bindDivInner(ops, n, sub, div, x)) {
         const keel::usize N = x->numel();
         allocOrStealFused(out, *x, ValueType::DOUBLE, mr);
-        if (fn == numkit::ops::UnaryAffineFn::Sqrt) {
-            if (!ops::tryFusedUnaryShiftDiv(x->doubleData(), sub, div, fn,
-                                            out.doubleDataMut(), N)) {
+        if (fn == keel::vmath::UnaryOp::Sqrt) {
+            if (!keel::vmath::try_unary_shift_div(fn, x->doubleData(), sub, div,
+                                                  out.doubleDataMut(), N)) {
                 out = Value();
                 return false;
             }
         } else {
-            ops::fusedUnaryShiftDiv(x->doubleData(), sub, div, fn,
-                                    out.doubleDataMut(), N);
+            keel::vmath::unary_shift_div(fn, x->doubleData(), sub, div,
+                                         out.doubleDataMut(), N);
         }
         return true;
     }
@@ -93,15 +93,15 @@ bool execUnaryDiv(const Value *ops, keel::usize n, Value &out,
         if (bindDivInnerF32(ops, n, fsub, fdiv, sx)) {
             const keel::usize N = sx->numel();
             allocOrStealFused(out, *sx, ValueType::SINGLE, mr);
-            if (fn == numkit::ops::UnaryAffineFn::Sqrt) {
-                if (!ops::tryFusedUnaryShiftDiv(sx->singleData(), fsub, fdiv, fn,
-                                                out.singleDataMut(), N)) {
+            if (fn == keel::vmath::UnaryOp::Sqrt) {
+                if (!keel::vmath::try_unary_shift_div(fn, sx->singleData(), fsub, fdiv,
+                                                      out.singleDataMut(), N)) {
                     out = Value();
                     return false;
                 }
             } else {
-                ops::fusedUnaryShiftDiv(sx->singleData(), fsub, fdiv, fn,
-                                        out.singleDataMut(), N);
+                keel::vmath::unary_shift_div(fn, sx->singleData(), fsub, fdiv,
+                                             out.singleDataMut(), N);
             }
             return true;
         }
@@ -111,12 +111,12 @@ bool execUnaryDiv(const Value *ops, keel::usize n, Value &out,
         const Value *cx = nullptr;
         if (bindDivInnerCx(ops, n, csub, cdiv, cx)) {
             allocOrStealFused(out, *cx, ValueType::COMPLEX, mr);
-            if (fn == numkit::ops::UnaryAffineFn::Sqrt)
-                ops::fusedSqrtShiftDivCx(cx->complexData(), csub, cdiv,
-                                         out.complexDataMut(), cx->numel());
+            if (fn == keel::vmath::UnaryOp::Sqrt)
+                keel::vmath::fused_sqrt_shift_div_cx(cx->complexData(), csub, cdiv,
+                                                     out.complexDataMut(), cx->numel());
             else
-                ops::fusedRoundLikeShiftDivCx(cx->complexData(), csub, cdiv, fn,
-                                              out.complexDataMut(), cx->numel());
+                keel::vmath::fused_round_like_shift_div_cx(cx->complexData(), csub, cdiv, fn,
+                                                           out.complexDataMut(), cx->numel());
             return true;
         }
     }
@@ -163,8 +163,8 @@ bool execSqAffine(const Value *ops, keel::usize n, Value &out,
     const Value *x = nullptr;
     if (bindInner(ops, n, kind, scale, offset, x)) {
         allocOrStealFused(out, *x, ValueType::DOUBLE, mr);
-        ops::fusedSqAffine(x->doubleData(), scale, offset, out.doubleDataMut(),
-                           x->numel());
+        keel::vmath::fused_sq_affine(x->doubleData(), scale, offset, out.doubleDataMut(),
+                                     x->numel());
         return true;
     }
     keel::c64 cscale, coffset;
@@ -172,8 +172,8 @@ bool execSqAffine(const Value *ops, keel::usize n, Value &out,
     const Value *cx = nullptr;
     if (bindInnerCx(ops, n, kind, cscale, coffset, affine, cx)) {  // (<inner>).^2
         allocOrStealFused(out, *cx, ValueType::COMPLEX, mr);
-        ops::fusedSqAffineCx(cx->complexData(), cscale, coffset, affine,
-                             out.complexDataMut(), cx->numel());
+        keel::vmath::fused_sq_affine_cx(cx->complexData(), cscale, coffset, affine,
+                                        out.complexDataMut(), cx->numel());
         return true;
     }
     return false;
@@ -193,41 +193,41 @@ bool execSqDiff(const Value *ops, keel::usize n, Value &out,
     if (aArr && bArr) {
         if (A.dims() != B.dims()) return false;
         allocOrStealFused(out, A, ValueType::DOUBLE, mr, &B);
-        ops::fusedSqDiff(A.doubleData(), B.doubleData(), out.doubleDataMut(),
-                         A.numel());
+        keel::vmath::fused_sq_diff(A.doubleData(), B.doubleData(), out.doubleDataMut(),
+                                   A.numel());
         return true;
     }
     if (aArr && isRealDoubleScalar(B)) {
         allocOrStealFused(out, A, ValueType::DOUBLE, mr);
-        ops::fusedSqAffine(A.doubleData(), 1.0, -B.toScalar(),
-                           out.doubleDataMut(), A.numel());
+        keel::vmath::fused_sq_affine(A.doubleData(), 1.0, -B.toScalar(),
+                                     out.doubleDataMut(), A.numel());
         return true;
     }
     if (bArr && isRealDoubleScalar(A)) {
         allocOrStealFused(out, B, ValueType::DOUBLE, mr);
-        ops::fusedSqAffine(B.doubleData(), 1.0, -A.toScalar(),
-                           out.doubleDataMut(), B.numel());
+        keel::vmath::fused_sq_affine(B.doubleData(), 1.0, -A.toScalar(),
+                                     out.doubleDataMut(), B.numel());
         return true;
     }
     // complex (z - w).^2 (two arrays) and array-scalar (z-c).^2 / (c-z).^2 — the
     // dedicated complex diff kernels do a genuine subtract then std::pow(·,2).
     if (isFusibleComplexArray(A) && isFusibleComplexArray(B) && A.dims() == B.dims()) {
         allocOrStealFused(out, A, ValueType::COMPLEX, mr, &B);
-        ops::fusedSqDiffCx(A.complexData(), B.complexData(), out.complexDataMut(),
-                           A.numel());
+        keel::vmath::fused_sq_diff_cx(A.complexData(), B.complexData(), out.complexDataMut(),
+                                      A.numel());
         return true;
     }
     keel::c64 csc;
     if (isFusibleComplexArray(A) && asComplexScalar(B, csc)) {   // (z - c).^2
         allocOrStealFused(out, A, ValueType::COMPLEX, mr);
-        ops::fusedSqDiffScalarCx(A.complexData(), csc, /*rev=*/false,
-                                 out.complexDataMut(), A.numel());
+        keel::vmath::fused_sq_diff_scalar_cx(A.complexData(), csc, /*rev=*/false,
+                                             out.complexDataMut(), A.numel());
         return true;
     }
     if (isFusibleComplexArray(B) && asComplexScalar(A, csc)) {   // (c - z).^2
         allocOrStealFused(out, B, ValueType::COMPLEX, mr);
-        ops::fusedSqDiffScalarCx(B.complexData(), csc, /*rev=*/true,
-                                 out.complexDataMut(), B.numel());
+        keel::vmath::fused_sq_diff_scalar_cx(B.complexData(), csc, /*rev=*/true,
+                                             out.complexDataMut(), B.numel());
         return true;
     }
     return false;
@@ -242,16 +242,16 @@ bool execSqDivInner(const Value *ops, keel::usize n, Value &out,
     const Value *x = nullptr;
     if (bindDivInner(ops, n, sub, div, x)) {
         allocOrStealFused(out, *x, ValueType::DOUBLE, mr);
-        ops::fusedSqShiftDiv(x->doubleData(), sub, div, out.doubleDataMut(),
-                             x->numel());
+        keel::vmath::fused_sq_shift_div(x->doubleData(), sub, div, out.doubleDataMut(),
+                                        x->numel());
         return true;
     }
     keel::c64 csub, cdiv;
     const Value *cx = nullptr;
     if (bindDivInnerCx(ops, n, csub, cdiv, cx)) {   // ((z-c)./d).^2 complex
         allocOrStealFused(out, *cx, ValueType::COMPLEX, mr);
-        ops::fusedSqShiftDivCx(cx->complexData(), csub, cdiv, out.complexDataMut(),
-                               cx->numel());
+        keel::vmath::fused_sq_shift_div_cx(cx->complexData(), csub, cdiv, out.complexDataMut(),
+                                           cx->numel());
         return true;
     }
     return false;
@@ -267,16 +267,16 @@ bool execAbsDivInner(const Value *ops, keel::usize n, Value &out,
     const Value *x = nullptr;
     if (bindDivInner(ops, n, sub, div, x)) {
         allocOrStealFused(out, *x, ValueType::DOUBLE, mr);
-        ops::fusedAbsShiftDiv(x->doubleData(), sub, div, out.doubleDataMut(),
-                              x->numel());
+        keel::vmath::fused_abs_shift_div(x->doubleData(), sub, div, out.doubleDataMut(),
+                                         x->numel());
         return true;
     }
     keel::c64 csub, cdiv;
     const Value *cx = nullptr;
     if (bindDivInnerCx(ops, n, csub, cdiv, cx)) {   // |z./d| → real out
         allocOrStealFused(out, *cx, ValueType::DOUBLE, mr);
-        ops::fusedAbsShiftDivCx(cx->complexData(), csub, cdiv, out.doubleDataMut(),
-                                cx->numel());
+        keel::vmath::fused_abs_shift_div_cx(cx->complexData(), csub, cdiv, out.doubleDataMut(),
+                                            cx->numel());
         return true;
     }
     return false;
@@ -292,15 +292,15 @@ bool execSqrtSumSq(const Value *ops, keel::usize n, Value &out,
     };
     if (isArr(x) && isArr(y) && x.dims() == y.dims()) {
         allocOrStealFused(out, x, ValueType::DOUBLE, mr, &y);
-        ops::fusedSqrtSumSq(x.doubleData(), y.doubleData(), out.doubleDataMut(),
-                            x.numel());
+        keel::vmath::fused_sqrt_sum_sq(x.doubleData(), y.doubleData(), out.doubleDataMut(),
+                                       x.numel());
         return true;
     }
     // complex sqrt(z.^2 + w.^2) → std::sqrt(pow(z,2)+pow(w,2)) (complex out).
     if (isFusibleComplexArray(x) && isFusibleComplexArray(y) && x.dims() == y.dims()) {
         allocOrStealFused(out, x, ValueType::COMPLEX, mr, &y);
-        ops::fusedSqrtSumSqCx(x.complexData(), y.complexData(),
-                              out.complexDataMut(), x.numel());
+        keel::vmath::fused_sqrt_sum_sq_cx(x.complexData(), y.complexData(),
+                                          out.complexDataMut(), x.numel());
         return true;
     }
     if (isFusibleSingleArray(x) && isFusibleSingleArray(y) && x.dims() == y.dims()) {
@@ -371,14 +371,14 @@ bool execSoftThreshold(const Value *ops, keel::usize n, Value &out,
     if (x.type() == ValueType::DOUBLE && !x.isComplex() &&
         x.numel() >= kFusionMinElems) {
         allocOrStealFused(out, x, ValueType::DOUBLE, mr);
-        ops::fusedSoftThreshold(x.doubleData(), t.toScalar(), out.doubleDataMut(),
-                                x.numel());
+        keel::vmath::fused_soft_threshold(x.doubleData(), t.toScalar(), out.doubleDataMut(),
+                                          x.numel());
         return true;
     }
     if (isFusibleComplexArray(x)) {                  // sign(z).*max(0,|z|-t) → complex
         allocOrStealFused(out, x, ValueType::COMPLEX, mr);
-        ops::fusedSoftThresholdCx(x.complexData(), t.toScalar(),
-                                  out.complexDataMut(), x.numel());
+        keel::vmath::fused_soft_threshold_cx(x.complexData(), t.toScalar(),
+                                             out.complexDataMut(), x.numel());
         return true;
     }
     return false;
@@ -405,7 +405,7 @@ void registerFusionRulesStage1(Engine &engine) {
     // unary-affine f(<inner>): one rule per (function, inner spelling). The
     // function-id and inner kind are baked into the captured closures, so every
     // affine spelling (a.*x±b, a.*x, x±c) of the argument fuses.
-    using UF = numkit::ops::UnaryAffineFn;
+    using UF = keel::vmath::UnaryOp;
     auto addUnaryAffine = [&engine](const char *name, const char *fname, UF fn) {
         for (InnerKind kind : kAllInnerKinds) {
             FusionRule r;
@@ -426,7 +426,7 @@ void registerFusionRulesStage1(Engine &engine) {
     addUnaryAffine("sqrt_affine",  "sqrt",  UF::Sqrt);
     addUnaryAffine("floor_affine", "floor", UF::Floor);
     addUnaryAffine("ceil_affine",  "ceil",  UF::Ceil);
-    addUnaryAffine("fix_affine",   "fix",   UF::Fix);    // trunc toward zero (exact)
+    addUnaryAffine("fix_affine",   "fix",   UF::Trunc);  // trunc toward zero (exact)
     addUnaryAffine("round_affine", "round", UF::Round);  // half-away (CopySign+Trunc)
 
     // f(x./d) / f((x-c)./d) — the divide-inner variant (separate kernel).
@@ -448,7 +448,7 @@ void registerFusionRulesStage1(Engine &engine) {
     addUnaryDiv("sqrt_div",  "sqrt",  UF::Sqrt);
     addUnaryDiv("floor_div", "floor", UF::Floor);
     addUnaryDiv("ceil_div",  "ceil",  UF::Ceil);
-    addUnaryDiv("fix_div",   "fix",   UF::Fix);
+    addUnaryDiv("fix_div",   "fix",   UF::Trunc);
     addUnaryDiv("round_div", "round", UF::Round);
 
     // (<inner>).^2: every inner spelling except ShiftSub (sq_diff owns it).

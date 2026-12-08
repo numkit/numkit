@@ -19,8 +19,8 @@
 #include <numkit/value/error.hpp>
 #include <numkit/core/engine.hpp>
 #include <numkit/value/index.hpp>
+#include <keel/vmath.h>
 #include <numkit/builtin/ops.hpp>
-#include <numkit/ops/binary_ops.hpp>
 #include <numkit/ops/parallel_for.hpp>
 
 #include "core/vm/vm_internal.hpp"
@@ -307,10 +307,10 @@ bool VM::execSlice2DBinOpSet(const Instruction &I, Value *R)
                             auto runSpanF64 = [opKind](const keel::f64 *ap, const keel::f64 *bp,
                                                        keel::f64 *op, keel::usize len) noexcept {
                                 switch (opKind) {
-                                case 0: ops::detail::plusLoop(ap, bp, op, len);    break;
-                                case 1: ops::detail::minusLoop(ap, bp, op, len);   break;
-                                case 2: ops::detail::timesLoop(ap, bp, op, len);   break;
-                                case 3: ops::detail::rdivideLoop(ap, bp, op, len); break;
+                                case 0: keel::vmath::add<keel::f64>(ap, bp, op, len); break;
+                                case 1: keel::vmath::sub<keel::f64>(ap, bp, op, len); break;
+                                case 2: keel::vmath::mul<keel::f64>(ap, bp, op, len); break;
+                                case 3: keel::vmath::div<keel::f64>(ap, bp, op, len); break;
                                 }
                             };
 

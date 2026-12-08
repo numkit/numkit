@@ -19,8 +19,6 @@
 #include <numkit/builtin/datafun.hpp>
 #include <numkit/builtin/ops.hpp>
 #include <numkit/builtin/polyfun.hpp>
-#include <numkit/ops/binary_ops.hpp>
-#include <numkit/ops/la_solve.hpp>
 #include <numkit/value/error.hpp>
 #include <numkit/value/argcheck.hpp>
 #include <numkit/value/value.hpp>

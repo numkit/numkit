@@ -19,7 +19,6 @@
 #include <numkit/value/error.hpp>
 #include <numkit/value/value.hpp>
 #include <numkit/ops/helpers.hpp>
-#include <numkit/builtin/detail/polyfun/polynomials_detail.hpp>
 
 
 namespace numkit::builtin {
@@ -49,13 +48,7 @@ void builtin_polyder(keel::ArrayRef<Value> args, keel::usize nargout, keel::MutA
     // (conv(a',b)-conv(a,b')) instead of the product derivative
     // (conv(a',b)+conv(a,b')). bugs/builtin/polyder-product.md.
     if (nargout <= 1) {
-        keel::ArenaTemp scratch = keel::get_scratch(mr);
-        auto av = readPolyAsDouble(args[0], "polyder", scratch.allocator());
-        auto bv = readPolyAsDouble(args[1], "polyder", scratch.allocator());
-        auto prod = polyConv(av.data(), av.size(), bv.data(), bv.size(), scratch.allocator());
-        auto deriv = polyderRaw(prod.data(), prod.size(), scratch.allocator());
-        trimLeadingZeros(deriv);
-        outs[0] = Value::fromRow(deriv.as_ref(), mr);
+        outs[0] = polyderProduct(args[0], args[1], mr);
         return;
     }
     auto [num, den] = polyder(args[0], args[1], mr);

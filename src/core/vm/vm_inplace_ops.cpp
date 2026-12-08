@@ -19,8 +19,8 @@
 #include <numkit/value/error.hpp>
 #include <numkit/core/engine.hpp>
 #include <numkit/value/index.hpp>
+#include <keel/vmath.h>
 #include <numkit/builtin/ops.hpp>
-#include <numkit/ops/binary_ops.hpp>
 #include <numkit/ops/parallel_for.hpp>
 
 #include "core/vm/vm_internal.hpp"
@@ -29,20 +29,20 @@ namespace numkit {
 
 
 static bool mapDoubleBinOp(OpCode op, bool hasScalarOperand, bool rhsIsScalar,
-                           ops::detail::DoubleBinOp &out) noexcept
+                           keel::vmath::BinaryOp &out) noexcept
 {
     switch (op) {
-    case OpCode::ADD:   out = ops::detail::DoubleBinOp::Plus;    return true;
-    case OpCode::SUB:   out = ops::detail::DoubleBinOp::Minus;   return true;
-    case OpCode::EMUL:  out = ops::detail::DoubleBinOp::Times;   return true;
-    case OpCode::ERDIV: out = ops::detail::DoubleBinOp::Rdivide; return true;
+    case OpCode::ADD:   out = keel::vmath::BinaryOp::Add; return true;
+    case OpCode::SUB:   out = keel::vmath::BinaryOp::Sub; return true;
+    case OpCode::EMUL:  out = keel::vmath::BinaryOp::Mul; return true;
+    case OpCode::ERDIV: out = keel::vmath::BinaryOp::Div; return true;
     case OpCode::MUL:
         if (!hasScalarOperand) return false;
-        out = ops::detail::DoubleBinOp::Times;
+        out = keel::vmath::BinaryOp::Mul;
         return true;
     case OpCode::RDIV:
         if (!rhsIsScalar) return false;
-        out = ops::detail::DoubleBinOp::Rdivide;
+        out = keel::vmath::BinaryOp::Div;
         return true;
     default:
         return false;
@@ -58,7 +58,7 @@ bool tryInPlaceBinaryOp(Value &dst, OpCode op,
 
     const bool lhsScalar = isArithScalar(lhs);
     const bool rhsScalar = isArithScalar(rhs);
-    ops::detail::DoubleBinOp bop{};
+    keel::vmath::BinaryOp bop{};
 
     if (dst.isHeapDouble()) {
         if (!mapDoubleBinOp(op, lhsScalar || rhsScalar, rhsScalar, bop))
@@ -71,10 +71,10 @@ bool tryInPlaceBinaryOp(Value &dst, OpCode op,
                 const keel::f64 *b = rhs.doubleDataFast();
                 keel::f64 *o = dst.doubleDataMutFast();
                 switch (bop) {
-                case ops::detail::DoubleBinOp::Plus:    ops::detail::plusLoop(a, b, o, n);    return true;
-                case ops::detail::DoubleBinOp::Minus:   ops::detail::minusLoop(a, b, o, n);   return true;
-                case ops::detail::DoubleBinOp::Times:   ops::detail::timesLoop(a, b, o, n);   return true;
-                case ops::detail::DoubleBinOp::Rdivide: ops::detail::rdivideLoop(a, b, o, n); return true;
+                case keel::vmath::BinaryOp::Add: keel::vmath::add<keel::f64>(a, b, o, n); return true;
+                case keel::vmath::BinaryOp::Sub: keel::vmath::sub<keel::f64>(a, b, o, n); return true;
+                case keel::vmath::BinaryOp::Mul: keel::vmath::mul<keel::f64>(a, b, o, n); return true;
+                case keel::vmath::BinaryOp::Div: keel::vmath::div<keel::f64>(a, b, o, n); return true;
                 }
             }
             // 2D implicit-expansion broadcast into pre-allocated matching dst buffer
@@ -88,10 +88,10 @@ bool tryInPlaceBinaryOp(Value &dst, OpCode op,
                     const keel::usize outC = (ac == 0 || bc == 0) ? 0 : keel::max(ac, bc);
                     if (outR > 0 && outC > 0
                         && dst.heapDims().rows() == outR && dst.heapDims().cols() == outC) {
-                        ops::detail::broadcastDoubleLoop(bop,
-                                                         lhs.doubleDataFast(), ar, ac,
-                                                         rhs.doubleDataFast(), br, bc,
-                                                         dst.doubleDataMutFast(), outR, outC);
+                        keel::vmath::broadcast_2d_colmajor<keel::f64>(bop,
+                                                                      lhs.doubleDataFast(), ar, ac,
+                                                                      rhs.doubleDataFast(), br, bc,
+                                                                      dst.doubleDataMutFast(), outR, outC);
                         return true;
                     }
                 }
@@ -102,18 +102,18 @@ bool tryInPlaceBinaryOp(Value &dst, OpCode op,
         if (lhsScalar && rhs.isHeapDouble() && dst.heapDims() == rhs.heapDims()) {
             const keel::usize n = dst.heapDims().numel();
             const keel::f64 sv = asScalar(lhs);
-            ops::detail::broadcastDoubleLoop(bop, &sv, 1, 1,
-                                             rhs.doubleDataFast(), n, 1,
-                                             dst.doubleDataMutFast(), n, 1);
+            keel::vmath::broadcast_2d_colmajor<keel::f64>(bop, &sv, 1, 1,
+                                                          rhs.doubleDataFast(), n, 1,
+                                                          dst.doubleDataMutFast(), n, 1);
             return true;
         }
 
         if (lhs.isHeapDouble() && rhsScalar && dst.heapDims() == lhs.heapDims()) {
             const keel::usize n = dst.heapDims().numel();
             const keel::f64 sv = asScalar(rhs);
-            ops::detail::broadcastDoubleLoop(bop, lhs.doubleDataFast(), n, 1,
-                                             &sv, 1, 1,
-                                             dst.doubleDataMutFast(), n, 1);
+            keel::vmath::broadcast_2d_colmajor<keel::f64>(bop, lhs.doubleDataFast(), n, 1,
+                                                          &sv, 1, 1,
+                                                          dst.doubleDataMutFast(), n, 1);
             return true;
         }
 
@@ -138,16 +138,16 @@ bool tryInPlaceBinaryOp(Value &dst, OpCode op,
             numkit::detail::parallel_for(n, numkit::detail::kCheapElementwiseThreshold,
                 [=](keel::usize s, keel::usize e) noexcept {
                     switch (bop) {
-                    case ops::detail::DoubleBinOp::Plus:
+                    case keel::vmath::BinaryOp::Add:
                         for (keel::usize i = s; i < e; ++i) o[i] = a[i] + b[i];
                         break;
-                    case ops::detail::DoubleBinOp::Minus:
+                    case keel::vmath::BinaryOp::Sub:
                         for (keel::usize i = s; i < e; ++i) o[i] = a[i] - b[i];
                         break;
-                    case ops::detail::DoubleBinOp::Times:
+                    case keel::vmath::BinaryOp::Mul:
                         for (keel::usize i = s; i < e; ++i) o[i] = a[i] * b[i];
                         break;
-                    case ops::detail::DoubleBinOp::Rdivide:
+                    case keel::vmath::BinaryOp::Div:
                         for (keel::usize i = s; i < e; ++i) o[i] = a[i] / b[i];
                         break;
                     }
@@ -164,16 +164,16 @@ bool tryInPlaceBinaryOp(Value &dst, OpCode op,
             numkit::detail::parallel_for(n, numkit::detail::kCheapElementwiseThreshold,
                 [=](keel::usize s, keel::usize e) noexcept {
                     switch (bop) {
-                    case ops::detail::DoubleBinOp::Plus:
+                    case keel::vmath::BinaryOp::Add:
                         for (keel::usize i = s; i < e; ++i) o[i] = sv + b[i];
                         break;
-                    case ops::detail::DoubleBinOp::Minus:
+                    case keel::vmath::BinaryOp::Sub:
                         for (keel::usize i = s; i < e; ++i) o[i] = sv - b[i];
                         break;
-                    case ops::detail::DoubleBinOp::Times:
+                    case keel::vmath::BinaryOp::Mul:
                         for (keel::usize i = s; i < e; ++i) o[i] = sv * b[i];
                         break;
-                    case ops::detail::DoubleBinOp::Rdivide:
+                    case keel::vmath::BinaryOp::Div:
                         for (keel::usize i = s; i < e; ++i) o[i] = sv / b[i];
                         break;
                     }
@@ -190,16 +190,16 @@ bool tryInPlaceBinaryOp(Value &dst, OpCode op,
             numkit::detail::parallel_for(n, numkit::detail::kCheapElementwiseThreshold,
                 [=](keel::usize s, keel::usize e) noexcept {
                     switch (bop) {
-                    case ops::detail::DoubleBinOp::Plus:
+                    case keel::vmath::BinaryOp::Add:
                         for (keel::usize i = s; i < e; ++i) o[i] = a[i] + sv;
                         break;
-                    case ops::detail::DoubleBinOp::Minus:
+                    case keel::vmath::BinaryOp::Sub:
                         for (keel::usize i = s; i < e; ++i) o[i] = a[i] - sv;
                         break;
-                    case ops::detail::DoubleBinOp::Times:
+                    case keel::vmath::BinaryOp::Mul:
                         for (keel::usize i = s; i < e; ++i) o[i] = a[i] * sv;
                         break;
-                    case ops::detail::DoubleBinOp::Rdivide:
+                    case keel::vmath::BinaryOp::Div:
                         for (keel::usize i = s; i < e; ++i) o[i] = a[i] / sv;
                         break;
                     }
@@ -226,10 +226,9 @@ bool tryInPlaceBinaryOp(Value &dst, OpCode op,
         const bool rSc = rhs.isScalar();
         if (!mapDoubleBinOp(op, lSc || rSc, rSc, bop))
             return false;
-        const auto cbop = static_cast<ops::detail::ComplexBinOp>(bop);
 
         auto bindCxOperand = [](const Value &v, keel::c64 &scBuf,
-                                const void *&ptr, ops::detail::ComplexOperandTag &tag) noexcept {
+                                const void *&ptr, keel::vmath::MixedOperandTag &tag) noexcept {
             if (v.isComplex()) {
                 if (v.isScalar()) {
                     scBuf = v.complexData()[0];
@@ -237,43 +236,43 @@ bool tryInPlaceBinaryOp(Value &dst, OpCode op,
                 } else {
                     ptr = v.complexData();
                 }
-                tag = ops::detail::ComplexOperandTag::Complex;
+                tag = keel::vmath::MixedOperandTag::Complex;
             } else if (v.isDoubleScalar()) {
                 scBuf = keel::c64(v.scalarVal(), 0.0);
                 ptr   = &scBuf;
-                tag   = ops::detail::ComplexOperandTag::Complex;
+                tag   = keel::vmath::MixedOperandTag::Complex;
             } else {
                 ptr = v.doubleDataFast();
-                tag = ops::detail::ComplexOperandTag::Double;
+                tag = keel::vmath::MixedOperandTag::Double;
             }
         };
 
         keel::c64 scA{}, scB{};
         const void *pa = nullptr, *pb = nullptr;
-        ops::detail::ComplexOperandTag ta{}, tb{};
+        keel::vmath::MixedOperandTag ta{}, tb{};
         bindCxOperand(lhs, scA, pa, ta);
         bindCxOperand(rhs, scB, pb, tb);
 
         if (!lSc && !rSc && dst.heapDims() == lhs.dims() && dst.heapDims() == rhs.dims()) {
             const keel::usize n = dst.heapDims().numel();
-            const bool anyImag = ops::detail::broadcastComplexLoop(
-                cbop, pa, ta, n, 1u, pb, tb, n, 1u, dst.complexDataMut(), n, 1u);
+            const bool anyImag = keel::vmath::broadcast_mixed_complex_2d(
+                bop, pa, ta, n, 1u, pb, tb, n, 1u, dst.complexDataMut(), n, 1u);
             if (!anyImag)
                 dst = narrowComplex(keel::move(dst), mr);
             return true;
         }
         if (lSc && !rSc && dst.heapDims() == rhs.dims()) {
             const keel::usize n = dst.heapDims().numel();
-            const bool anyImag = ops::detail::broadcastComplexLoop(
-                cbop, pa, ta, 1u, 1u, pb, tb, n, 1u, dst.complexDataMut(), n, 1u);
+            const bool anyImag = keel::vmath::broadcast_mixed_complex_2d(
+                bop, pa, ta, 1u, 1u, pb, tb, n, 1u, dst.complexDataMut(), n, 1u);
             if (!anyImag)
                 dst = narrowComplex(keel::move(dst), mr);
             return true;
         }
         if (!lSc && rSc && dst.heapDims() == lhs.dims()) {
             const keel::usize n = dst.heapDims().numel();
-            const bool anyImag = ops::detail::broadcastComplexLoop(
-                cbop, pa, ta, n, 1u, pb, tb, 1u, 1u, dst.complexDataMut(), n, 1u);
+            const bool anyImag = keel::vmath::broadcast_mixed_complex_2d(
+                bop, pa, ta, n, 1u, pb, tb, 1u, 1u, dst.complexDataMut(), n, 1u);
             if (!anyImag)
                 dst = narrowComplex(keel::move(dst), mr);
             return true;
@@ -288,8 +287,8 @@ bool tryInPlaceBinaryOp(Value &dst, OpCode op,
                 const keel::usize outC = (ac == 0u || bc == 0u) ? 0u : keel::max(ac, bc);
                 if (outR > 0u && outC > 0u
                     && dst.heapDims().rows() == outR && dst.heapDims().cols() == outC) {
-                    const bool anyImag = ops::detail::broadcastComplexLoop(
-                        cbop, pa, ta, ar, ac, pb, tb, br, bc, dst.complexDataMut(), outR, outC);
+                    const bool anyImag = keel::vmath::broadcast_mixed_complex_2d(
+                        bop, pa, ta, ar, ac, pb, tb, br, bc, dst.complexDataMut(), outR, outC);
                     if (!anyImag)
                         dst = narrowComplex(keel::move(dst), mr);
                     return true;

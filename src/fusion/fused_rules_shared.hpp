@@ -54,7 +54,7 @@
 #include <numkit/core/ast.hpp>
 #include <numkit/value/value.hpp>
 #include <keel/linalg/blas3.h>
-#include <numkit/ops/fused/fused_kernels.hpp>
+#include <keel/vmath_fused.h>
 #include <numkit/ops/helpers.hpp>   // numkit::ops::createLike
 #include <numkit/ops/parallel_for.hpp>
 

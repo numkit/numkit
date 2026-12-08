@@ -10,8 +10,8 @@ namespace {
 
 // Whether f promotes to complex anywhere — a fast skip so the common always-real
 // transcendentals run without domain checks.
-bool transDomainRestricted(numkit::ops::TransAffineFn fn) {
-    using TF = numkit::ops::TransAffineFn;
+bool transDomainRestricted(keel::vmath::UnaryOp fn) {
+    using TF = keel::vmath::UnaryOp;
     switch (fn) {
         case TF::Log: case TF::Log2: case TF::Log10:
         case TF::Log1p: case TF::Acosh:
@@ -22,20 +22,20 @@ bool transDomainRestricted(numkit::ops::TransAffineFn fn) {
 
 bool execTransAffine(const Value *ops, keel::usize n, Value &out,
                      keel::Allocator *mr, InnerKind kind,
-                     numkit::ops::TransAffineFn fn) {
+                     keel::vmath::UnaryOp fn) {
     keel::f64 scale = 0.0, offset = 0.0;
     const Value *x = nullptr;
     if (bindInner(ops, n, kind, scale, offset, x)) {
         allocOrStealFused(out, *x, ValueType::DOUBLE, mr);
         if (transDomainRestricted(fn)) {
-            if (!ops::tryFusedTransAffine(x->doubleData(), scale, offset, fn,
-                                          out.doubleDataMut(), x->numel())) {
+            if (!keel::vmath::try_unary_affine(fn, x->doubleData(), scale, offset,
+                                               out.doubleDataMut(), x->numel())) {
                 out = Value();
-                return false;  // outside real domain → MATLAB complex; per-op handles it
+                return false;  // outside real domain -> reference engine complex; per-op handles it
             }
         } else {
-            ops::fusedTransAffine(x->doubleData(), scale, offset, fn,
-                                  out.doubleDataMut(), x->numel());
+            keel::vmath::unary_affine(fn, x->doubleData(), scale, offset,
+                                      out.doubleDataMut(), x->numel());
         }
         return true;
     }
@@ -45,14 +45,14 @@ bool execTransAffine(const Value *ops, keel::usize n, Value &out,
         if (bindInnerF32(ops, n, kind, fscale, foffset, sx)) {
             allocOrStealFused(out, *sx, ValueType::SINGLE, mr);
             if (transDomainRestricted(fn)) {
-                if (!ops::tryFusedTransAffine(sx->singleData(), fscale, foffset, fn,
-                                              out.singleDataMut(), sx->numel())) {
+                if (!keel::vmath::try_unary_affine(fn, sx->singleData(), fscale, foffset,
+                                                   out.singleDataMut(), sx->numel())) {
                     out = Value();
                     return false;
                 }
             } else {
-                ops::fusedTransAffine(sx->singleData(), fscale, foffset, fn,
-                                      out.singleDataMut(), sx->numel());
+                keel::vmath::unary_affine(fn, sx->singleData(), fscale, foffset,
+                                          out.singleDataMut(), sx->numel());
             }
             return true;
         }
@@ -65,13 +65,13 @@ bool execTransAffine(const Value *ops, keel::usize n, Value &out,
         const Value *cx = nullptr;
         if (bindInnerCx(ops, n, kind, cscale, coffset, affine, cx)) {
             allocOrStealFused(out, *cx, ValueType::COMPLEX, mr);
-            ops::fusedTransAffineCx(cx->complexData(), cscale, coffset, affine, fn,
-                                    out.complexDataMut(), cx->numel());
+            keel::vmath::fused_trans_affine_cx(cx->complexData(), cscale, coffset, affine, fn,
+                                               out.complexDataMut(), cx->numel());
             return true;
         }
     }
     // Complex coefficient + real array for exp(cscale * x + coffset): Euler sincos!
-    if (fn == numkit::ops::TransAffineFn::Exp) {
+    if (fn == keel::vmath::UnaryOp::Exp) {
         auto bindRealArrCxCoeff = [&](keel::c64 &cscale, keel::c64 &coffset, const Value *&rx) -> bool {
             auto isRealArr = [](const Value &v) noexcept -> bool {
                 return (v.type() == ValueType::DOUBLE || v.type() == ValueType::SINGLE)
@@ -188,20 +188,20 @@ bool execTransAffine(const Value *ops, keel::usize n, Value &out,
 
 // f((x-sub)/div) for a transcendental f.
 bool execTransDiv(const Value *ops, keel::usize n, Value &out,
-                  keel::Allocator *mr, numkit::ops::TransAffineFn fn) {
+                  keel::Allocator *mr, keel::vmath::UnaryOp fn) {
     keel::f64 sub = 0.0, div = 0.0;
     const Value *x = nullptr;
     if (bindDivInner(ops, n, sub, div, x)) {
         allocOrStealFused(out, *x, ValueType::DOUBLE, mr);
         if (transDomainRestricted(fn)) {
-            if (!ops::tryFusedTransShiftDiv(x->doubleData(), sub, div, fn,
-                                            out.doubleDataMut(), x->numel())) {
+            if (!keel::vmath::try_unary_shift_div(fn, x->doubleData(), sub, div,
+                                                  out.doubleDataMut(), x->numel())) {
                 out = Value();
                 return false;
             }
         } else {
-            ops::fusedTransShiftDiv(x->doubleData(), sub, div, fn, out.doubleDataMut(),
-                                    x->numel());
+            keel::vmath::unary_shift_div(fn, x->doubleData(), sub, div, out.doubleDataMut(),
+                                         x->numel());
         }
         return true;
     }
@@ -211,14 +211,14 @@ bool execTransDiv(const Value *ops, keel::usize n, Value &out,
         if (bindDivInnerF32(ops, n, fsub, fdiv, sx)) {
             allocOrStealFused(out, *sx, ValueType::SINGLE, mr);
             if (transDomainRestricted(fn)) {
-                if (!ops::tryFusedTransShiftDiv(sx->singleData(), fsub, fdiv, fn,
-                                                out.singleDataMut(), sx->numel())) {
+                if (!keel::vmath::try_unary_shift_div(fn, sx->singleData(), fsub, fdiv,
+                                                      out.singleDataMut(), sx->numel())) {
                     out = Value();
                     return false;
                 }
             } else {
-                ops::fusedTransShiftDiv(sx->singleData(), fsub, fdiv, fn,
-                                        out.singleDataMut(), sx->numel());
+                keel::vmath::unary_shift_div(fn, sx->singleData(), fsub, fdiv,
+                                             out.singleDataMut(), sx->numel());
             }
             return true;
         }
@@ -228,8 +228,8 @@ bool execTransDiv(const Value *ops, keel::usize n, Value &out,
         const Value *cx = nullptr;
         if (bindDivInnerCx(ops, n, csub, cdiv, cx)) {
             allocOrStealFused(out, *cx, ValueType::COMPLEX, mr);
-            ops::fusedTransShiftDivCx(cx->complexData(), csub, cdiv, fn,
-                                      out.complexDataMut(), cx->numel());
+            keel::vmath::fused_trans_shift_div_cx(cx->complexData(), csub, cdiv, fn,
+                                                  out.complexDataMut(), cx->numel());
             return true;
         }
     }
@@ -301,12 +301,12 @@ bool execAbsSq(const Value *ops, keel::usize n, Value &out, keel::Allocator *mr)
     }
     if (x.isComplex()) {
         allocOrStealFused(out, x, ValueType::DOUBLE, mr);
-        ops::fusedAbsSqCx(x.complexData(), out.doubleDataMut(), x.numel());
+        keel::vmath::fused_abs_sq_cx(x.complexData(), out.doubleDataMut(), x.numel());
         return true;
     }
     if (x.type() == ValueType::DOUBLE && x.numel() >= 16) {
         allocOrStealFused(out, x, ValueType::DOUBLE, mr);
-        ops::fusedAbsSqReal(x.doubleData(), out.doubleDataMut(), x.numel());
+        keel::vmath::fused_abs_sq_real(x.doubleData(), out.doubleDataMut(), x.numel());
         return true;
     }
     if (x.type() == ValueType::SINGLE && x.numel() >= 16) {
@@ -362,21 +362,21 @@ bool execAbsSqSumDim(const Value *ops, keel::usize n, Value &out, keel::Allocato
         if (dim == 1) {
             if (C == 1u) {
                 keel::f64 s = 0.0;
-                ops::fusedRealDotConjDim1(x.complexData(), x.complexData(), &s, R, 1u);
+                keel::vmath::fused_real_dot_conj_dim1(x.complexData(), x.complexData(), &s, R, 1u);
                 out = Value::scalar(s, mr);
             } else {
                 out = Value::matrixUninit(1u, C, ValueType::DOUBLE, mr);
-                ops::fusedRealDotConjDim1(x.complexData(), x.complexData(), out.doubleDataMut(), R, C);
+                keel::vmath::fused_real_dot_conj_dim1(x.complexData(), x.complexData(), out.doubleDataMut(), R, C);
             }
             return true;
         }
         if (R == 1u) {
             keel::f64 s = 0.0;
-            ops::fusedRealDotConjDim2(x.complexData(), x.complexData(), &s, 1u, C);
+            keel::vmath::fused_real_dot_conj_dim2(x.complexData(), x.complexData(), &s, 1u, C);
             out = Value::scalar(s, mr);
         } else {
             out = Value::matrixUninit(R, 1u, ValueType::DOUBLE, mr);
-            ops::fusedRealDotConjDim2(x.complexData(), x.complexData(), out.doubleDataMut(), R, C);
+            keel::vmath::fused_real_dot_conj_dim2(x.complexData(), x.complexData(), out.doubleDataMut(), R, C);
         }
         return true;
     }
@@ -385,21 +385,21 @@ bool execAbsSqSumDim(const Value *ops, keel::usize n, Value &out, keel::Allocato
     if (dim == 1) {
         if (C == 1u) {
             keel::f64 s = 0.0;
-            ops::fusedMulSumDim1(x.doubleData(), x.doubleData(), &s, R, 1u);
+            keel::vmath::fused_mul_sum_dim1(x.doubleData(), x.doubleData(), &s, R, 1u);
             out = Value::scalar(s, mr);
         } else {
             out = Value::matrixUninit(1u, C, ValueType::DOUBLE, mr);
-            ops::fusedMulSumDim1(x.doubleData(), x.doubleData(), out.doubleDataMut(), R, C);
+            keel::vmath::fused_mul_sum_dim1(x.doubleData(), x.doubleData(), out.doubleDataMut(), R, C);
         }
         return true;
     }
     if (R == 1u) {
         keel::f64 s = 0.0;
-        ops::fusedMulSumDim2(x.doubleData(), x.doubleData(), &s, 1u, C);
+        keel::vmath::fused_mul_sum_dim2(x.doubleData(), x.doubleData(), &s, 1u, C);
         out = Value::scalar(s, mr);
     } else {
         out = Value::matrixUninit(R, 1u, ValueType::DOUBLE, mr);
-        ops::fusedMulSumDim2(x.doubleData(), x.doubleData(), out.doubleDataMut(), R, C);
+        keel::vmath::fused_mul_sum_dim2(x.doubleData(), x.doubleData(), out.doubleDataMut(), R, C);
     }
     return true;
 }
@@ -509,8 +509,8 @@ bool execEulerExpProd(const Value *ops, keel::usize n, Value &out,
         }
         if (arr.isComplex()) {
             allocOrStealFused(out, arr, ValueType::COMPLEX, mr);
-            ops::fusedTransAffineCx(arr.complexData(), csc, keel::c64(0.0, 0.0), /*affine=*/true,
-                                    ops::TransAffineFn::Exp, out.complexDataMut(), arr.numel());
+            keel::vmath::fused_trans_affine_cx(arr.complexData(), csc, keel::c64(0.0, 0.0), /*affine=*/true,
+                                               keel::vmath::UnaryOp::Exp, out.complexDataMut(), arr.numel());
             return true;
         }
         return false;
@@ -647,7 +647,7 @@ bool execMulConj(const Value *ops, keel::usize n, Value &out, keel::Allocator *m
         // Self-conjugate product `Z .* conj(Z)` / `conj(Z) .* Z` -> direct real mag_sqr!
         if (pu == pv) {
             allocOrStealFused(out, U, ValueType::DOUBLE, mr);
-            ops::fusedAbsSqCx(pu, out.doubleDataMut(), len);
+            keel::vmath::fused_abs_sq_cx(pu, out.doubleDataMut(), len);
             return true;
         }
         allocOrStealFused(out, U, ValueType::COMPLEX, mr, &V);
@@ -780,21 +780,21 @@ bool execRealSumConjMul(const Value *ops, keel::usize n, Value &out, keel::Alloc
         if (dim == 1) {
             if (C == 1) {
                 keel::f64 s = 0.0;
-                ops::fusedRealDotConjDim1(a.complexData(), b.complexData(), &s, R, 1);
+                keel::vmath::fused_real_dot_conj_dim1(a.complexData(), b.complexData(), &s, R, 1);
                 out = Value::scalar(s, mr);
             } else {
                 out = Value::matrixUninit(1, C, ValueType::DOUBLE, mr);
-                ops::fusedRealDotConjDim1(a.complexData(), b.complexData(), out.doubleDataMut(), R, C);
+                keel::vmath::fused_real_dot_conj_dim1(a.complexData(), b.complexData(), out.doubleDataMut(), R, C);
             }
             return true;
         }
         if (R == 1) {
             keel::f64 s = 0.0;
-            ops::fusedRealDotConjDim2(a.complexData(), b.complexData(), &s, 1, C);
+            keel::vmath::fused_real_dot_conj_dim2(a.complexData(), b.complexData(), &s, 1, C);
             out = Value::scalar(s, mr);
         } else {
             out = Value::matrixUninit(R, 1, ValueType::DOUBLE, mr);
-            ops::fusedRealDotConjDim2(a.complexData(), b.complexData(), out.doubleDataMut(), R, C);
+            keel::vmath::fused_real_dot_conj_dim2(a.complexData(), b.complexData(), out.doubleDataMut(), R, C);
         }
         return true;
     }
@@ -802,11 +802,11 @@ bool execRealSumConjMul(const Value *ops, keel::usize n, Value &out, keel::Alloc
     if (a.type() == ValueType::DOUBLE && b.type() == ValueType::DOUBLE && dim == 1) {
         if (C == 1) {
             keel::f64 s = 0.0;
-            ops::fusedRealDotDim1(a.doubleData(), b.doubleData(), &s, R, 1);
+            keel::vmath::fused_real_dot_dim1(a.doubleData(), b.doubleData(), &s, R, 1);
             out = Value::scalar(s, mr);
         } else {
             out = Value::matrixUninit(1, C, ValueType::DOUBLE, mr);
-            ops::fusedRealDotDim1(a.doubleData(), b.doubleData(), out.doubleDataMut(), R, C);
+            keel::vmath::fused_real_dot_dim1(a.doubleData(), b.doubleData(), out.doubleDataMut(), R, C);
         }
         return true;
     }
@@ -818,7 +818,7 @@ bool execRealSumConjMul(const Value *ops, keel::usize n, Value &out, keel::Alloc
 
 void registerFusionRulesStage2(Engine &engine) {
     // transcendental-affine f(<inner>), f ∈ {exp, expm1} (always-real).
-    using TF = numkit::ops::TransAffineFn;
+    using TF = keel::vmath::UnaryOp;
     auto addTransAffine = [&engine](const char *name, const char *fname, TF fn) {
         for (InnerKind kind : kAllInnerKinds) {
             FusionRule r;

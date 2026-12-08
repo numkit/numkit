@@ -348,26 +348,26 @@ bool execMulSumDim(const Value *ops, keel::usize n, Value &out,
     if (dim == 1) {
         if (C == 1) {
             keel::f64 s = 0.0;
-            if (squareA) ops::fusedSqMulSumDim1(a.doubleData(), b.doubleData(), &s, R, 1);
-            else         ops::fusedMulSumDim1  (a.doubleData(), b.doubleData(), &s, R, 1);
+            if (squareA) keel::vmath::fused_sq_mul_sum_dim1(a.doubleData(), b.doubleData(), &s, R, 1);
+            else         keel::vmath::fused_mul_sum_dim1   (a.doubleData(), b.doubleData(), &s, R, 1);
             out = Value::scalar(s, mr);
         } else {
             out = Value::matrixUninit(1, C, ValueType::DOUBLE, mr);
-            if (squareA) ops::fusedSqMulSumDim1(a.doubleData(), b.doubleData(), out.doubleDataMut(), R, C);
-            else         ops::fusedMulSumDim1  (a.doubleData(), b.doubleData(), out.doubleDataMut(), R, C);
+            if (squareA) keel::vmath::fused_sq_mul_sum_dim1(a.doubleData(), b.doubleData(), out.doubleDataMut(), R, C);
+            else         keel::vmath::fused_mul_sum_dim1   (a.doubleData(), b.doubleData(), out.doubleDataMut(), R, C);
         }
         return true;
     }
 
     if (R == 1) {
         keel::f64 s = 0.0;
-        if (squareA) ops::fusedSqMulSumDim2(a.doubleData(), b.doubleData(), &s, 1, C);
-        else         ops::fusedMulSumDim2  (a.doubleData(), b.doubleData(), &s, 1, C);
+        if (squareA) keel::vmath::fused_sq_mul_sum_dim2(a.doubleData(), b.doubleData(), &s, 1, C);
+        else         keel::vmath::fused_mul_sum_dim2   (a.doubleData(), b.doubleData(), &s, 1, C);
         out = Value::scalar(s, mr);
     } else {
         out = Value::matrixUninit(R, 1, ValueType::DOUBLE, mr);
-        if (squareA) ops::fusedSqMulSumDim2(a.doubleData(), b.doubleData(), out.doubleDataMut(), R, C);
-        else         ops::fusedMulSumDim2  (a.doubleData(), b.doubleData(), out.doubleDataMut(), R, C);
+        if (squareA) keel::vmath::fused_sq_mul_sum_dim2(a.doubleData(), b.doubleData(), out.doubleDataMut(), R, C);
+        else         keel::vmath::fused_mul_sum_dim2   (a.doubleData(), b.doubleData(), out.doubleDataMut(), R, C);
     }
     return true;
 }
@@ -429,9 +429,9 @@ bool execRatioSubClampScale(const Value *ops, keel::usize n, Value &out,
         scale = ops[5].toScalar();
     }
     allocOrStealFused(out, x, ValueType::DOUBLE, mr, &y);
-    ops::fusedRatioShiftClampScale(x.doubleData(), y.doubleData(),
-                                   -sh.toScalar(), lo.toScalar(), hi.toScalar(),
-                                   scale, minOuter, out.doubleDataMut(), x.numel());
+    keel::vmath::fused_ratio_shift_clamp_scale(x.doubleData(), y.doubleData(),
+                                               -sh.toScalar(), lo.toScalar(), hi.toScalar(),
+                                               scale, minOuter, out.doubleDataMut(), x.numel());
     return true;
 }
 
@@ -465,7 +465,7 @@ bool execBlend2DDiv(const Value *ops, keel::usize n, Value &out,
     if (outR * outC < kFusionMinElems) return false;
 
     out = Value::matrixUninit(outR, outC, ValueType::DOUBLE, mr);
-    ops::fusedBlend2D(
+    keel::vmath::fused_blend_2d(
         ops[0].doubleData(), ops[0].dims().rows(), ops[0].dims().cols(),
         ops[1].doubleData(), ops[1].dims().rows(), ops[1].dims().cols(),
         ops[2].doubleData(), ops[2].dims().rows(), ops[2].dims().cols(),
@@ -488,14 +488,14 @@ bool execUInt8ShiftScale(const Value *ops, keel::usize n, Value &out, keel::Allo
     if (!isRealDoubleScalar(s)) return false;
     if (isFusibleArray(A) && isRealDoubleScalar(B)) {
         out = ops::createLikeUninit(A, ValueType::UINT8, mr);
-        ops::fusedRevShiftScaleToUInt8(A.doubleData(), B.toScalar(), -s.toScalar(),
-                                       out.uint8DataMut(), A.numel());
+        keel::vmath::fused_rev_shift_scale_to_u8(A.doubleData(), B.toScalar(), -s.toScalar(),
+                                                 out.uint8DataMut(), A.numel());
         return true;
     }
     if (isRealDoubleScalar(A) && isFusibleArray(B)) {
         out = ops::createLikeUninit(B, ValueType::UINT8, mr);
-        ops::fusedRevShiftScaleToUInt8(B.doubleData(), A.toScalar(), s.toScalar(),
-                                       out.uint8DataMut(), B.numel());
+        keel::vmath::fused_rev_shift_scale_to_u8(B.doubleData(), A.toScalar(), s.toScalar(),
+                                                 out.uint8DataMut(), B.numel());
         return true;
     }
     return false;
@@ -514,7 +514,7 @@ bool execUInt8Affine(const Value *ops, keel::usize n, Value &out,
     const Value *x = nullptr;
     if (!bindInner(ops, n, kind, scale, offset, x)) return false;
     out = ops::createLikeUninit(*x, ValueType::UINT8, mr);
-    ops::fusedAffineToUInt8(x->doubleData(), scale, offset, out.uint8DataMut(), x->numel());
+    keel::vmath::fused_affine_to_u8(x->doubleData(), scale, offset, out.uint8DataMut(), x->numel());
     return true;
 }
 
@@ -542,8 +542,8 @@ bool execUInt16FloorClamp(const Value *ops, keel::usize n, Value &out,
         return false;
     }
     out = ops::createLikeUninit(*xPtr, ValueType::UINT16, mr);
-    ops::fusedClampFloorToUInt16(xPtr->doubleData(), loPtr->toScalar(), hiPtr->toScalar(),
-                                 minOuter, out.uint16DataMut(), xPtr->numel());
+    keel::vmath::fused_clamp_floor_to_u16(xPtr->doubleData(), loPtr->toScalar(), hiPtr->toScalar(),
+                                          minOuter, out.uint16DataMut(), xPtr->numel());
     return true;
 }
 
@@ -569,14 +569,14 @@ bool execUInt16FloorShift(const Value *ops, keel::usize n, Value &out,
     const Value &l = ops[0], &r = ops[1];
     if (isFusibleArray(l) && isRealDoubleScalar(r)) {
         out = ops::createLikeUninit(l, ValueType::UINT16, mr);
-        ops::fusedAffineFloorToUInt16(l.doubleData(), 1.0, rSign * r.toScalar(),
-                                      out.uint16DataMut(), l.numel());
+        keel::vmath::fused_affine_floor_to_u16(l.doubleData(), 1.0, rSign * r.toScalar(),
+                                               out.uint16DataMut(), l.numel());
         return true;
     }
     if (isRealDoubleScalar(l) && isFusibleArray(r)) {
         out = ops::createLikeUninit(r, ValueType::UINT16, mr);
-        ops::fusedAffineFloorToUInt16(r.doubleData(), rSign, l.toScalar(),
-                                      out.uint16DataMut(), r.numel());
+        keel::vmath::fused_affine_floor_to_u16(r.doubleData(), rSign, l.toScalar(),
+                                               out.uint16DataMut(), r.numel());
         return true;
     }
     return false;

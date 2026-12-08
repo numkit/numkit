@@ -278,7 +278,6 @@ target_link_libraries(numkit
 
 if(NUMKIT_WITH_SIMD)
     target_compile_definitions(numkit PUBLIC NUMKIT_WITH_SIMD=1)
-    target_link_libraries(numkit PRIVATE hwy hwy_contrib)
 endif()
 
 # ── Higher-layer subsystems (graphics & ide_worker sit ABOVE libnumkit) ──
@@ -411,8 +410,5 @@ if(NUMKIT_BUILD_TESTS)
         numkit
         GTest::gtest_main
     )
-    if(NUMKIT_WITH_SIMD)
-        target_link_libraries(numkit_cpp_api_test PRIVATE hwy hwy_contrib)
-    endif()
     add_test(NAME numkit_cpp_api_test COMMAND numkit_cpp_api_test)
 endif()

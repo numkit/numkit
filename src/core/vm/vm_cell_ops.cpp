@@ -20,7 +20,6 @@
 #include <numkit/core/engine.hpp>
 #include <numkit/value/index.hpp>
 #include <numkit/builtin/ops.hpp>
-#include <numkit/ops/binary_ops.hpp>
 #include <numkit/ops/parallel_for.hpp>
 
 #include "core/vm/vm_internal.hpp"

@@ -12,8 +12,8 @@
 //   toolboxes/builtin/src/language/operators/ because they are compiled
 //   directly from the parser/VM (`mldivide` is the runtime backing
 //   of  `\` ). Both they and this toolbox call the shared linear-solve
-//   kernel `numkit::ops::la_solve` (<nk/ops/la_solve.hpp>), which
-//   lives in the L0.5 ops layer below both builtin and linalg.
+//   kernel `keel::linalg::lapack::la_solve` (<keel/linalg.h>), which
+//   lives in the keel::linalg layer below both builtin and linalg.
 //
 //   This toolbox library REUSES that `la_solve` kernel for its
 //   user-facing `lu` / `qr` / `linsolve` etc.
