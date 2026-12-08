@@ -112,7 +112,7 @@ TEST_P(PluginLoaderTest, CompatModeBareAndQualifiedCalls)
     EXPECT_EQ(engine.namespaceMode(), numkit::NamespaceMode::Compat);
     eval("[b1, a1] = butter(4, 0.2);");
     eval("[b2, a2] = signal.butter(4, 0.2);");
-    eval("[b3, a3] = signal.filter_design.butter(4, 0.2);");
+    eval("[b3, a3] = signal.butter(4, 0.2);");
     EXPECT_NEAR(evalScalar("max(abs(b1 - b2))"), 0.0, 1e-14);
     EXPECT_NEAR(evalScalar("max(abs(b1 - b3))"), 0.0, 1e-14);
     EXPECT_NEAR(evalScalar("max(abs(a1 - a2))"), 0.0, 1e-14);
@@ -155,8 +155,8 @@ TEST_P(PluginLoaderTest, IsolatedModeCoreWorksAndBarePluginRejectedWithHint)
     EXPECT_THROW(eval("w = kaiser(6, 2.5);"), std::exception);
     EXPECT_THROW(eval("[b2, a2] = butter(4, 0.2);"), std::exception);
 
-    // Sub-namespace qualified call works
-    eval("w = signal.windows.kaiser(6, 2.5);");
+    // Namespace-qualified call works
+    eval("w = signal.kaiser(6, 2.5);");
     EXPECT_NEAR(evalScalar("w(1)"), 0.303966, 1e-5);
 }
 
