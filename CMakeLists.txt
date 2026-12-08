@@ -228,6 +228,11 @@ file(GLOB_RECURSE NUMKIT_SOURCES CONFIGURE_DEPENDS
     "src/builtin/*.cpp"
     "src/pkg/*.cpp"
     "src/io/*.cpp"
+    "src/linalg/*.cpp"
+    "src/ode/*.cpp"
+    "src/optim/*.cpp"
+    "src/hdf5/*.cpp"
+    "src/fusion/*.cpp"
 )
 
 if(NOT NUMKIT_WITH_SIMD)
@@ -249,7 +254,6 @@ target_include_directories(numkit
         ${CMAKE_CURRENT_SOURCE_DIR}/src
         ${CMAKE_CURRENT_SOURCE_DIR}/src/builtin
         ${CMAKE_CURRENT_SOURCE_DIR}/src/builtin/register
-        ${CMAKE_CURRENT_SOURCE_DIR}/src/builtin/register/support
         ${CMAKE_CURRENT_SOURCE_DIR}/include/numkit/builtin/detail/strfun
         ${CMAKE_CURRENT_SOURCE_DIR}/src/io
 )
@@ -399,4 +403,16 @@ if(NUMKIT_BUILD_TESTS)
         GTest::gtest_main
     )
     add_test(NAME numkit_engine_c_test COMMAND numkit_engine_c_test)
+
+    add_executable(numkit_cpp_api_test
+        tests/cpp_api_test.cpp
+    )
+    target_link_libraries(numkit_cpp_api_test PRIVATE
+        numkit
+        GTest::gtest_main
+    )
+    if(NUMKIT_WITH_SIMD)
+        target_link_libraries(numkit_cpp_api_test PRIVATE hwy hwy_contrib)
+    endif()
+    add_test(NAME numkit_cpp_api_test COMMAND numkit_cpp_api_test)
 endif()

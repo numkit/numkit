@@ -21,7 +21,7 @@ void register_datetime_class(Engine &engine)
             auto *mr = ctx.engine->allocator();
             keel::String fmt(mr), inFmt(mr), convFrom(mr), tz(mr);
             keel::usize nPos = args.size();
-            while (nPos >= 2 && (args[nPos - 2].isChar() || args[nPos - 2].isString())) {
+            while (nPos >= 2 && args[nPos - 2].isText()) {
                 keel::String kl = args[nPos - 2].toString();
                 kl.to_ascii_lower_in_place();
                 if (kl == "format") {
@@ -74,8 +74,10 @@ void register_datetime_class(Engine &engine)
                 const keel::usize n = x.numel();
                 keel::Array<keel::f64> sds(mr);
                 sds.resize(n);
+                keel::ArenaTemp scratch = keel::get_scratch(mr);
+                const keel::ArrayRef<keel::f64> xv = x.viewDouble(scratch);
                 for (keel::usize i = 0; i < n; ++i) {
-                    keel::f64 v = x.elemAsDouble(i);
+                    keel::f64 v = xv[i];
                     if (!keel::is_finite(v)) {
                         sds[i] = keel::Limits<keel::f64>::quiet_nan();
                     } else if (convFrom == "datenum") {
@@ -104,8 +106,8 @@ void register_datetime_class(Engine &engine)
 
             // datetime(str [, fmt])
             if ((nPos == 1 || nPos == 2)
-                && (args[0].isChar() || args[0].isString() || args[0].isCell())) {
-                if (nPos == 2 && fmt.empty() && (args[1].isChar() || args[1].isString()))
+                && (args[0].isText() || args[0].isCell())) {
+                if (nPos == 2 && fmt.empty() && args[1].isText())
                     fmt = args[1].toString();
                 if (args[0].isChar()) {
                     const keel::usize R = args[0].dims().rows();
@@ -150,18 +152,20 @@ void register_datetime_class(Engine &engine)
                 const keel::usize C = args[0].dims().cols();
                 if (R == 0 && C == 0)
                     return makeDatetimeArray(Dims(0, 0), keel::ArrayRef<keel::f64>(), fmt.as_ref(), tz.as_ref(), mr);
+                keel::ArenaTemp scratch = keel::get_scratch(mr);
+                const keel::ArrayRef<keel::f64> av = args[0].viewDouble(scratch);
                 if (C != 3 && C != 6) {
                     // If a 1D vector of Excel serial dates (e.g. from readtable on .xlsx)
                     // is passed directly to datetime(), convert Excel serial dates when values
                     // lie in [1, 200000].
-                    if ((C == 1 || R == 1) && args[0].numel() >= 1) {
-                        keel::f64 v0 = args[0].elemAsDouble(0);
+                    if ((C == 1 || R == 1) && av.size() >= 1) {
+                        keel::f64 v0 = av[0];
                         if (keel::is_finite(v0) && v0 >= 1.0 && v0 <= 200000.0) {
-                            const keel::usize n = args[0].numel();
+                            const keel::usize n = av.size();
                             keel::Array<keel::f64> sds(mr);
                             sds.resize(n);
                             for (keel::usize i = 0; i < n; ++i) {
-                                keel::f64 v = args[0].elemAsDouble(i);
+                                keel::f64 v = av[i];
                                 sds[i] = keel::is_finite(v) ? (v + 693960.0)
                                                           : keel::Limits<keel::f64>::quiet_nan();
                             }
@@ -173,12 +177,12 @@ void register_datetime_class(Engine &engine)
                 keel::Array<keel::f64> sds(mr);
                 sds.resize(R);
                 for (keel::usize r = 0; r < R; ++r) {
-                    keel::f64 y = args[0].elemAsDouble(r);
-                    keel::f64 m = args[0].elemAsDouble(r + R);
-                    keel::f64 d = args[0].elemAsDouble(r + 2 * R);
-                    keel::f64 h = (C == 6) ? args[0].elemAsDouble(r + 3 * R) : 0.0;
-                    keel::f64 mi = (C == 6) ? args[0].elemAsDouble(r + 4 * R) : 0.0;
-                    keel::f64 s = (C == 6) ? args[0].elemAsDouble(r + 5 * R) : 0.0;
+                    keel::f64 y = av[r];
+                    keel::f64 m = av[r + R];
+                    keel::f64 d = av[r + 2 * R];
+                    keel::f64 h = (C == 6) ? av[r + 3 * R] : 0.0;
+                    keel::f64 mi = (C == 6) ? av[r + 4 * R] : 0.0;
+                    keel::f64 s = (C == 6) ? av[r + 5 * R] : 0.0;
                     sds[r] = composeSerialDay(y, m, d, h, mi, s);
                 }
                 return makeDatetimeArray(Dims(R, 1), sds.as_ref(), fmt.as_ref(), tz.as_ref(), mr);
@@ -200,8 +204,20 @@ void register_datetime_class(Engine &engine)
                 const keel::usize n = outDims.numel();
                 keel::Array<keel::f64> sds(mr);
                 sds.resize(n);
+                keel::ArenaTemp scratch = keel::get_scratch(mr);
+                keel::ArrayRef<keel::f64> argViews[7];
+                keel::f64 argScalars[7] = {};
+                bool argIsScalar[7] = {};
+                for (keel::usize k = 0; k < nPos; ++k) {
+                    if (args[k].numel() == 1) {
+                        argIsScalar[k] = true;
+                        argScalars[k] = args[k].toScalar();
+                    } else {
+                        argViews[k] = args[k].viewDouble(scratch);
+                    }
+                }
                 auto elem = [&](keel::usize k, keel::usize idx) -> keel::f64 {
-                    return args[k].numel() == 1 ? args[k].toScalar() : args[k].elemAsDouble(idx);
+                    return argIsScalar[k] ? argScalars[k] : argViews[k][idx];
                 };
                 for (keel::usize i = 0; i < n; ++i) {
                     keel::f64 y = elem(0, i);
@@ -413,7 +429,7 @@ void register_datetime_class(Engine &engine)
             auto *mr = ctx.engine->allocator();
             const keel::usize n = self.objectCount();
             bool anyTime = hasNonZeroTime(self);
-            keel::String overrideFmt = (!args.empty() && (args[0].isChar() || args[0].isString()))
+            keel::String overrideFmt = (!args.empty() && args[0].isText())
                                            ? args[0].toString()
                                            : keel::String(mr);
             if (n <= 1) {
@@ -454,7 +470,7 @@ void register_datetime_class(Engine &engine)
             modArgs.reserve(args.size());
             for (const auto &a : args)
                 modArgs.push_back(a);
-            if (!modArgs.empty() && (modArgs[0].isChar() || modArgs[0].isString())) {
+            if (!modArgs.empty() && modArgs[0].isText()) {
                 keel::String f = modArgs[0].toString();
                 for (keel::usize i = 0; i + 1 < f.size(); ++i) {
                     if (f[i] == 'm' && f[i + 1] == 'm' && (i == 0 || f[i - 1] != ':')) {
@@ -482,7 +498,7 @@ void register_datetime_class(Engine &engine)
             auto *mr = ctx.engine->allocator();
             const keel::usize n = self.objectCount();
             bool anyTime = hasNonZeroTime(self);
-            keel::String overrideFmt = (!args.empty() && (args[0].isChar() || args[0].isString()))
+            keel::String overrideFmt = (!args.empty() && args[0].isText())
                                            ? args[0].toString()
                                            : keel::String(mr);
             Value s = Value::stringArray(self.dims().rows(), self.dims().cols(), mr);
@@ -502,7 +518,7 @@ void register_datetime_class(Engine &engine)
             auto *mr = ctx.engine->allocator();
             const keel::usize n = self.objectCount();
             bool anyTime = hasNonZeroTime(self);
-            keel::String overrideFmt = (!args.empty() && (args[0].isChar() || args[0].isString()))
+            keel::String overrideFmt = (!args.empty() && args[0].isText())
                                            ? args[0].toString()
                                            : keel::String(mr);
             Value c = Value::cell(self.dims().rows(), self.dims().cols(), mr);
@@ -639,7 +655,7 @@ void register_datetime_class(Engine &engine)
             auto *mr = ctx.engine->allocator();
             const keel::usize n = self.objectCount();
             bool desc = false;
-            if (!args.empty() && (args[0].isChar() || args[0].isString())) {
+            if (!args.empty() && args[0].isText()) {
                 keel::String dir = args[0].toString();
                 dir.to_ascii_lower_in_place();
                 desc = (dir == "descend");
@@ -760,7 +776,7 @@ void register_datetime_class(Engine &engine)
             const keel::usize n = self.objectCount();
             bool stable = false;
             for (const auto &a : args) {
-                if (a.isChar() || a.isString()) {
+                if (a.isText()) {
                     keel::String s = a.toString();
                     s.to_ascii_lower_in_place();
                     if (s == "stable") stable = true;
@@ -836,7 +852,7 @@ void register_datetime_class(Engine &engine)
             const Value &other = args[0];
             bool stable = false;
             for (keel::usize k = 1; k < args.size(); ++k) {
-                if (args[k].isChar() || args[k].isString()) {
+                if (args[k].isText()) {
                     keel::String s = args[k].toString();
                     s.to_ascii_lower_in_place();
                     if (s == "stable") stable = true;
@@ -953,9 +969,14 @@ void register_datetime_class(Engine &engine)
                     sds[i] = sd + sec / kSecondsPerDay;
                 }
             } else if (other.isNumeric() || other.isLogical()) {
+                keel::ArenaTemp scratch = keel::get_scratch(mr);
+                const bool otherScalar = other.numel() == 1;
+                const keel::f64 dyScalar = otherScalar ? other.toScalar() : 0.0;
+                const keel::ArrayRef<keel::f64> otherView =
+                    otherScalar ? keel::ArrayRef<keel::f64>{} : other.viewDouble(scratch);
                 for (keel::usize i = 0; i < n; ++i) {
                     keel::f64 sd = dtElem(dtVal, dtVal.objectCount() == 1 ? 0 : i)->serialDay;
-                    keel::f64 dy = other.numel() == 1 ? other.toScalar() : other.elemAsDouble(i);
+                    keel::f64 dy = otherScalar ? dyScalar : otherView[i];
                     sds[i] = sd + dy;
                 }
             } else {
@@ -1011,9 +1032,14 @@ void register_datetime_class(Engine &engine)
                     sds[i] = sd - sec / kSecondsPerDay;
                 }
             } else if (rhs.isNumeric() || rhs.isLogical()) {
+                keel::ArenaTemp scratch = keel::get_scratch(mr);
+                const bool rhsScalar = rhs.numel() == 1;
+                const keel::f64 dyScalar = rhsScalar ? rhs.toScalar() : 0.0;
+                const keel::ArrayRef<keel::f64> rhsView =
+                    rhsScalar ? keel::ArrayRef<keel::f64>{} : rhs.viewDouble(scratch);
                 for (keel::usize i = 0; i < n; ++i) {
                     keel::f64 sd = dtElem(lhs, lhs.objectCount() == 1 ? 0 : i)->serialDay;
-                    keel::f64 dy = rhs.numel() == 1 ? rhs.toScalar() : rhs.elemAsDouble(i);
+                    keel::f64 dy = rhsScalar ? dyScalar : rhsView[i];
                     sds[i] = sd - dy;
                 }
             } else {
@@ -1032,9 +1058,9 @@ void register_datetime_class(Engine &engine)
                 auto *mr = ctx.engine->allocator();
                 Value lhs = args[0];
                 Value rhs = args[1];
-                if (lhs.isChar() || lhs.isString())
+                if (lhs.isText())
                     lhs = makeDatetimeScalar(parseDateTimeString(lhs.toString(), mr), "", "", mr);
-                if (rhs.isChar() || rhs.isString())
+                if (rhs.isText())
                     rhs = makeDatetimeScalar(parseDateTimeString(rhs.toString(), mr), "", "", mr);
                 if (!lhs.isObject() || !rhs.isObject()
                     || lhs.objectClassNameRef() != "datetime" || rhs.objectClassNameRef() != "datetime") {

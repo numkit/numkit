@@ -2,6 +2,7 @@
 // Shared civil-calendar helpers and BuiltinClass payloads for datetime / duration / calendarDuration.
 #pragma once
 
+#include <keel/arena.h>
 #include <keel/array.h>
 #include <keel/algo.h>
 #include <keel/core.h>
@@ -615,11 +616,18 @@ inline void mutateDatetimeComponent(Value &self, keel::i32 comp, const Value &va
     const keel::usize nv = val.numel();
     if (nv != 1 && nv != n)
         throw numkit::Error("numkit:datetime:SizeMismatch: Assigned value must be a scalar or match the datetime array size.");
+    keel::ArenaTemp scratch = keel::get_scratch();
+    keel::ArrayRef<keel::f64> vv;
+    keel::f64 scalarVal = 0.0;
+    if (nv == 1)
+        scalarVal = val.toScalar();
+    else
+        vv = val.viewDouble(scratch);
     for (keel::usize i = 0; i < n; ++i) {
         auto *p = dtElemMut(self, i);
         if (!p)
             continue;
-        keel::f64 v = (nv == 1) ? val.toScalar() : val.elemAsDouble(i);
+        keel::f64 v = (nv == 1) ? scalarVal : vv[i];
         CivilDateTime c = decomposeSerialDay(p->serialDay);
         keel::f64 y = keel::as<keel::f64>(c.year);
         keel::f64 m = keel::as<keel::f64>(c.month);
@@ -667,8 +675,9 @@ inline Value constructDurationFromUnit(keel::ArrayRef<Value> args, keel::f64 sca
     const keel::usize n = x.numel();
     keel::Array<keel::f64> secs(mr);
     secs.resize(n);
+    x.copyAsDouble(secs.data());
     for (keel::usize i = 0; i < n; ++i)
-        secs[i] = x.elemAsDouble(i) * scaleSeconds;
+        secs[i] *= scaleSeconds;
     return makeDurationArray(x.dims(), secs.as_ref(), defaultFmt, mr);
 }
 
@@ -699,8 +708,10 @@ inline Value constructCalDurFromUnit(keel::ArrayRef<Value> args, keel::i64 month
     const keel::usize n = x.numel();
     keel::Array<CalDurElemPayload> items(mr);
     items.resize(n);
+    keel::ArenaTemp scratch = keel::get_scratch(mr);
+    const keel::ArrayRef<keel::f64> xv = x.viewDouble(scratch);
     for (keel::usize i = 0; i < n; ++i) {
-        keel::f64 v = x.elemAsDouble(i);
+        keel::f64 v = xv[i];
         if (!keel::is_finite(v) || keel::floor(v) != v)
             throw numkit::Error(
                 keel::format("numkit:{}:MustBeInteger: Calendar duration quantities must be finite integers.", fnName).c_str());

@@ -20,7 +20,7 @@ void register_duration_and_caldur_classes(Engine &engine)
             auto *mr = ctx.engine->allocator();
             keel::String fmt = keel::String::from("hh:mm:ss", mr);
             keel::usize nPos = args.size();
-            while (nPos >= 2 && (args[nPos - 2].isChar() || args[nPos - 2].isString())) {
+            while (nPos >= 2 && args[nPos - 2].isText()) {
                 keel::String k = args[nPos - 2].toString();
                 k.to_ascii_lower_in_place();
                 if (k == "format") {
@@ -36,10 +36,12 @@ void register_duration_and_caldur_classes(Engine &engine)
                 const keel::usize R = args[0].dims().rows();
                 keel::Array<keel::f64> secs(mr);
                 secs.resize(R);
+                keel::ArenaTemp scratch = keel::get_scratch(mr);
+                const keel::ArrayRef<keel::f64> av = args[0].viewDouble(scratch);
                 for (keel::usize r = 0; r < R; ++r) {
-                    keel::f64 h = args[0].elemAsDouble(r);
-                    keel::f64 m = args[0].elemAsDouble(r + R);
-                    keel::f64 s = args[0].elemAsDouble(r + 2 * R);
+                    keel::f64 h = av[r];
+                    keel::f64 m = av[r + R];
+                    keel::f64 s = av[r + 2 * R];
                     secs[r] = h * 3600.0 + m * 60.0 + s;
                 }
                 return makeDurationArray(Dims(R, 1), secs.as_ref(), fmt.as_ref(), mr);
@@ -50,13 +52,26 @@ void register_duration_and_caldur_classes(Engine &engine)
                 const keel::usize n = d.numel();
                 keel::Array<keel::f64> secs(mr);
                 secs.resize(n);
+                keel::ArenaTemp scratch = keel::get_scratch(mr);
+                keel::ArrayRef<keel::f64> argViews[4];
+                keel::f64 argScalars[4] = {};
+                bool argIsScalar[4] = {};
+                for (keel::usize k = 0; k < nPos; ++k) {
+                    if (args[k].numel() == 1) {
+                        argIsScalar[k] = true;
+                        argScalars[k] = args[k].toScalar();
+                    } else {
+                        argViews[k] = args[k].viewDouble(scratch);
+                    }
+                }
+                auto elem = [&](keel::usize k, keel::usize i) -> keel::f64 {
+                    return argIsScalar[k] ? argScalars[k] : argViews[k][i];
+                };
                 for (keel::usize i = 0; i < n; ++i) {
-                    keel::f64 h = args[0].numel() == 1 ? args[0].toScalar() : args[0].elemAsDouble(i);
-                    keel::f64 m = args[1].numel() == 1 ? args[1].toScalar() : args[1].elemAsDouble(i);
-                    keel::f64 s = args[2].numel() == 1 ? args[2].toScalar() : args[2].elemAsDouble(i);
-                    keel::f64 ms = (nPos == 4)
-                                    ? (args[3].numel() == 1 ? args[3].toScalar() : args[3].elemAsDouble(i))
-                                    : 0.0;
+                    keel::f64 h = elem(0, i);
+                    keel::f64 m = elem(1, i);
+                    keel::f64 s = elem(2, i);
+                    keel::f64 ms = (nPos == 4) ? elem(3, i) : 0.0;
                     secs[i] = h * 3600.0 + m * 60.0 + s + ms * 0.001;
                 }
                 return makeDurationArray(d, secs.as_ref(), fmt.as_ref(), mr);
@@ -270,9 +285,14 @@ void register_duration_and_caldur_classes(Engine &engine)
                 keel::Array<keel::f64> secs(mr);
                 secs.resize(n);
                 keel::StringRef fmt = durElem(dVal, 0) ? durElem(dVal, 0)->format.as_ref() : keel::StringRef("hh:mm:ss");
+                keel::ArenaTemp scratch = keel::get_scratch(mr);
+                const bool nScalar = nVal.numel() == 1;
+                const keel::f64 kScalar = nScalar ? nVal.toScalar() : 0.0;
+                const keel::ArrayRef<keel::f64> nView =
+                    nScalar ? keel::ArrayRef<keel::f64>{} : nVal.viewDouble(scratch);
                 for (keel::usize i = 0; i < n; ++i) {
                     keel::f64 s = durElem(dVal, dVal.objectCount() == 1 ? 0 : i)->seconds;
-                    keel::f64 k = nVal.numel() == 1 ? nVal.toScalar() : nVal.elemAsDouble(i);
+                    keel::f64 k = nScalar ? kScalar : nView[i];
                     secs[i] = divide ? (s / k) : (s * k);
                 }
                 outs[0] = makeDurationArray(d, secs.as_ref(), fmt, mr);
@@ -375,10 +395,12 @@ void register_duration_and_caldur_classes(Engine &engine)
                 const keel::usize R = args[0].dims().rows();
                 keel::Array<CalDurElemPayload> items(mr);
                 items.resize(R);
+                keel::ArenaTemp scratch = keel::get_scratch(mr);
+                const keel::ArrayRef<keel::f64> av = args[0].viewDouble(scratch);
                 for (keel::usize r = 0; r < R; ++r) {
-                    keel::i64 y = keel::as<keel::i64>(keel::round(args[0].elemAsDouble(r)));
-                    keel::i64 m = keel::as<keel::i64>(keel::round(args[0].elemAsDouble(r + R)));
-                    keel::i64 d = keel::as<keel::i64>(keel::round(args[0].elemAsDouble(r + 2 * R)));
+                    keel::i64 y = keel::as<keel::i64>(keel::round(av[r]));
+                    keel::i64 m = keel::as<keel::i64>(keel::round(av[r + R]));
+                    keel::i64 d = keel::as<keel::i64>(keel::round(av[r + 2 * R]));
                     items[r] = CalDurElemPayload(y * 12 + m, d, 0.0);
                 }
                 return makeCalDurArray(Dims(R, 1), items.as_ref(), mr);
@@ -389,15 +411,30 @@ void register_duration_and_caldur_classes(Engine &engine)
                 const keel::usize n = d.numel();
                 keel::Array<CalDurElemPayload> items(mr);
                 items.resize(n);
+                keel::ArenaTemp scratch = keel::get_scratch(mr);
+                keel::ArrayRef<keel::f64> argViews[6];
+                keel::f64 argScalars[6] = {};
+                bool argIsScalar[6] = {};
+                for (keel::usize k = 0; k < args.size(); ++k) {
+                    if (args[k].numel() == 1) {
+                        argIsScalar[k] = true;
+                        argScalars[k] = args[k].toScalar();
+                    } else {
+                        argViews[k] = args[k].viewDouble(scratch);
+                    }
+                }
+                auto elem = [&](keel::usize k, keel::usize i) -> keel::f64 {
+                    return argIsScalar[k] ? argScalars[k] : argViews[k][i];
+                };
                 for (keel::usize i = 0; i < n; ++i) {
-                    keel::i64 y = keel::as<keel::i64>(keel::round(args[0].numel() == 1 ? args[0].toScalar() : args[0].elemAsDouble(i)));
-                    keel::i64 m = keel::as<keel::i64>(keel::round(args[1].numel() == 1 ? args[1].toScalar() : args[1].elemAsDouble(i)));
-                    keel::i64 dy = keel::as<keel::i64>(keel::round(args[2].numel() == 1 ? args[2].toScalar() : args[2].elemAsDouble(i)));
+                    keel::i64 y = keel::as<keel::i64>(keel::round(elem(0, i)));
+                    keel::i64 m = keel::as<keel::i64>(keel::round(elem(1, i)));
+                    keel::i64 dy = keel::as<keel::i64>(keel::round(elem(2, i)));
                     keel::f64 sec = 0.0;
                     if (args.size() == 6) {
-                        keel::f64 hh = args[3].numel() == 1 ? args[3].toScalar() : args[3].elemAsDouble(i);
-                        keel::f64 mi = args[4].numel() == 1 ? args[4].toScalar() : args[4].elemAsDouble(i);
-                        keel::f64 ss = args[5].numel() == 1 ? args[5].toScalar() : args[5].elemAsDouble(i);
+                        keel::f64 hh = elem(3, i);
+                        keel::f64 mi = elem(4, i);
+                        keel::f64 ss = elem(5, i);
                         sec = hh * 3600.0 + mi * 60.0 + ss;
                     }
                     items[i] = CalDurElemPayload(y * 12 + m, dy, sec);
