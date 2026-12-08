@@ -11,7 +11,7 @@
 #include <numkit/value/value.hpp>
 
 
-namespace numkit::ops {
+namespace numkit {
 struct SizeSpec;
 }
 
@@ -36,7 +36,7 @@ struct ScanfOut
 /// @param r Output statistics struct (count + bytes consumed).
 /// @param mr Memory resource for allocations.
 void scanfEmit(keel::StringRef input, keel::StringRef fmt,
-               const ::numkit::ops::SizeSpec &sz,
+               const ::numkit::SizeSpec &sz,
                keel::MutArrayRef<Value> outs, ScanfOut &r,
                keel::Allocator *mr = nullptr);
 

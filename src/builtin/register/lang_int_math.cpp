@@ -7,7 +7,6 @@
 #include <keel/algo.h>
 #include <numkit/core/engine.hpp>
 #include <numkit/builtin/ops.hpp>
-#include <numkit/builtin/specfun.hpp>
 #include <numkit/value/argcheck.hpp>
 #include <numkit/value/value.hpp>
 
@@ -21,7 +20,7 @@ namespace numkit::builtin::detail {
         outs[0] = fn(args[0], args[1], ctx.engine->allocator());                \
     }
 
-#define NUMKIT_BIN_REG(name, fn)                                               \
+#define NUMKIT_BIN_REG_BIT(name, fn)                                           \
     void builtin_##name(keel::ArrayRef<Value> args, keel::usize /*nargout*/,        \
                     keel::MutArrayRef<Value> outs, CallContext &ctx)            \
     {                                                                           \
@@ -29,22 +28,12 @@ namespace numkit::builtin::detail {
         outs[0] = fn(args[0], args[1], ctx.engine->allocator());                \
     }
 
-NUMKIT_BIN_REG(lcm,      lcm)
 NUMKIT_BIN_REG_BIT(bitand,   bitand_)
 NUMKIT_BIN_REG_BIT(bitor,    bitor_)
 NUMKIT_BIN_REG_BIT(bitxor,   bitxor_)
 NUMKIT_BIN_REG_BIT(bitshift, bitshift)
 
-#undef NUMKIT_BIN_REG
 #undef NUMKIT_BIN_REG_BIT
-
-void builtin_gcd(keel::ArrayRef<Value> args, keel::usize nargout, keel::MutArrayRef<Value> outs,
-             CallContext &ctx)
-{
-    argcheck::checkNargin(args.size(), 2, 2, "gcd");
-    const keel::usize nOut = keel::min<keel::usize>(outs.size(), keel::max<keel::usize>(nargout, 1u));
-    gcd(args[0], args[1], outs.slice(0, nOut), ctx.engine->allocator());
-}
 
 void builtin_bitcmp(keel::ArrayRef<Value> args, keel::usize /*nargout*/, keel::MutArrayRef<Value> outs,
                 CallContext &ctx)

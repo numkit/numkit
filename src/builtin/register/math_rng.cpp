@@ -12,27 +12,38 @@
 #include <keel/string.h>
 #include <numkit/core/engine.hpp>
 #include <numkit/builtin/datafun.hpp>
-#include <numkit/ops/rng.hpp>
+#include <numkit/sys/rng.hpp>
 #include <numkit/value/argcheck.hpp>
 #include <numkit/value/error.hpp>
 #include <numkit/value/value.hpp>
-#include <numkit/ops/helpers.hpp>
+#include <keel/algo.h>
+#include <keel/atomic.h>
+#include <keel/bits.h>
+#include <keel/complex.h>
+#include <keel/format.h>
+#include <keel/vmath.h>
+#include <numkit/sys/coercions.hpp>
+#include <numkit/sys/parallel_for.hpp>
+#include <numkit/sys/tensor_dispatch.hpp>
+#include <numkit/value/dims_args.hpp>
+#include <numkit/value/shape_ops.hpp>
+#include <numkit/value/value_factory.hpp>
 
 
 namespace numkit::builtin {
 using namespace numkit::builtin;
-using namespace numkit::ops;
+using namespace numkit::sys;
 
 namespace detail {
 
 struct RandStreamPayload : NativePayload {
-    ops::RngContext rng;
+    sys::RngContext rng;
     keel::Arc<NativePayload> clone(keel::Allocator *alloc = nullptr) const override {
         return keel::make_arc_in<RandStreamPayload>(alloc, *this);
     }
 };
 
-static ops::RngContext &resolveRngAndStripStream(keel::ArrayRef<Value> &args, CallContext &ctx) {
+static sys::RngContext &resolveRngAndStripStream(keel::ArrayRef<Value> &args, CallContext &ctx) {
     if (!args.empty() && args[0].isObject() && args[0].objectClassNameRef() == "RandStream") {
         const ObjectState *st = args[0].objectStateConst();
         args = args.slice(1);
@@ -313,7 +324,7 @@ namespace { Value castDoubleToType(const Value &src, ValueType t, keel::Allocato
     return dst;
 }}
 
-// randi MATLAB forms:
+// randi reference engine forms:
 //   randi(imax)                    scalar
 //   randi(imax, n)                 n×n
 //   randi(imax, m, n[, p])         shape

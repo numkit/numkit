@@ -6,10 +6,9 @@
 #include <numkit/core/engine.hpp>
 #include <numkit/value/argcheck.hpp>
 #include <numkit/builtin/ops.hpp>
-#include <numkit/ops/compare.hpp>
+#include <numkit/builtin/compare.hpp>
 #include <numkit/value/error.hpp>
 #include <numkit/value/value.hpp>
-#include <numkit/ops/helpers.hpp>
 
 
 namespace numkit::builtin {
@@ -32,8 +31,8 @@ NUMKIT_BINOP_REG(mtimes,   mtimes)
 NUMKIT_BINOP_REG(rdivide,  rdivide)
 NUMKIT_BINOP_REG(mrdivide, mrdivide)
 NUMKIT_BINOP_REG(mldivide, mldivide)
-NUMKIT_BINOP_REG(power,    elementPower)   // MATLAB power(a,b) = a.^b → C++ elementPower
-NUMKIT_BINOP_REG(mpower,   power)          // MATLAB mpower(a,b) = a^b  → C++ power
+NUMKIT_BINOP_REG(power,    elementPower)   // reference engine power(a,b) = a.^b -> C++ elementPower
+NUMKIT_BINOP_REG(mpower,   power)          // reference engine mpower(a,b) = a^b  -> C++ power
 NUMKIT_BINOP_REG(eq,       eq)
 NUMKIT_BINOP_REG(ne,       ne)
 NUMKIT_BINOP_REG(lt,       lt)
@@ -43,7 +42,7 @@ NUMKIT_BINOP_REG(ge,       ge)
 
 #undef NUMKIT_BINOP_REG
 
-// ldivide(a, b) = b ./ a (MATLAB convention).
+// ldivide(a, b) = b ./ a (reference engine convention).
 void builtin_ldivide(keel::ArrayRef<Value> args, keel::usize /*nargout*/, keel::MutArrayRef<Value> outs,
                  CallContext &ctx)
 {

@@ -1,0 +1,227 @@
+// Engine-free direct C++ API tests for core tensor/datatype builtins (<numkit/builtin/builtin.hpp>).
+
+#include <gtest/gtest.h>
+
+#include <keel/complex.h>
+#include <keel/core.h>
+#include <keel/math.h>
+#include <numkit/builtin/builtin.hpp>
+#include <numkit/sys/rng.hpp>
+#include <numkit/value/error.hpp>
+#include <numkit/value/value.hpp>
+
+#include <initializer_list>
+
+namespace nb = numkit::builtin;
+namespace ns = numkit::sys;
+using numkit::Value;
+using numkit::ValueType;
+
+namespace {
+
+Value makeRowVec(std::initializer_list<double> vals)
+{
+    Value v = Value::matrix(1u, vals.size(), ValueType::DOUBLE);
+    double *dst = v.doubleDataMut();
+    keel::usize i = 0u;
+    for (double x : vals) dst[i++] = x;
+    return v;
+}
+
+Value makeColVec(std::initializer_list<double> vals)
+{
+    Value v = Value::matrix(vals.size(), 1u, ValueType::DOUBLE);
+    double *dst = v.doubleDataMut();
+    keel::usize i = 0u;
+    for (double x : vals) dst[i++] = x;
+    return v;
+}
+
+} // namespace
+
+TEST(OpsCoreApiTest, ArithmeticAndInnerProduct)
+{
+    const Value a = makeRowVec({1.0, 2.0, 3.0});
+    const Value b = makeRowVec({4.0, 5.0, 6.0});
+    const Value s = nb::plus(a, b);
+    EXPECT_EQ(s.dims().rows(), 1u);
+    EXPECT_EQ(s.dims().cols(), 3u);
+    EXPECT_DOUBLE_EQ(s(0), 5.0);
+    EXPECT_DOUBLE_EQ(s(2), 9.0);
+
+    const Value p = nb::times(a, Value::scalar(2.0));
+    EXPECT_DOUBLE_EQ(p(1), 4.0);
+
+    // 1x3 * 3x1 exercises the shared dotMatScalar real fast path.
+    const Value bCol = makeColVec({4.0, 5.0, 6.0});
+    const Value dotVal = nb::mtimes(a, bCol);
+    EXPECT_TRUE(dotVal.isScalar());
+    EXPECT_DOUBLE_EQ(dotVal.toScalar(), 32.0);
+
+    // Complex 1x2 * 2x1 exercises the complex dotMatScalar fast path.
+    Value ca = Value::matrix(1u, 2u, ValueType::COMPLEX);
+    ca.complexDataMut()[0] = keel::c64(1.0, 2.0);
+    ca.complexDataMut()[1] = keel::c64(3.0, -1.0);
+    Value cb = Value::matrix(2u, 1u, ValueType::COMPLEX);
+    cb.complexDataMut()[0] = keel::c64(2.0, 1.0);
+    cb.complexDataMut()[1] = keel::c64(0.0, 4.0);
+    const Value cdot = nb::mtimes(ca, cb);
+    EXPECT_TRUE(cdot.isComplex());
+    EXPECT_DOUBLE_EQ(cdot.toComplexScalar().real(), 4.0);
+    EXPECT_DOUBLE_EQ(cdot.toComplexScalar().imag(), 17.0);
+}
+
+TEST(OpsCoreApiTest, ElementaryMathAndComplexPromotion)
+{
+    const Value x = makeRowVec({0.0, keel::kPi / 2.0});
+    const Value y = nb::sin(x);
+    EXPECT_NEAR(y(0), 0.0, 1e-12);
+    EXPECT_NEAR(y(1), 1.0, 1e-12);
+
+    const Value r = nb::round(makeRowVec({-2.5, 2.5}));
+    EXPECT_DOUBLE_EQ(r(0), -3.0);
+    EXPECT_DOUBLE_EQ(r(1), 3.0);
+
+    const Value cx = nb::complex(makeRowVec({1.0, 2.0}), makeRowVec({3.0, -4.0}));
+    EXPECT_TRUE(cx.isComplex());
+    EXPECT_DOUBLE_EQ(cx.complexData()[1].real(), 2.0);
+    EXPECT_DOUBLE_EQ(cx.complexData()[1].imag(), -4.0);
+
+    const Value a1 = nb::asecd(Value::scalar(2.0));
+    EXPECT_NEAR(a1.toScalar(), 60.0, 1e-11);
+
+    const Value a2 = nb::asecd(Value::scalar(0.5));
+    EXPECT_TRUE(a2.isComplex());
+    EXPECT_NE(a2.toComplexScalar().imag(), 0.0);
+}
+
+TEST(OpsCoreApiTest, ArrayManipulationGridsAndSort)
+{
+    const Value l = nb::linspace(0.0, 10.0, 6);
+    EXPECT_EQ(l.numel(), 6u);
+    EXPECT_DOUBLE_EQ(l(0), 0.0);
+    EXPECT_DOUBLE_EQ(l(5), 10.0);
+
+    const Value mat = nb::reshape(l, 2u, 3u);
+    EXPECT_EQ(mat.dims().rows(), 2u);
+    EXPECT_EQ(mat.dims().cols(), 3u);
+
+    const auto [gx, gy] = nb::meshgrid(makeRowVec({1.0, 2.0}), makeRowVec({10.0, 20.0, 30.0}));
+    EXPECT_EQ(gx.dims().rows(), 3u);
+    EXPECT_EQ(gx.dims().cols(), 2u);
+    EXPECT_DOUBLE_EQ(gx(2, 1), 2.0);
+    EXPECT_DOUBLE_EQ(gy(2, 1), 30.0);
+
+    const auto [nx, ny] = nb::ndgrid(makeRowVec({1.0, 2.0}), makeRowVec({10.0, 20.0, 30.0}));
+    EXPECT_EQ(nx.dims().rows(), 2u);
+    EXPECT_EQ(nx.dims().cols(), 3u);
+    EXPECT_DOUBLE_EQ(nx(1, 2), 2.0);
+    EXPECT_DOUBLE_EQ(ny(1, 2), 30.0);
+
+    const auto [sv, idx] = nb::sort(makeRowVec({3.0, 1.0, 2.0}));
+    EXPECT_DOUBLE_EQ(sv(0), 1.0);
+    EXPECT_DOUBLE_EQ(sv(2), 3.0);
+    EXPECT_DOUBLE_EQ(idx(0), 2.0);
+}
+
+TEST(OpsCoreApiTest, ReductionsAndLogical)
+{
+    const Value v = makeRowVec({1.0, 2.0, 3.0, 2.0});
+    EXPECT_DOUBLE_EQ(nb::sum(v).toScalar(), 8.0);
+    EXPECT_DOUBLE_EQ(nb::mean(v).toScalar(), 2.0);
+    EXPECT_TRUE(nb::anyOf(v).toBool());
+    EXPECT_TRUE(nb::allOf(v).toBool());
+}
+
+TEST(OpsCoreApiTest, DatatypesTextAndRng)
+{
+    const Value ch = nb::toChar(makeRowVec({65.0, 66.0, 67.0}));
+    EXPECT_TRUE(ch.isChar());
+    EXPECT_EQ(ch.toString(), "ABC");
+
+    const Value st = nb::toString(makeRowVec({1.0, 2.5}));
+    EXPECT_TRUE(st.isString());
+    EXPECT_EQ(st.stringElemRef(1), "2.5");
+
+    const Value lg = nb::logical(makeRowVec({0.0, -3.0, 2.0}));
+    EXPECT_TRUE(lg.isLogical());
+    EXPECT_EQ(lg.logicalData()[0], 0u);
+    EXPECT_EQ(lg.logicalData()[1], 1u);
+
+    const Value nanVec = makeRowVec({1.0, keel::Limits<double>::quiet_nan()});
+    const Value miss = nb::ismissing(nanVec);
+    EXPECT_EQ(miss.logicalData()[0], 0u);
+    EXPECT_EQ(miss.logicalData()[1], 1u);
+
+    ns::RngContext rng;
+    rng.seed(42u);
+    const Value rn = ns::rand(rng, 2u, 3u);
+    EXPECT_EQ(rn.dims().rows(), 2u);
+    EXPECT_EQ(rn.dims().cols(), 3u);
+    const Value ri = ns::randi(rng, 10, 1u, 4u);
+    EXPECT_EQ(ri.numel(), 4u);
+}
+
+TEST(OpsCoreApiTest, EqualityTopkrowsFindManipAndMatpow)
+{
+    const Value nanA = makeRowVec({1.0, keel::Limits<double>::quiet_nan()});
+    const Value nanB = makeRowVec({1.0, keel::Limits<double>::quiet_nan()});
+    EXPECT_FALSE(nb::valuesEqual(nanA, nanB, false));
+    EXPECT_TRUE(nb::valuesEqual(nanA, nanB, true));
+
+    Value m = Value::matrix(3u, 2u, ValueType::DOUBLE);
+    m.elem(0, 0) = 1.0; m.elem(0, 1) = 10.0;
+    m.elem(1, 0) = 1.0; m.elem(1, 1) = 20.0;
+    m.elem(2, 0) = 2.0; m.elem(2, 1) = 5.0;
+    const keel::i32 tkCols[2] = {1, 2};
+    const bool tkDesc[2] = {false, true};
+    const auto [tkB, tkI] = nb::topkrows(
+        m, 2u, keel::ArrayRef<keel::i32>(tkCols, 2u), keel::ArrayRef<bool>(tkDesc, 2u));
+    EXPECT_DOUBLE_EQ(tkB(0, 0), 1.0);
+    EXPECT_DOUBLE_EQ(tkB(0, 1), 20.0);
+    EXPECT_DOUBLE_EQ(tkI(0), 2.0);
+    EXPECT_DOUBLE_EQ(tkI(1), 1.0);
+
+    Value cm = Value::matrix(3u, 1u, ValueType::COMPLEX);
+    cm.complexDataMut()[0] = keel::c64(-5.0, 0.0);
+    cm.complexDataMut()[1] = keel::c64(1.0, 3.0);
+    cm.complexDataMut()[2] = keel::c64(2.0, 0.0);
+    const Value tkAbs = nb::topkrowsValues(cm, 1u, {}, {}, "abs");
+    EXPECT_DOUBLE_EQ(tkAbs.complexData()[0].real(), -5.0);
+
+    const auto [fr, fc, fv] = nb::find<3>(m, 2u, true);
+    EXPECT_EQ(fr.numel(), 2u);
+    EXPECT_DOUBLE_EQ(fr(0), 2.0);
+    EXPECT_DOUBLE_EQ(fc(0), 2.0);
+    EXPECT_DOUBLE_EQ(fv(0), 20.0);
+    EXPECT_DOUBLE_EQ(fv(1), 5.0);
+
+    const Value rot = nb::rot90(m, 1);
+    EXPECT_EQ(rot.dims().rows(), 2u);
+    EXPECT_EQ(rot.dims().cols(), 3u);
+    EXPECT_DOUBLE_EQ(rot(0, 0), 10.0);
+
+    const Value trl = nb::tril(m, 0);
+    EXPECT_DOUBLE_EQ(trl(0, 1), 0.0);
+    EXPECT_DOUBLE_EQ(trl(1, 1), 20.0);
+
+    const auto [sx, sy, sz] = nb::sphere(4u);
+    EXPECT_EQ(sx.dims().rows(), 5u);
+    EXPECT_DOUBLE_EQ(sz(0, 0), -1.0);
+    const auto [cx, cy, cz] = nb::cylinder(makeRowVec({2.0, 4.0}), 4u);
+    EXPECT_EQ(cx.dims().rows(), 2u);
+    EXPECT_EQ(cy.dims().cols(), 5u);
+    EXPECT_DOUBLE_EQ(cz(1, 0), 1.0);
+    const auto [ex, ey, ez] = nb::ellipsoid(1.0, 2.0, 3.0, 2.0, 3.0, 4.0, 4u);
+    EXPECT_DOUBLE_EQ(ex(0, 0), 1.0);
+    EXPECT_DOUBLE_EQ(ey(0, 0), 2.0);
+    EXPECT_NEAR(ez(4, 0), 7.0, 1e-13);
+
+    Value spd = Value::matrix(2u, 2u, ValueType::DOUBLE);
+    spd.elem(0, 0) = 2.0; spd.elem(0, 1) = 1.0;
+    spd.elem(1, 0) = 1.0; spd.elem(1, 1) = 2.0;
+    const Value root = nb::mpower(spd, Value::scalar(0.5));
+    const Value rec = nb::mtimes(root, root);
+    EXPECT_NEAR(rec(0, 0), 2.0, 1e-12);
+    EXPECT_NEAR(rec(0, 1), 1.0, 1e-12);
+}

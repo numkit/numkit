@@ -23,7 +23,6 @@
 #include <numkit/value/value.hpp>
 #include <numkit/value/error.hpp>
 
-#include <numkit/ops/helpers.hpp>
 
 #include <numkit/builtin/datatypes.hpp>
 

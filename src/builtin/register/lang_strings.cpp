@@ -14,7 +14,18 @@
 #include <numkit/value/argcheck.hpp>
 #include <numkit/value/error.hpp>
 #include <numkit/value/value.hpp>
-#include <numkit/ops/helpers.hpp>
+#include <keel/algo.h>
+#include <keel/atomic.h>
+#include <keel/bits.h>
+#include <keel/complex.h>
+#include <keel/format.h>
+#include <keel/vmath.h>
+#include <numkit/sys/coercions.hpp>
+#include <numkit/sys/parallel_for.hpp>
+#include <numkit/sys/tensor_dispatch.hpp>
+#include <numkit/value/dims_args.hpp>
+#include <numkit/value/shape_ops.hpp>
+#include <numkit/value/value_factory.hpp>
 #include "builtin/strfun/strings_internal.hpp"
 
 
@@ -60,7 +71,7 @@ void builtin_validatestring(keel::ArrayRef<Value> args, keel::usize, keel::MutAr
 void builtin_str2num(keel::ArrayRef<Value> args, keel::usize nargout, keel::MutArrayRef<Value> outs, CallContext &ctx)
 {
     argcheck::checkNargin(args.size(), 1, "str2num");
-    // MATLAB str2num evaluates the (bracket-wrapped) string as an expression,
+    // reference engine str2num evaluates the (bracket-wrapped) string as an expression,
     // so it parses matrices, ranges and arithmetic — str2num('[1 2;3 4]')=
     // [1 2;3 4], '1:5'=1..5, '2+3'=5. For a multi-row char matrix, each row
     // forms a row of the numeric output (separated by ';'). Any parse/eval
@@ -230,7 +241,7 @@ void builtin_strrep(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<V
     outs[0] = strrep(args[0], args[1], args[2], ctx.engine->allocator());
 }
 
-// Parse a trailing 'IgnoreCase', <logical> name-value pair (MATLAB option
+// Parse a trailing 'IgnoreCase', <logical> name-value pair (reference engine option
 // shared by contains/startsWith/endsWith). Other name-value pairs are left
 // alone. Returns the flag; absent → false.
 static bool parseIgnoreCaseOption(keel::ArrayRef<Value> args, keel::usize optStart)
@@ -376,7 +387,7 @@ void builtin_splitlines(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayR
 
 // Default pad width: the longest element of a cell str, or the length of a
 // char/string scalar (so pad(s) with no width is a no-op for a scalar but
-// right-pads every cell element to the longest, matching MATLAB).
+// right-pads every cell element to the longest, matching reference engine).
 static keel::usize defaultPadWidth(const Value &s)
 {
     if (s.isCell()) {
@@ -609,7 +620,7 @@ void builtin_rat(keel::ArrayRef<Value> args, keel::usize nargout, keel::MutArray
                             ? args[1].toScalar() : -1.0;  // -1 ⇒ defaultRatTol per element
 
     if (nargout <= 1) {
-        // 1-output form: continued-fraction string. MATLAB's vector
+        // 1-output form: continued-fraction string. the reference engine's vector
         // version returns a multi-line char array; nk only emits
         // the scalar form for now (matrix-of-strings is a separate
         // edge — never hit by realistic call sites).
@@ -633,7 +644,7 @@ void builtin_rat(keel::ArrayRef<Value> args, keel::usize nargout, keel::MutArray
     for (keel::usize i = 0; i < n; ++i) {
         const keel::f64 v = xv[i];
         if (!keel::is_finite(v)) {
-            // MATLAB returns NaN/NaN for NaN input, ±Inf/0 for ±Inf? Empirically
+            // reference engine returns NaN/NaN for NaN input, ±Inf/0 for ±Inf? Empirically
             // [n, d] = rat(NaN) → n=NaN, d=NaN; [n, d] = rat(Inf) → n=Inf, d=1.
             if (keel::is_nan(v)) {
                 Nd[i] = keel::Limits<keel::f64>::quiet_nan();
@@ -727,7 +738,7 @@ void builtin_split(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Va
     argcheck::checkNargin(args.size(), 1, 3, "split");
     auto *mr = ctx.engine->allocator();
     if (args.size() == 1) {
-        // Default delimiter is whitespace per MATLAB; we use ' '.
+        // Default delimiter is whitespace per reference engine; we use ' '.
         Value sp = Value::fromString(" ", mr);
         outs[0] = split(args[0], sp, mr);
         return;

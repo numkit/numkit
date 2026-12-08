@@ -272,7 +272,7 @@ Value makeCharRow(const keel::f64 *vals, keel::usize n, keel::Allocator *mr)
 // Column-major char matrix from the flat `vals` buffer. Unfilled
 // cells stay zero (the reference engine's documented fill for partial char reads).
 Value makeCharMatrix(const keel::f64 *vals, keel::usize n,
-                     numkit::ops::SizeSpec sz, keel::Allocator *mr)
+                     numkit::SizeSpec sz, keel::Allocator *mr)
 {
     keel::usize cols_out = (sz.cols == keel::Limits<keel::usize>::kMax)
                          ? (sz.rows == 0 ? 0 : (n + sz.rows - 1) / sz.rows)
@@ -299,7 +299,7 @@ Value shapeScanfOutput(const keel::f64 *vals, keel::usize n,
 }
 
 Value shapeFreadOutput(const keel::f64 *values, keel::usize n,
-                       numkit::ops::SizeSpec sz, keel::Allocator *mr = nullptr)
+                       numkit::SizeSpec sz, keel::Allocator *mr = nullptr)
 {
     if (!sz.matrix()) {
         if (n == 0)
@@ -329,7 +329,7 @@ Value shapeFreadOutput(const keel::f64 *values, keel::usize n,
 namespace detail {
 
 void scanfEmit(keel::StringRef input, keel::StringRef fmt,
-               const numkit::ops::SizeSpec &sz,
+               const numkit::SizeSpec &sz,
                keel::MutArrayRef<Value> outs, ScanfOut &r,
                keel::Allocator *mr)
 {
@@ -383,9 +383,9 @@ void sscanf(keel::ArrayRef<Value> args, keel::MutArrayRef<Value> outs, keel::All
     if (args.size() < 2 || !args[0].isChar() || !args[1].isChar())
         throw Error("sscanf: requires (str, format [, size])");
 
-    numkit::ops::SizeSpec sz{numkit::ops::SizeSpec::Kind::Flat, keel::Limits<keel::usize>::kMax, 0, 0};
+    numkit::SizeSpec sz{numkit::SizeSpec::Kind::Flat, keel::Limits<keel::usize>::kMax, 0, 0};
     if (args.size() >= 3)
-        sz = numkit::ops::parseReadSize(args[2], "sscanf");
+        sz = numkit::parseReadSize(args[2], "sscanf");
 
     auto fmt = args[1].toString();
     ScanfOut r{0, 0};

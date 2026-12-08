@@ -44,9 +44,9 @@ void fscanf(Engine &engine, keel::ArrayRef<Value> args, keel::MutArrayRef<Value>
     if (!f || !f->forRead)
         throw Error("fscanf: invalid file identifier");
 
-    numkit::ops::SizeSpec sz{numkit::ops::SizeSpec::Kind::Flat, keel::Limits<keel::usize>::kMax, 0, 0};
+    numkit::SizeSpec sz{numkit::SizeSpec::Kind::Flat, keel::Limits<keel::usize>::kMax, 0, 0};
     if (args.size() >= 3)
-        sz = numkit::ops::parseReadSize(args[2], "fscanf");
+        sz = numkit::parseReadSize(args[2], "fscanf");
 
     keel::StringRef input(f->buffer.data() + f->cursor, f->buffer.size() - f->cursor);
     keel::String fmt = args[1].toString();

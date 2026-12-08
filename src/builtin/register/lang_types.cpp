@@ -15,14 +15,25 @@
 #include <numkit/builtin/datatypes.hpp>
 #include <numkit/value/error.hpp>
 #include <numkit/value/value.hpp>
-#include <numkit/ops/helpers.hpp>
+#include <keel/algo.h>
+#include <keel/array.h>
+#include <keel/atomic.h>
+#include <keel/bits.h>
+#include <keel/complex.h>
+#include <keel/vmath.h>
+#include <numkit/sys/coercions.hpp>
+#include <numkit/sys/parallel_for.hpp>
+#include <numkit/sys/tensor_dispatch.hpp>
+#include <numkit/value/dims_args.hpp>
+#include <numkit/value/shape_ops.hpp>
+#include <numkit/value/value_factory.hpp>
 
 namespace numkit::builtin {
 using namespace numkit::builtin;  // C4c localized (umbrella removed)
 
 namespace detail {
 
-// Numeric-constructor adapters need the zero-arg MATLAB form:
+// Numeric-constructor adapters need the zero-arg reference engine form:
 // double(), int32(), etc. -> scalar zero of that type.
 template <typename T, ValueType targetType, Value (*ConvertFn)(const Value &, keel::Allocator *)>
 void builtin_numericConstructor(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs,

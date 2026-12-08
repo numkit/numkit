@@ -55,8 +55,8 @@
 #include <numkit/value/value.hpp>
 #include <keel/linalg/blas3.h>
 #include <keel/vmath_fused.h>
-#include <numkit/ops/helpers.hpp>   // numkit::ops::createLike
-#include <numkit/ops/parallel_for.hpp>
+#include <numkit/value/value_factory.hpp> // numkit::createLikeUninit
+#include <numkit/sys/parallel_for.hpp>
 
 namespace numkit {
 
@@ -210,7 +210,7 @@ inline void allocOrStealFused(Value &out, const Value &src, ValueType vt,
             out.setSingleComplex(src.isSingleComplex());
         return;
     }
-    out = ops::createLikeUninit(src, vt, mr);
+    out = numkit::createLikeUninit(src, vt, mr);
     if (vt == ValueType::COMPLEX && src.isSingleComplex())
         out.setSingleComplex(true);
 }

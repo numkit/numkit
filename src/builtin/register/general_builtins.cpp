@@ -705,6 +705,12 @@ constexpr GeneralRegEntry kGeneralFns[] = {
     {"isfolder",             &builtin_isfolder},
     {"echo",                 &builtin_noop},
     {"profile",              &builtin_profile},
+    {"dbstop",               &builtin_noop},
+    {"dbclear",              &builtin_noop},
+    {"dbstatus",             &builtin_noop},
+    {"dbcont",               &builtin_noop},
+    {"dbquit",               &builtin_noop},
+    {"keyboard",             &builtin_noop},
 };
 
 } // namespace

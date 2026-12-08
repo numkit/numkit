@@ -18,13 +18,19 @@
 #include <numkit/builtin/elmat.hpp>
 #include <numkit/builtin/datafun.hpp>
 #include <numkit/builtin/ops.hpp>
-#include <numkit/builtin/polyfun.hpp>
 #include <numkit/value/error.hpp>
 #include <numkit/value/argcheck.hpp>
 #include <numkit/value/value.hpp>
-#include <numkit/ops/helpers.hpp>
-#include <numkit/ops/coercions.hpp>
-#include <numkit/ops/reductions.hpp>
+#include <keel/atomic.h>
+#include <keel/bits.h>
+#include <keel/vmath.h>
+#include <numkit/sys/parallel_for.hpp>
+#include <numkit/sys/tensor_dispatch.hpp>
+#include <numkit/value/dims_args.hpp>
+#include <numkit/value/shape_ops.hpp>
+#include <numkit/value/value_factory.hpp>
+#include <numkit/sys/coercions.hpp>
+#include <numkit/sys/reductions.hpp>
 
 
 namespace numkit::builtin {
@@ -114,7 +120,7 @@ void builtin_peaks(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Va
                CallContext &ctx)
 {
     argcheck::checkNargin(args.size(), 1, 2, "peaks");
-    keel::usize n = 49;  // MATLAB default
+    keel::usize n = 49;  // reference engine default
     if (!args.empty()) {
         const keel::f64 dn = args[0].toScalar();
         if (dn < 0 || dn > 1.0e9 || keel::is_nan(dn))
@@ -128,7 +134,7 @@ void builtin_peaks(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Va
 void builtin_sphere(keel::ArrayRef<Value> args, keel::usize nargout, keel::MutArrayRef<Value> outs,
                 CallContext &ctx)
 {
-    keel::usize n = 20;  // MATLAB default
+    keel::usize n = 20;  // reference engine default
     if (!args.empty())
         n = keel::as<keel::usize>(argcheck::expectedPositiveInteger(
             argcheck::expectedReal(args[0], 1, "n", "sphere"), 1, "n", "sphere"));
@@ -233,7 +239,7 @@ void builtin_sort(keel::ArrayRef<Value> args, keel::usize nargout, keel::MutArra
 {
     argcheck::checkNargin(args.size(), 1, "sort");
     // sort(X[, dim][, direction]): a numeric trailing arg is the dim, a
-    // string is the direction ('ascend' default / 'descend'). MATLAB
+    // string is the direction ('ascend' default / 'descend'). reference engine
     // accepts sort(X,direction) and sort(X,dim,direction).
     keel::i32 dim = -1;
     bool descend = false;
@@ -274,9 +280,9 @@ void builtin_sort(keel::ArrayRef<Value> args, keel::usize nargout, keel::MutArra
     }
     const ValueType vt = args[0].type();
     if (isIntegerType(vt) || vt == ValueType::LOGICAL || vt == ValueType::CHAR) {
-        Value xd = ops::toDoubleArray(args[0], mr);
+        Value xd = sys::toDoubleArray(args[0], mr);
         auto [sortedD, idxD] = sort(xd, dim, descend, nanPlace, mr);
-        outs[0] = ops::narrowDoubleToType(sortedD, vt, mr);
+        outs[0] = sys::narrowDoubleToType(sortedD, vt, mr);
         if (nargout > 1)
             outs[1] = keel::move(idxD);
         return;
@@ -595,9 +601,9 @@ void builtin_ndgrid(keel::ArrayRef<Value> args, keel::usize nargout, keel::MutAr
 
 // builtin_cumsum / builtin_cumprod are defined below (after the cum-flag helpers),
 // where flip() is in scope — they parse the 'reverse'/'forward' direction
-// and 'omitnan'/'includenan' flags like MATLAB.
+// and 'omitnan'/'includenan' flags like reference engine.
 
-// MATLAB cummax / cummin accept positional 'reverse' / 'omitnan' /
+// reference engine cummax / cummin accept positional 'reverse' / 'omitnan' /
 // 'includenan' string flags after the optional dim. Trick: 'reverse'
 // = flip + cum + flip; 'includenan' propagation requires a second pass
 // that fills NaN forward from the first NaN onwards (since the cum*
@@ -609,7 +615,7 @@ void parseCumDirNan(keel::ArrayRef<Value> args, keel::usize start, const char *f
 {
     dim = 0;
     reverse = false;
-    include_nan = false;        // matches nk default = MATLAB default
+    include_nan = false;        // matches nk default = reference engine default
     keel::usize i = start;
     if (i < args.size() && !args[i].isText()
         && !args[i].isEmpty()) {
@@ -664,7 +670,7 @@ void propagateNanFromSrc(Value &out, const Value &src, keel::i32 dim1Based)
                     const keel::c64 z = s[base + k * inner];
                     if (!seenNaN && (keel::is_nan(z.real()) || keel::is_nan(z.imag()))) {
                         // includenan: the first NaN operand wins the running
-                        // max/min and propagates UNCHANGED (MATLAB keeps its
+                        // max/min and propagates UNCHANGED (reference engine keeps its
                         // imaginary part: cummax([2 NaN+1i 3],'includenan') is
                         // [2 NaN+1i NaN+1i]) — not a canonical NaN+NaNi.
                         seenNaN = true;
@@ -749,7 +755,7 @@ void builtin_cummin(keel::ArrayRef<Value> args, keel::usize /*nargout*/, keel::M
 namespace {
 
 // cumsum/cumprod option handling. Unlike cummax/cummin (whose kernel skips
-// NaN), the cumsum/cumprod kernels PROPAGATE NaN — which is MATLAB's
+// NaN), the cumsum/cumprod kernels PROPAGATE NaN — which is the reference engine's
 // 'includenan' default. So 'omitnan' is implemented by replacing NaN with
 // the additive/multiplicative identity (0 / 1) BEFORE the scan. 'reverse'
 // = flip → scan → flip along the operating dimension.
@@ -818,7 +824,7 @@ void builtin_diff(keel::ArrayRef<Value> args, keel::usize /*nargout*/, keel::Mut
     keel::i32 n = 1;
     keel::i32 dim = 0;
     if (args.size() >= 2 && !args[1].isEmpty()) {
-        // MATLAB: the difference order N must be a positive integer scalar
+        // reference engine: the difference order N must be a positive integer scalar
         // (a zero, negative, fractional or non-scalar order is an error).
         if (args[1].numel() != 1)
             throw Error("diff: Difference order N must be a positive integer scalar",

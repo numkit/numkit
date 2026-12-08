@@ -21,11 +21,19 @@
 #include <numkit/value/argcheck.hpp>
 #include <numkit/value/error.hpp>
 #include <numkit/value/value.hpp>
-#include <numkit/ops/unary_hint.hpp>  // 3-arg sin/cos/exp/log/abs hint overloads
-#include <numkit/ops/vecdim.hpp>
-#include <numkit/ops/coercions.hpp>
-#include <numkit/ops/helpers.hpp>
-#include <numkit/ops/reductions.hpp>
+#include <numkit/builtin/unary_hint.hpp>  // 3-arg sin/cos/exp/log/abs hint overloads
+#include <numkit/value/vecdim.hpp>
+#include <numkit/sys/coercions.hpp>
+#include <keel/algo.h>
+#include <keel/atomic.h>
+#include <keel/bits.h>
+#include <keel/vmath.h>
+#include <numkit/sys/parallel_for.hpp>
+#include <numkit/sys/tensor_dispatch.hpp>
+#include <numkit/value/dims_args.hpp>
+#include <numkit/value/shape_ops.hpp>
+#include <numkit/value/value_factory.hpp>
+#include <numkit/sys/reductions.hpp>
 
 
 namespace numkit::builtin {
@@ -78,7 +86,7 @@ NUMKIT_UNARY_ADAPTER_HINT(log,     log)
 
 #undef NUMKIT_UNARY_ADAPTER
 
-// sum/prod/mean — MATLAB signatures:
+// sum/prod/mean — reference engine signatures:
 //   sum(X)                  — scalar reduce, default output type
 //   sum(X, dim)             — reduce along dim, default output type
 //   sum(X, outtype)         — scalar reduce with explicit output type
@@ -87,7 +95,7 @@ NUMKIT_UNARY_ADAPTER_HINT(log,     log)
 //   'default' — DOUBLE (current nk behaviour for all input types)
 //   'double'  — same as default
 //   'native'  — preserve input element class (integer types saturate;
-//               LOGICAL/CHAR/COMPLEX rejected — matches MATLAB).
+//               LOGICAL/CHAR/COMPLEX rejected — matches reference engine).
 // 'all' as a dim placeholder is not yet supported.
 
 namespace {
@@ -119,7 +127,7 @@ ValueType resolveNativeOutType(ValueType inType, const char *fn)
         return inType;
     case ValueType::LOGICAL:
     case ValueType::CHAR:
-        // MATLAB: 'native' is only defined for numeric (non-logical) inputs.
+        // reference engine: 'native' is only defined for numeric (non-logical) inputs.
         throw Error(keel::format("{}: 'native' is not defined for logical/char inputs", fn),
                      0, 0, fn, "", keel::format_small<96>("numkit:{}:nativeType", fn));
     case ValueType::COMPLEX:
@@ -224,10 +232,10 @@ inline Value allocReduceOutput(const Value &x, keel::i32 redDim, ValueType outTy
 {
     if (x.dims().ndim() >= 4 && redDim >= 1 && redDim <= x.dims().ndim()) {
         keel::ArenaTemp scratch = keel::get_scratch(mr);
-        auto shape = numkit::ops::outShapeForDimND(x, redDim, scratch.allocator());
+        auto shape = numkit::sys::outShapeForDimND(x, redDim, scratch.allocator());
         return Value::matrixND(shape.data(), (keel::i32) shape.size(), outType, mr);
     }
-    auto outShape = numkit::ops::outShapeForDim(x, redDim);
+    auto outShape = numkit::sys::outShapeForDim(x, redDim);
     return createMatrix(outShape, outType, mr);
 }
 
@@ -248,7 +256,7 @@ Value reduceTypedAll(const Value &x, ValueType outType, keel::Allocator *mr,
             acc = accumOp(acc, xv[i]);
         return makeNativeScalar<T>(finalize(acc, xv.size()), outType, mr);
     }
-    const keel::i32 redDim = numkit::ops::firstNonSingletonDim(x);
+    const keel::i32 redDim = numkit::sys::firstNonSingletonDim(x);
     Value out = allocReduceOutput(x, redDim, outType, mr);
     typedReduceAlongDim<T>(x, redDim, static_cast<T *>(out.rawDataMut()),
                            init, accumOp, finalize);
@@ -263,7 +271,7 @@ Value reduceTypedAlongDim(const Value &x, keel::i32 dim, ValueType outType, keel
         return Value::matrix(0, 0, outType, mr);
     }
     if (x.isScalar() || x.dims().isVector()) {
-        if (dim != numkit::ops::firstNonSingletonDim(x)) {
+        if (dim != numkit::sys::firstNonSingletonDim(x)) {
             // Identity: copy x cast to T.
             const keel::usize n = x.numel();
             Value out;
@@ -345,7 +353,7 @@ Value reduceAllElementsScalar(const Value &x, ValueType outType, keel::Allocator
 
 // ── Complex reductions ──────────────────────────────────────────────
 //
-// MATLAB: sum/prod/mean preserve COMPLEX class. Non-complex inputs
+// reference engine: sum/prod/mean preserve COMPLEX class. Non-complex inputs
 // upgrade to Complex(real, 0). The accumulator must be Complex (NOT
 // double — the round-4 default path used double elements which silently
 // dropped imaginary parts and gave wrong results for sum(complex)).
@@ -354,10 +362,10 @@ inline Value allocComplexReduceOutput(const Value &x, keel::i32 redDim, keel::Al
 {
     if (x.dims().ndim() >= 4 && redDim >= 1 && redDim <= x.dims().ndim()) {
         keel::ArenaTemp scratch = keel::get_scratch(mr);
-        auto shape = numkit::ops::outShapeForDimND(x, redDim, scratch.allocator());
+        auto shape = numkit::sys::outShapeForDimND(x, redDim, scratch.allocator());
         return Value::matrixNDUninit(shape.data(), (keel::i32) shape.size(), ValueType::COMPLEX, mr);
     }
-    auto outShape = numkit::ops::outShapeForDim(x, redDim);
+    auto outShape = numkit::sys::outShapeForDim(x, redDim);
     return createMatrixUninit(outShape, ValueType::COMPLEX, mr);
 }
 
@@ -436,7 +444,7 @@ Value reduceComplexAll(const Value &x, keel::Allocator *mr,
             acc = accumOp(acc, cxv[i]);
         return Value::complexScalar(finalize(acc, cxv.size()), mr);
     }
-    const keel::i32 redDim = numkit::ops::firstNonSingletonDim(x);
+    const keel::i32 redDim = numkit::sys::firstNonSingletonDim(x);
     Value out = allocComplexReduceOutput(x, redDim, mr);
     complexReduceAlongDim(x, redDim, out.complexDataMut(), init, accumOp, finalize);
     return out;
@@ -449,7 +457,7 @@ Value reduceComplexAlongDim(const Value &x, keel::i32 dim, keel::Allocator *mr,
     if (x.isEmpty() && x.dims().ndim() < 4)
         return Value::matrix(0, 0, ValueType::COMPLEX, mr);
     if (x.isScalar() || x.dims().isVector()) {
-        if (dim != numkit::ops::firstNonSingletonDim(x)) {
+        if (dim != numkit::sys::firstNonSingletonDim(x)) {
             // Identity reduction.
             const keel::usize n = x.numel();
             if (!x.dims().isVector())
@@ -491,7 +499,7 @@ Value runComplexReduction(const Value &x, keel::i32 dim, keel::Allocator *mr, bo
         : (dim > 0)
               ? reduceComplexAlongDim(x, dim, mr, Op::cInit(), Op::cAccum, Op::cFinalize)
               : reduceComplexAll(x, mr, Op::cInit(), Op::cAccum, Op::cFinalize);
-    // all-real reduction result narrows to real (MATLAB: isreal(sum(complex...))).
+    // all-real reduction result narrows to real (reference engine: isreal(sum(complex...))).
     return numkit::narrowComplex(keel::move(r), mr);
 }
 
@@ -553,7 +561,7 @@ inline StringFlag classifyStringFlag(const Value &v)
 
 // ── NaN-aware reductions (omitnan flag) ──────────────────────────────
 //
-// MATLAB modern API: sum/mean/prod/var/std/min/max accept 'omitnan' as
+// reference engine modern API: sum/mean/prod/var/std/min/max accept 'omitnan' as
 // a flag that skips NaN inputs. This is independent of the existing
 // nansum/nanmean entry points (those stay for backward compatibility).
 //
@@ -577,7 +585,7 @@ inline T nanFinalize(keel::f64 acc, keel::usize nonNanCount)
         return toOutT<T>(nonNanCount == 0 ? keel::kNaN
                                           : acc / keel::as<keel::f64>(nonNanCount));
     else
-        // sum: empty → 0 (matches MATLAB nansum). prod: empty → 1.
+        // sum: empty → 0 (matches reference engine nansum). prod: empty → 1.
         return toOutT<T>(acc);
 }
 
@@ -624,7 +632,7 @@ Value nanReduceAll(const Value &x, ValueType outType, keel::Allocator *mr)
             nanAccumDouble<Op>(acc, count, xv[i]);
         return makeNativeScalar<T>(nanFinalize<T, Op>(acc, count), outType, mr);
     }
-    const keel::i32 redDim = numkit::ops::firstNonSingletonDim(x);
+    const keel::i32 redDim = numkit::sys::firstNonSingletonDim(x);
     Value out = allocReduceOutput(x, redDim, outType, mr);
     nanReduceAlongDim<T, Op>(x, redDim, static_cast<T *>(out.rawDataMut()));
     return out;
@@ -636,7 +644,7 @@ Value nanReduceAlongDimImpl(const Value &x, keel::i32 dim, ValueType outType, ke
     if (x.isEmpty() && x.dims().ndim() < 4)
         return Value::matrix(0, 0, outType, mr);
     if (x.isScalar() || x.dims().isVector()) {
-        if (dim != numkit::ops::firstNonSingletonDim(x)) {
+        if (dim != numkit::sys::firstNonSingletonDim(x)) {
             // Identity: copy x as outType (cast where needed).
             const keel::usize n = x.numel();
             if (!x.dims().isVector()) {
@@ -736,7 +744,7 @@ Value runComplexNanReduction(const Value &x, keel::i32 dim, keel::Allocator *mr,
     if (isAll || x.isScalar() || x.dims().isVector()) {
         return Value::complexScalar(reduceRange(0, 1, x.numel()), mr);
     }
-    const keel::i32 d = (dim > 0) ? dim : numkit::ops::firstNonSingletonDim(x);
+    const keel::i32 d = (dim > 0) ? dim : numkit::sys::firstNonSingletonDim(x);
     Value out = allocComplexReduceOutput(x, d, mr);
     keel::c64 *dst = out.complexDataMut();
 
@@ -829,7 +837,7 @@ ReductionFlags parseReductionFlags(keel::ArrayRef<Value> args, const char *fn)
 //   nanFn     — NaN-aware typed pipeline (for omitnan)
 //   nanCFn    — NaN-aware complex path (for omitnan + complex)
 //
-// MATLAB syntax handled:
+// reference engine syntax handled:
 //   fn(X)                                — default reduce
 //   fn(X, dim)                           — along dim
 //   fn(X, 'all')                         — scalar reduce
@@ -937,7 +945,7 @@ NUMKIT_REDUCTION_ADAPTER(mean, mean, MeanOp)
 // atan2 adapter → math/elementary/trigonometry.cpp
 // mod / rem adapters → math/elementary/misc.cpp
 
-// max/min: MATLAB forms:
+// max/min: reference engine forms:
 //   max(X)                       — reduction along first non-singleton dim, (value, idx)
 //   max(A, B)                    — elementwise (with broadcasting), single return
 //   max(X, [], dim)              — reduction along explicit dim, (value, idx)
@@ -953,7 +961,7 @@ namespace {
 // and the omit flag.
 keel::usize stripTrailingMaxMinFlags(keel::ArrayRef<Value> args, bool &omitNan, bool &linear)
 {
-    // MATLAB's DEFAULT for max/min is 'omitnan' (NaN is ignored unless every
+    // the reference engine's DEFAULT for max/min is 'omitnan' (NaN is ignored unless every
     // element is NaN). Only an explicit 'includenan' turns omission off.
     omitNan = true;
     linear = false;
@@ -1091,22 +1099,22 @@ void builtin_max(keel::ArrayRef<Value> args, keel::usize nargout, keel::MutArray
     bool linear = false;
     const keel::usize n = stripTrailingMaxMinFlags(args, omitNan, linear);
     auto *mr = ctx.engine->allocator();
-    // MATLAB returns DOUBLE (the code points) for max/min of a CHAR array — the
+    // reference engine returns DOUBLE (the code points) for max/min of a CHAR array — the
     // char class is NOT preserved (unlike sort/unique/cummax; note mode DOES
     // keep char). Promote char operands to double up front so every form
     // (reduction / 'all' / dim / binary / 2nd-output index) yields a double
     // result. bugs/builtin/maxmin-char-double.md.
-    const Value a0 = args[0].isChar() ? ops::toDoubleArray(args[0], mr) : args[0];
+    const Value a0 = args[0].isChar() ? sys::toDoubleArray(args[0], mr) : args[0];
     if (n >= 2 && !args[1].isEmpty()) {
         // Elementwise max(A, B) — single-return form. NaN-aware variant
         // when 'omitnan' was passed.
-        const Value a1 = args[1].isChar() ? ops::toDoubleArray(args[1], mr) : args[1];
+        const Value a1 = args[1].isChar() ? sys::toDoubleArray(args[1], mr) : args[1];
         outs[0] = omitNan ? maxOmitNanBinary(a0, a1, mr) : binaryIncludeNanReal<true>(a0, a1, mr);
         return;
     }
     // max(A, [], 'all'[, 'linear']) — reduce over EVERY element. Flatten to
     // a column and reduce; the column position IS the linear index (matching
-    // MATLAB's 'all' 2nd output, which is always linear).
+    // the reference engine's 'all' 2nd output, which is always linear).
     for (keel::usize i = 1; i < n; ++i)
         if (isStringArg(args[i]) && lowercaseStr(args[i]) == "all") {
             Value flat = reshape(a0, a0.numel(), 1, 0, mr);
@@ -1144,7 +1152,7 @@ void builtin_max(keel::ArrayRef<Value> args, keel::usize nargout, keel::MutArray
     outs[0] = keel::move(val);
     if (nargout > 1) {
         if (linear) {
-            keel::i32 effDim = (dim > 0) ? dim : keel::max(1, numkit::ops::firstNonSingletonDim(a0));
+            keel::i32 effDim = (dim > 0) ? dim : keel::max(1, numkit::sys::firstNonSingletonDim(a0));
             keel::i32 redArr[1] = {effDim};
             outs[1] = toLinearMaxMinIndex(idx, a0, keel::ArrayRef<keel::i32>(redArr, 1), mr);
         } else {
@@ -1160,11 +1168,11 @@ void builtin_min(keel::ArrayRef<Value> args, keel::usize nargout, keel::MutArray
     bool linear = false;
     const keel::usize n = stripTrailingMaxMinFlags(args, omitNan, linear);
     auto *mr = ctx.engine->allocator();
-    // MATLAB returns DOUBLE (code points) for min of a CHAR array — see builtin_max
+    // reference engine returns DOUBLE (code points) for min of a CHAR array — see builtin_max
     // + bugs/builtin/maxmin-char-double.md.
-    const Value a0 = args[0].isChar() ? ops::toDoubleArray(args[0], mr) : args[0];
+    const Value a0 = args[0].isChar() ? sys::toDoubleArray(args[0], mr) : args[0];
     if (n >= 2 && !args[1].isEmpty()) {
-        const Value a1 = args[1].isChar() ? ops::toDoubleArray(args[1], mr) : args[1];
+        const Value a1 = args[1].isChar() ? sys::toDoubleArray(args[1], mr) : args[1];
         outs[0] = omitNan ? minOmitNanBinary(a0, a1, mr) : binaryIncludeNanReal<false>(a0, a1, mr);
         return;
     }
@@ -1206,7 +1214,7 @@ void builtin_min(keel::ArrayRef<Value> args, keel::usize nargout, keel::MutArray
     outs[0] = keel::move(val);
     if (nargout > 1) {
         if (linear) {
-            keel::i32 effDim = (dim > 0) ? dim : keel::max(1, numkit::ops::firstNonSingletonDim(a0));
+            keel::i32 effDim = (dim > 0) ? dim : keel::max(1, numkit::sys::firstNonSingletonDim(a0));
             keel::i32 redArr[1] = {effDim};
             outs[1] = toLinearMaxMinIndex(idx, a0, keel::ArrayRef<keel::i32>(redArr, 1), mr);
         } else {
@@ -1237,7 +1245,7 @@ void builtin_logspace(keel::ArrayRef<Value> args, keel::usize /*nargout*/, keel:
 }
 
 // builtin_rand / builtin_randn moved to rng.cpp — they share a single
-// process-static engine with randi / randperm so MATLAB-style
+// process-static engine with randi / randperm so reference engine-style
 // rng(seed) controls all of them. The C++ public APIs rand(mr,
 // rng, …) / randn(mr, rng, …) above stay here unchanged.
 

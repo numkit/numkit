@@ -11,8 +11,6 @@ void register_elfun(Engine &engine);
 void register_elmat(Engine &engine);
 void register_matfun(Engine &engine);
 void register_datafun(Engine &engine);
-void register_specfun(Engine &engine);
-void register_polyfun(Engine &engine);
 void register_strfun(Engine &engine);
 void register_timefun(Engine &engine);
 void register_datatypes(Engine &engine);
@@ -30,8 +28,6 @@ void BuiltinLibrary::install(Engine &engine) {
     builtin::detail::register_elmat(engine);
     builtin::detail::register_matfun(engine);
     builtin::detail::register_datafun(engine);
-    builtin::detail::register_specfun(engine);
-    builtin::detail::register_polyfun(engine);
     builtin::detail::register_strfun(engine);
     builtin::detail::register_timefun(engine);
     builtin::detail::register_datatypes(engine);

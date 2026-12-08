@@ -9,8 +9,7 @@
 #include <numkit/builtin/elmat.hpp>
 #include <numkit/builtin/matfun.hpp>
 #include <numkit/builtin/datafun.hpp>
-#include <numkit/builtin/specfun.hpp>
-#include <numkit/builtin/polyfun.hpp>
+#include <numkit/math.hpp>
 #include <numkit/builtin/strfun.hpp>
 #include <numkit/builtin/timefun.hpp>
 #include <numkit/builtin/datatypes.hpp>

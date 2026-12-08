@@ -13,7 +13,7 @@
 #include <numkit/value/error.hpp>
 #include <numkit/value/value.hpp>
 
-namespace numkit::ops {
+namespace numkit {
 
 // ── SizeSpec: fread / fscanf size-argument parsing ───────────────────
 struct SizeSpec
@@ -60,4 +60,4 @@ inline SizeSpec parseReadSize(const Value &sz, const char *fn)
     throw Error(keel::format("{}: size must be scalar, Inf, or a 2-element vector", fn));
 }
 
-} // namespace numkit::ops
+} // namespace numkit

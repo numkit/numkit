@@ -26,8 +26,8 @@
 
 
 namespace numkit::io {
-using ::numkit::ops::parseReadSize;
-using ::numkit::ops::SizeSpec;
+using ::numkit::parseReadSize;
+using ::numkit::SizeSpec;
 
 // ════════════════════════════════════════════════════════════════════════
 // Shared small helper
@@ -410,9 +410,9 @@ void fread(FsContext &fs, keel::ArrayRef<Value> args, keel::MutArrayRef<Value> o
     if (!f || !f->forRead)
         throw Error("fread: invalid file identifier");
 
-    numkit::ops::SizeSpec sz{numkit::ops::SizeSpec::Kind::Flat, keel::Limits<keel::usize>::kMax, 0, 0};
+    numkit::SizeSpec sz{numkit::SizeSpec::Kind::Flat, keel::Limits<keel::usize>::kMax, 0, 0};
     if (args.size() >= 2)
-        sz = numkit::ops::parseReadSize(args[1], "fread");
+        sz = numkit::parseReadSize(args[1], "fread");
 
     keel::String precStr = keel::String::from("uint8");
     if (args.size() >= 3) {

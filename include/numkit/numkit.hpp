@@ -4,7 +4,7 @@
 #pragma once
 
 #include <numkit/value/value.hpp>
-#include <numkit/ops.hpp>
-#include <numkit/ops/kernels.hpp>
 #include <numkit/builtin/builtin.hpp>
+#include <numkit/math.hpp>
+#include <numkit/math/library.hpp>
 #include <numkit/engine.hpp>

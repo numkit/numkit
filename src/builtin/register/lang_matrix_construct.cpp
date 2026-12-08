@@ -18,12 +18,19 @@
 #include <numkit/builtin/elmat.hpp>
 #include <numkit/builtin/datafun.hpp>
 #include <numkit/builtin/ops.hpp>
-#include <numkit/builtin/polyfun.hpp>
 #include <numkit/value/error.hpp>
 #include <numkit/value/argcheck.hpp>
 #include <numkit/value/value.hpp>
-#include <numkit/ops/helpers.hpp>
-#include <numkit/ops/reductions.hpp>
+#include <keel/atomic.h>
+#include <keel/bits.h>
+#include <keel/vmath.h>
+#include <numkit/sys/coercions.hpp>
+#include <numkit/sys/parallel_for.hpp>
+#include <numkit/sys/tensor_dispatch.hpp>
+#include <numkit/value/dims_args.hpp>
+#include <numkit/value/shape_ops.hpp>
+#include <numkit/value/value_factory.hpp>
+#include <numkit/sys/reductions.hpp>
 
 
 namespace numkit::builtin {
@@ -81,7 +88,7 @@ void builtin_ones(keel::ArrayRef<Value> args, keel::usize /*nargout*/, keel::Mut
     outs[0] = keel::move(m);
 }
 
-// MATLAB's colon function: colon(j, k) = j:k, colon(j, i, k) = j:i:k.
+// the reference engine's colon function: colon(j, k) = j:k, colon(j, i, k) = j:i:k.
 // Useful when the operator form is awkward (function-handle slot, etc.)
 // and to be a real callable for parity tests. Type preservation matches
 // the operator path (see core/src/tree_walker.cpp:colonOutputType and
@@ -131,10 +138,10 @@ void builtin_colon(keel::ArrayRef<Value> args, keel::usize /*nargout*/, keel::Mu
     }
 }
 
-// MATLAB's sparse() with size args allocates an MxN sparse zero matrix.
+// the reference engine's sparse() with size args allocates an MxN sparse zero matrix.
 // NumKit has no sparse storage class -- this stub returns dense zeros.
 // Matches issparse=false (we ship that stub; see types.cpp:issparse).
-// KNOWN GAP: NumKit returns dense; MATLAB returns sparse storage class.
+// KNOWN GAP: NumKit returns dense; reference engine returns sparse storage class.
 // All numerical operations match (zeros on both sides), only class()
 // differs. Documented in PROGRESS for sparse().
 void builtin_sparse(keel::ArrayRef<Value> args, keel::usize /*nargout*/, keel::MutArrayRef<Value> outs, CallContext &ctx)
@@ -345,10 +352,10 @@ void builtin_ichol(keel::ArrayRef<Value> args, keel::usize /*nargout*/, keel::Mu
     outs[0] = keel::move(L);
 }
 
-// `nan` / `NaN` / `inf` / `Inf` are MATLAB built-in functions (not
+// `nan` / `NaN` / `inf` / `Inf` are reference engine built-in functions (not
 // constants): bare `nan` returns scalar NaN; `nan(M, N, ..., 'type')`
 // returns float array filled with NaN (only 'double' or 'single' are
-// allowed -- integer types can't represent NaN/Inf, MATLAB throws).
+// allowed -- integer types can't represent NaN/Inf, reference engine throws).
 // Same shape parsing as zeros/ones.
 namespace { void nanInfFill(Value &v, keel::f64 fillD, keel::f32 fillS, ValueType t)
 {
@@ -403,7 +410,7 @@ void builtin_inf(keel::ArrayRef<Value> args, keel::usize /*nargout*/, keel::MutA
     outs[0] = keel::move(m);
 }
 
-// `true` and `false` are MATLAB built-in functions (not constants):
+// `true` and `false` are reference engine built-in functions (not constants):
 // bare `true` returns a scalar logical 1; `true(M, N, ...)` returns a
 // logical array filled with 1 (or 0 for false). Mirrors zeros/ones
 // shape parsing. See BUGS.md #30.
@@ -717,7 +724,7 @@ void builtin_size(keel::ArrayRef<Value> args, keel::usize nargout, keel::MutArra
         const auto &dims = args[0].dims();
         // Multi-output form: [r, c] = size(A) or [r, c, p, ...] = size(A).
         // For ND tensors, dims past nargout-1 are gathered into the last
-        // requested output (MATLAB behaviour: extra-dim sizes multiplied
+        // requested output (reference engine behaviour: extra-dim sizes multiplied
         // into the trailing slot). For dims past actual ndim, return 1.
         for (keel::usize i = 0; i < nargout && i < outs.size(); ++i) {
             keel::f64 v;
@@ -760,7 +767,7 @@ void builtin_ndims(keel::ArrayRef<Value> args, keel::usize /*nargout*/, keel::Mu
 // reshape's Value-boundary resolver (the plan-resolver shape for a
 // native-dims API): validates the size inputs and resolves [] inference,
 // returning the final dim vector. Lives at the reg layer, not in compute,
-// because the public C++ API takes size_t dims which cannot express what
+// because the public C++ API takes keel::usize dims which cannot express what
 // this resolves (bugs/closed/lang/reshape-size-arg-validation.md).
 namespace {
 keel::Array<keel::usize> parseReshapeDims(const Value &x, keel::ArrayRef<Value> sizeArgs,
@@ -811,7 +818,7 @@ keel::Array<keel::usize> parseReshapeDims(const Value &x, keel::ArrayRef<Value> 
         }
     }
 
-    // Strip trailing 1s past the 2nd dim (MATLAB convention).
+    // Strip trailing 1s past the 2nd dim (reference engine convention).
     stripTrailingOnes(dims);
     return dims;
 }

@@ -48,18 +48,18 @@ if(NOT TARGET numkit_sys)
     endif()
 endif()
 
-# ── Dependency: numkit/ops ───────────────────────────────────────────────
-if(NOT TARGET numkit_ops)
-    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../ops/CMakeLists.txt")
-        message(STATUS "Using local numkit/ops from ${CMAKE_CURRENT_SOURCE_DIR}/../ops")
-        add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../ops" _deps/numkit_ops)
+# ── Dependency: numkit/math ──────────────────────────────────────────────
+if(NOT TARGET numkit_math)
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../math/CMakeLists.txt")
+        message(STATUS "Using local numkit/math from ${CMAKE_CURRENT_SOURCE_DIR}/../math")
+        add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../math" _deps/numkit_math)
     else()
         FetchContent_Declare(
-            numkit_ops
-            GIT_REPOSITORY https://github.com/numkit/ops.git
+            numkit_math
+            GIT_REPOSITORY https://github.com/numkit/math.git
             GIT_TAG main
         )
-        FetchContent_MakeAvailable(numkit_ops)
+        FetchContent_MakeAvailable(numkit_math)
     endif()
 endif()
 
@@ -229,6 +229,7 @@ file(GLOB_RECURSE NUMKIT_SOURCES CONFIGURE_DEPENDS
     "src/pkg/*.cpp"
     "src/io/*.cpp"
     "src/linalg/*.cpp"
+    "src/math/*.cpp"
     "src/ode/*.cpp"
     "src/optim/*.cpp"
     "src/hdf5/*.cpp"
@@ -262,12 +263,15 @@ target_link_libraries(numkit
     PUBLIC
         numkit_value
         numkit_sys
-        numkit_ops
+        numkit_math
         numkit_linalg
         numkit_ode
         numkit_optim
         numkit_dsp
     PRIVATE
+        keel::linalg
+        keel::vmath
+        keel::random
         keel::hdf5
         keel::matfile
         keel::compress
@@ -372,6 +376,7 @@ if(NUMKIT_BUILD_TESTS)
         tests/gtest/wave5_production_hardening_test.cpp
         tests/gtest/ide_session_test.cpp
         tests/gtest/hdf5_test.cpp
+        tests/ops_core_api_test.cpp
     )
 
     add_executable(numkit_gtest ${NUMKIT_TEST_SOURCES})

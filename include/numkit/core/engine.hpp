@@ -17,7 +17,7 @@
 #include <numkit/core/fusion_rule.hpp>
 #include <numkit/sys/vfs.hpp>
 #include <numkit/sys/fs_context.hpp>
-#include <numkit/ops/rng_context.hpp>
+#include <numkit/sys/rng_context.hpp>
 #include <numkit/core/engine_attachment.hpp>
 
 namespace numkit {
@@ -887,9 +887,9 @@ public:
 
     // The session RNG stream (rand/randn/randi/randperm + rng() control + every
     // toolbox *rnd sampler draw from this). Registration adapters pass
-    // engine.rng() to the ops generators / RngContext&-taking samplers.
-    ops::RngContext &rng() noexcept override { return rng_; }
-    const ops::RngContext &rng() const noexcept { return rng_; }
+    // engine.rng() to the sys generators / RngContext&-taking samplers.
+    sys::RngContext &rng() noexcept override { return rng_; }
+    const sys::RngContext &rng() const noexcept { return rng_; }
 
     // ── MATLAB-style file descriptor table ────────────────────
     //
@@ -1002,11 +1002,11 @@ private:
     FsContext fsCtx_;
 
     // The session's random-number stream + rng() control. Owned by value —
-    // RngContext is an ops (L0.5) type. Default-constructed = rng('default').
+    // RngContext is a sys type. Default-constructed = rng('default').
     // Each Engine has an independent, reproducible stream; registration
-    // adapters pass engine.rng() to the ops generators / toolbox samplers, so
+    // adapters pass engine.rng() to the sys generators / toolbox samplers, so
     // there is no process-global RNG and no mutex.
-    ops::RngContext rng_;
+    sys::RngContext rng_;
 
 public:
     void markClearAll();

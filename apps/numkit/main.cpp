@@ -330,7 +330,7 @@ void printUsage(const char *prog)
                 "Options:\n"
                 "  -e, --eval <code>    evaluate inline NumKit code and exit\n"
                 "  --aot                AOT-compile and run script.m via numkit-codegen\n"
-                "  --ops-kernels        use Highway SIMD numkit::ops kernels during AOT compilation\n"
+                "  --ops-kernels        use accelerated BLAS/vmath kernels during AOT compilation\n"
                 "  --isolated           strict namespace mode (modules require qualified calls or import)\n"
                 "  --compat             compatibility mode (default: global bare module calls)\n"
                 "  --cwd=<path>         set working directory\n"

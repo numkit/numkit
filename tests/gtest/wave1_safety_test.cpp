@@ -13,7 +13,7 @@
 #include <keel/linalg/blas3.h>
 #include <keel/random.h>
 #include <numkit/sys/deflate.hpp>
-#include <numkit/ops/rng.hpp>
+#include <numkit/sys/rng.hpp>
 #include <numkit/pkg/package_manager.hpp>
 #include <numkit/sys/process.hpp>
 
@@ -224,7 +224,7 @@ TEST(Wave1OpsSafetyTest, ThreadPoolAlternatingWorkerSubsetRace)
 // 11. RNG state bounds & full-64-bit integer span safety
 TEST(Wave1OpsSafetyTest, RngCorruptStateAndWideUniformIntSafe)
 {
-    numkit::ops::RngContext ctx0;
+    numkit::sys::RngContext ctx0;
     keel::u32 allZero[keel::random::Mt19937::kStateSize] = {0};
     ctx0.setLegacyTwisterRandState(allZero, -42); // negative index + all-zero state
     keel::u32 u = ctx0();
@@ -233,8 +233,8 @@ TEST(Wave1OpsSafetyTest, RngCorruptStateAndWideUniformIntSafe)
     EXPECT_GE(r, 0.0);
     EXPECT_LT(r, 1.0);
 
-    numkit::ops::RngContext ctx;
-    Value ri = numkit::ops::randi(ctx, INT64_MIN, INT64_MAX, 2, 4);
+    numkit::sys::RngContext ctx;
+    Value ri = numkit::sys::randi(ctx, INT64_MIN, INT64_MAX, 2, 4);
     EXPECT_EQ(ri.numel(), 8u);
 }
 
@@ -281,8 +281,8 @@ TEST(Wave1SysAndMatSafetyTest, MalformedMatFilesAndDeflateCap)
     // 12c. Deflate output byte cap
     {
         std::vector<keel::u8> bigZeros(8192, 0);
-        auto compressed = numkit::ops::zlibCompress(bigZeros.data(), bigZeros.size(), 6);
-        EXPECT_THROW(numkit::ops::zlibDecompress(compressed.data(), compressed.size(), 0, 1024),
+        auto compressed = numkit::sys::zlibCompress(bigZeros.data(), bigZeros.size(), 6);
+        EXPECT_THROW(numkit::sys::zlibDecompress(compressed.data(), compressed.size(), 0, 1024),
                      numkit::Error);
     }
 

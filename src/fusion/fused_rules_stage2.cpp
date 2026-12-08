@@ -951,7 +951,7 @@ void registerFusionRulesStage2(Engine &engine) {
                 keel::mem_zero(out.complexDataMut(), targetD.numel() * sizeof(keel::c64));
                 return true;
             }
-            out = ops::createForDimsUninit(targetD, ValueType::COMPLEX, mr);
+            out = numkit::createForDimsUninit(targetD, ValueType::COMPLEX, mr);
             if (targetD.numel() > 0u)
                 keel::mem_zero(out.complexDataMut(), targetD.numel() * sizeof(keel::c64));
             return true;
@@ -1006,7 +1006,7 @@ void registerFusionRulesStage2(Engine &engine) {
                 if (!out.isHeapDouble() || out.heapRefCount() != 1 || out.dims() != *shape
                     || out.rawData() == pa0 || out.rawData() == pb0
                     || out.rawData() == pa1 || out.rawData() == pb1) {
-                    out = ops::createForDimsUninit(*shape, ValueType::DOUBLE, mr);
+                    out = numkit::createForDimsUninit(*shape, ValueType::DOUBLE, mr);
                 }
                 keel::f64 *dst = out.doubleDataMut();
                 numkit::detail::parallel_for(len, numkit::detail::kCheapElementwiseThreshold,
@@ -1047,7 +1047,7 @@ void registerFusionRulesStage2(Engine &engine) {
                 || out.heapRefCount() != 1 || out.dims() != *shape
                 || out.rawData() == a0.rawData() || out.rawData() == b0.rawData()
                 || out.rawData() == a1.rawData() || out.rawData() == b1.rawData()) {
-                out = ops::createForDimsUninit(*shape, ValueType::COMPLEX, mr);
+                out = numkit::createForDimsUninit(*shape, ValueType::COMPLEX, mr);
             }
             keel::c64 *dst = out.complexDataMut();
             numkit::detail::parallel_for(len, numkit::detail::kCheapElementwiseThreshold,

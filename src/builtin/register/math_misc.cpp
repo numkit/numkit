@@ -2,10 +2,24 @@
 
 #include <keel/core.h>
 #include <keel/ref.h>
-#include <numkit/ops/unary_hint.hpp>
+#include <numkit/builtin/unary_hint.hpp>
 #include <numkit/builtin/elfun.hpp>
 #include <numkit/core/engine.hpp>
-#include <numkit/ops/helpers.hpp>
+#include <keel/algo.h>
+#include <keel/array.h>
+#include <keel/atomic.h>
+#include <keel/bits.h>
+#include <keel/complex.h>
+#include <keel/format.h>
+#include <keel/math.h>
+#include <keel/memory.h>
+#include <keel/vmath.h>
+#include <numkit/sys/coercions.hpp>
+#include <numkit/sys/parallel_for.hpp>
+#include <numkit/sys/tensor_dispatch.hpp>
+#include <numkit/value/dims_args.hpp>
+#include <numkit/value/shape_ops.hpp>
+#include <numkit/value/value_factory.hpp>
 #include <numkit/value/argcheck.hpp>
 #include <numkit/value/error.hpp>
 #include <numkit/value/value.hpp>

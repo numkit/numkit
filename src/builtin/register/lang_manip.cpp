@@ -15,7 +15,18 @@
 #include <numkit/value/error.hpp>
 #include <numkit/value/shape_ops.hpp>
 #include <numkit/value/value.hpp>
-#include <numkit/ops/helpers.hpp>
+#include <keel/algo.h>
+#include <keel/atomic.h>
+#include <keel/bits.h>
+#include <keel/complex.h>
+#include <keel/math.h>
+#include <keel/memory.h>
+#include <keel/vmath.h>
+#include <numkit/sys/coercions.hpp>
+#include <numkit/sys/parallel_for.hpp>
+#include <numkit/sys/tensor_dispatch.hpp>
+#include <numkit/value/dims_args.hpp>
+#include <numkit/value/value_factory.hpp>
 
 
 namespace numkit::builtin {

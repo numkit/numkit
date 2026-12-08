@@ -144,7 +144,7 @@ public:
         return engine_.callFunctionHandleMulti(handle, args, nargout, env);
     }
 
-    ops::RngContext &rng() override {
+    sys::RngContext &rng() override {
         return engine_.rng();
     }
 

@@ -10,6 +10,8 @@
 #include <numkit/runtime/runtime.hpp>
 #include <numkit/builtin/library.hpp>
 #include <numkit/linalg/library.hpp>
+#include <numkit/math/library.hpp>
+#include <numkit/dsp.hpp>
 #include <numkit/ode/library.hpp>
 #include <numkit/optim/library.hpp>
 #include <numkit/io/library.hpp>
@@ -31,6 +33,8 @@ void StandardLibrary::install(Engine &engine)
 
     // 3. Base mathematical and I/O libraries
     LinalgLibrary::install(engine);
+    MathLibrary::install(engine);
+    dsp::install(engine);
     OdeLibrary::install(engine);
     OptimLibrary::install(engine);
     IoLibrary::install(engine);

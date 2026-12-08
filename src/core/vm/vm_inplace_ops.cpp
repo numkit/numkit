@@ -21,7 +21,7 @@
 #include <numkit/value/index.hpp>
 #include <keel/vmath.h>
 #include <numkit/builtin/ops.hpp>
-#include <numkit/ops/parallel_for.hpp>
+#include <numkit/sys/parallel_for.hpp>
 
 #include "core/vm/vm_internal.hpp"
 

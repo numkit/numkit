@@ -487,13 +487,13 @@ bool execUInt8ShiftScale(const Value *ops, keel::usize n, Value &out, keel::Allo
     const Value &A = ops[0], &B = ops[1], &s = ops[2];
     if (!isRealDoubleScalar(s)) return false;
     if (isFusibleArray(A) && isRealDoubleScalar(B)) {
-        out = ops::createLikeUninit(A, ValueType::UINT8, mr);
+        out = numkit::createLikeUninit(A, ValueType::UINT8, mr);
         keel::vmath::fused_rev_shift_scale_to_u8(A.doubleData(), B.toScalar(), -s.toScalar(),
                                                  out.uint8DataMut(), A.numel());
         return true;
     }
     if (isRealDoubleScalar(A) && isFusibleArray(B)) {
-        out = ops::createLikeUninit(B, ValueType::UINT8, mr);
+        out = numkit::createLikeUninit(B, ValueType::UINT8, mr);
         keel::vmath::fused_rev_shift_scale_to_u8(B.doubleData(), A.toScalar(), s.toScalar(),
                                                  out.uint8DataMut(), B.numel());
         return true;
@@ -513,7 +513,7 @@ bool execUInt8Affine(const Value *ops, keel::usize n, Value &out,
     keel::f64 scale = 0.0, offset = 0.0;
     const Value *x = nullptr;
     if (!bindInner(ops, n, kind, scale, offset, x)) return false;
-    out = ops::createLikeUninit(*x, ValueType::UINT8, mr);
+    out = numkit::createLikeUninit(*x, ValueType::UINT8, mr);
     keel::vmath::fused_affine_to_u8(x->doubleData(), scale, offset, out.uint8DataMut(), x->numel());
     return true;
 }
@@ -541,7 +541,7 @@ bool execUInt16FloorClamp(const Value *ops, keel::usize n, Value &out,
     } else {
         return false;
     }
-    out = ops::createLikeUninit(*xPtr, ValueType::UINT16, mr);
+    out = numkit::createLikeUninit(*xPtr, ValueType::UINT16, mr);
     keel::vmath::fused_clamp_floor_to_u16(xPtr->doubleData(), loPtr->toScalar(), hiPtr->toScalar(),
                                           minOuter, out.uint16DataMut(), xPtr->numel());
     return true;
@@ -568,13 +568,13 @@ bool execUInt16FloorShift(const Value *ops, keel::usize n, Value &out,
     if (n != 2) return false;
     const Value &l = ops[0], &r = ops[1];
     if (isFusibleArray(l) && isRealDoubleScalar(r)) {
-        out = ops::createLikeUninit(l, ValueType::UINT16, mr);
+        out = numkit::createLikeUninit(l, ValueType::UINT16, mr);
         keel::vmath::fused_affine_floor_to_u16(l.doubleData(), 1.0, rSign * r.toScalar(),
                                                out.uint16DataMut(), l.numel());
         return true;
     }
     if (isRealDoubleScalar(l) && isFusibleArray(r)) {
-        out = ops::createLikeUninit(r, ValueType::UINT16, mr);
+        out = numkit::createLikeUninit(r, ValueType::UINT16, mr);
         keel::vmath::fused_affine_floor_to_u16(r.doubleData(), rSign, l.toScalar(),
                                                out.uint16DataMut(), r.numel());
         return true;
