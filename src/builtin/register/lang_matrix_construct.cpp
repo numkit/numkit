@@ -27,7 +27,6 @@
 #include <numkit/ops/helpers.hpp>
 #include <numkit/builtin/detail/elmat/matrix_detail.hpp>
 #include <numkit/ops/reductions.hpp>
-#include <numkit/ops/rows_helpers.hpp>
 
 
 namespace numkit::builtin {
