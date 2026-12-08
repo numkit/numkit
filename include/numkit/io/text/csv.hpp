@@ -11,26 +11,41 @@
 
 namespace numkit::io {
 
+/// @addtogroup group_iofun
+/// @{
+
+/// @file csv.hpp
+/// @ingroup group_iofun
+/// @brief CSV text I/O.
+
 /// @brief Parse CSV text into a numeric DOUBLE matrix — **Engine-free** C++ API.
 ///
 /// Pure text→Value: no Engine, no VFS (mirrors `image::imreadFromBytes`). The
-/// MATLAB-facing `csvread` adds VFS path resolution + file read on top of this.
+/// reference-compatible `csvread` adds VFS path resolution + file read on top of this.
 /// Missing / non-numeric cells read as 0.
-Value csvreadFromString(keel::StringRef content,
+/// @param content CSV text content.
+/// @param mr Memory resource (nullptr -> process default).
+/// @return DOUBLE matrix.
+[[nodiscard]] Value csvreadFromString(keel::StringRef content,
                         keel::Allocator *mr = nullptr);
 
-/// @brief As above, skipping the first `skipRows` rows / `skipCols` cols
-/// (0-based origin, like `csvread(file, R0, C0)`). Engine-free.
-Value csvreadFromString(keel::StringRef content, keel::usize skipRows, keel::usize skipCols,
+/// @brief As above, skipping leading rows/columns (0-based origin). Engine-free.
+/// @param content CSV text content.
+/// @param skipRows Number of leading rows to skip.
+/// @param skipCols Number of leading columns to skip.
+/// @param mr Memory resource (nullptr -> process default).
+/// @return DOUBLE matrix.
+[[nodiscard]] Value csvreadFromString(keel::StringRef content, keel::usize skipRows, keel::usize skipCols,
                         keel::Allocator *mr = nullptr);
 
 /// @brief Serialize a numeric matrix to CSV text — **Engine-free** C++ API.
 /// `offR`/`offC` prepend blank rows/cols.
+/// @param M Numeric matrix to serialize.
+/// @param offR Number of leading blank rows.
+/// @param offC Number of leading blank columns.
+/// @return Serialized CSV string.
 keel::String csvwriteToString(const Value &M, keel::usize offR = 0, keel::usize offC = 0);
 
-/// @file
-/// @brief CSV text I/O.
-///
 /// Both routes go through the VirtualFS via `FsContext::resolvePath` +
 /// `readFile` / `writeFile`, so a `FsContext &` is required (NOT an Engine —
 /// path resolution is Engine-free; registration adapters pass
@@ -52,7 +67,7 @@ keel::String csvwriteToString(const Value &M, keel::usize offR = 0, keel::usize 
 /// @return        DOUBLE matrix.
 /// @throws Error  Bad args / file not found / parse failure.
 /// @see csvwrite, readmatrix
-Value csvread(FsContext &fs, keel::ArrayRef<Value> args,
+[[nodiscard]] Value csvread(FsContext &fs, keel::ArrayRef<Value> args,
               keel::Allocator *mr = nullptr);
 
 /// @brief `dlmread` (`M = dlmread(filename[, delimiter[, R1, C1[, range]]])`).
@@ -66,7 +81,7 @@ Value csvread(FsContext &fs, keel::ArrayRef<Value> args,
 /// @return        DOUBLE matrix.
 /// @throws Error  Bad args / file not found / parse failure.
 /// @see csvread, readmatrix
-Value dlmread(FsContext &fs, keel::ArrayRef<Value> args,
+[[nodiscard]] Value dlmread(FsContext &fs, keel::ArrayRef<Value> args,
               keel::Allocator *mr = nullptr);
 
 /// @brief `csvwrite` (`csvwrite(filename, M, R0, C0)`).
@@ -82,4 +97,5 @@ Value dlmread(FsContext &fs, keel::ArrayRef<Value> args,
 /// @see csvread, writematrix
 void csvwrite(FsContext &fs, keel::ArrayRef<Value> args);
 
+/// @}
 } // namespace numkit::io

@@ -11,8 +11,11 @@ Value etime(const Value &t2, const Value &t1, keel::Allocator *mr) {
         throw numkit::Error("etime: t2 and t1 must have the same number of rows (or one a single row)");
     const keel::usize N = keel::max(r1, r2);
 
-    auto comp = [&](const Value &v, keel::usize nr, keel::usize row, keel::usize col) {
-        return v.elemAsDouble(row + col * nr);
+    keel::ArenaTemp scratch = keel::get_scratch(mr);
+    const auto v2 = t2.viewDouble(scratch);
+    const auto v1 = t1.viewDouble(scratch);
+    auto comp = [](const keel::ArrayRef<keel::f64> &v, keel::usize nr, keel::usize row, keel::usize col) {
+        return v[row + col * nr];
     };
 
     auto out = Value::matrix(N, 1, ValueType::DOUBLE, mr);
@@ -21,11 +24,11 @@ Value etime(const Value &t2, const Value &t1, keel::Allocator *mr) {
         const keel::usize k2 = (r2 == 1 ? 0 : k);
         const keel::usize k1 = (r1 == 1 ? 0 : k);
         const keel::f64 dDay =
-            civilToSerial(comp(t2, r2, k2, 0), comp(t2, r2, k2, 1), comp(t2, r2, k2, 2), 0, 0, 0)
-          - civilToSerial(comp(t1, r1, k1, 0), comp(t1, r1, k1, 1), comp(t1, r1, k1, 2), 0, 0, 0);
-        const keel::f64 dH  = comp(t2, r2, k2, 3) - comp(t1, r1, k1, 3);
-        const keel::f64 dMI = comp(t2, r2, k2, 4) - comp(t1, r1, k1, 4);
-        const keel::f64 dS  = comp(t2, r2, k2, 5) - comp(t1, r1, k1, 5);
+            civilToSerial(comp(v2, r2, k2, 0), comp(v2, r2, k2, 1), comp(v2, r2, k2, 2), 0, 0, 0)
+          - civilToSerial(comp(v1, r1, k1, 0), comp(v1, r1, k1, 1), comp(v1, r1, k1, 2), 0, 0, 0);
+        const keel::f64 dH  = comp(v2, r2, k2, 3) - comp(v1, r1, k1, 3);
+        const keel::f64 dMI = comp(v2, r2, k2, 4) - comp(v1, r1, k1, 4);
+        const keel::f64 dS  = comp(v2, r2, k2, 5) - comp(v1, r1, k1, 5);
         o[k] = 86400.0 * dDay + 3600.0 * dH + 60.0 * dMI + dS;
     }
     return out;
@@ -97,10 +100,12 @@ Value weeknum(keel::ArrayRef<Value> args, keel::Allocator *mr) {
     const keel::usize nr = D.dims().rows();
     const keel::usize nc = D.dims().cols();
     const keel::usize n = D.numel();
+    keel::ArenaTemp scratch = keel::get_scratch(mr);
+    const auto dv = D.viewDouble(scratch);
     auto out = Value::matrix(nr, nc, ValueType::DOUBLE, mr);
     keel::f64 *o = out.doubleDataMut();
     for (keel::usize i = 0; i < n; ++i) {
-        const keel::f64 serial = D.elemAsDouble(i);
+        const keel::f64 serial = dv[i];
         const keel::i32 y = yearOf(serial);
         const keel::i32 doy = keel::as<keel::i32>(keel::floor(serial) - civilToSerialSimple(y, 1, 1)) + 1;
         o[i] = keel::as<keel::f64>(weekOf(y, doy));
@@ -190,7 +195,7 @@ Value datenum(keel::ArrayRef<Value> args, keel::Allocator *mr) {
         return out;
     }
 
-    if (args[0].isChar() || args[0].isString()) {
+    if (args[0].isText()) {
         const keel::String sOwned = args[0].toString();
         const keel::StringRef s = sOwned.as_ref();
         static const char *MON3[] = {
@@ -253,7 +258,7 @@ Value datenum(keel::ArrayRef<Value> args, keel::Allocator *mr) {
         };
 
         keel::f64 Y = 0.0, Mo = 0.0, D = 0.0, H = 0.0, MI = 0.0, S = 0.0;
-        if (args.size() >= 2 && (args[1].isChar() || args[1].isString())) {
+        if (args.size() >= 2 && args[1].isText()) {
             const keel::String fmtOwned = args[1].toString();
             const keel::StringRef fmt = fmtOwned.as_ref();
             if (tryFmt(fmt, Y, Mo, D, H, MI, S))
@@ -276,17 +281,19 @@ Value datenum(keel::ArrayRef<Value> args, keel::Allocator *mr) {
         const Value &A = args[0];
         const keel::usize rows = A.dims().rows(), cols = A.dims().cols();
         if (cols == 6 || cols == 3) {
+            keel::ArenaTemp scratch = keel::get_scratch(mr);
+            const auto av = A.viewDouble(scratch);
             auto out = Value::matrix(rows, 1, ValueType::DOUBLE, mr);
             keel::f64 *o = out.doubleDataMut();
             for (keel::usize r = 0; r < rows; ++r) {
-                keel::f64 Y  = A.elemAsDouble(r);
-                keel::f64 Mo = A.elemAsDouble(r + rows);
-                keel::f64 D  = A.elemAsDouble(r + 2 * rows);
+                keel::f64 Y  = av[r];
+                keel::f64 Mo = av[r + rows];
+                keel::f64 D  = av[r + 2 * rows];
                 keel::f64 H = 0.0, MI = 0.0, S = 0.0;
                 if (cols == 6) {
-                    H  = A.elemAsDouble(r + 3 * rows);
-                    MI = A.elemAsDouble(r + 4 * rows);
-                    S  = A.elemAsDouble(r + 5 * rows);
+                    H  = av[r + 3 * rows];
+                    MI = av[r + 4 * rows];
+                    S  = av[r + 5 * rows];
                 }
                 o[r] = civilToSerial(Y, Mo, D, H, MI, S);
             }
@@ -306,26 +313,33 @@ Value datenum(keel::ArrayRef<Value> args, keel::Allocator *mr) {
             N = a.numel();
         }
     }
-    auto pick = [](const Value &a, keel::usize i) {
-        return a.numel() == 1 ? a.toScalar() : a.elemAsDouble(i);
-    };
     if (N == 1) {
         const keel::f64 h = args.size() == 6 ? args[3].toScalar() : 0.0;
         const keel::f64 mi = args.size() == 6 ? args[4].toScalar() : 0.0;
         const keel::f64 s = args.size() == 6 ? args[5].toScalar() : 0.0;
         return Value::scalar(civilToSerial(args[0].toScalar(), args[1].toScalar(), args[2].toScalar(), h, mi, s), mr);
     }
+    keel::ArenaTemp scratch = keel::get_scratch(mr);
+    keel::ArrayRef<keel::f64> av[6];
+    keel::f64 scal[6]{};
+    for (keel::usize k = 0; k < args.size(); ++k) {
+        if (args[k].numel() == 1) scal[k] = args[k].toScalar();
+        else av[k] = args[k].viewDouble(scratch);
+    }
+    auto pick = [&](keel::usize k, keel::usize i) {
+        return args[k].numel() == 1 ? scal[k] : av[k][i];
+    };
     auto out = Value::matrix(N, 1, ValueType::DOUBLE, mr);
     keel::f64 *o = out.doubleDataMut();
     for (keel::usize i = 0; i < N; ++i) {
-        const keel::f64 y = pick(args[0], i);
-        const keel::f64 m = pick(args[1], i);
-        const keel::f64 d = pick(args[2], i);
+        const keel::f64 y = pick(0, i);
+        const keel::f64 m = pick(1, i);
+        const keel::f64 d = pick(2, i);
         keel::f64 h = 0.0, mi = 0.0, s = 0.0;
         if (args.size() == 6) {
-            h  = pick(args[3], i);
-            mi = pick(args[4], i);
-            s  = pick(args[5], i);
+            h  = pick(3, i);
+            mi = pick(4, i);
+            s  = pick(5, i);
         }
         o[i] = civilToSerial(y, m, d, h, mi, s);
     }
@@ -343,10 +357,12 @@ Value weekday(const Value &d, keel::Allocator *mr) {
     if (N == 1) {
         return Value::scalar(keel::as<keel::f64>(dayIndex(d.toScalar())), mr);
     }
+    keel::ArenaTemp scratch = keel::get_scratch(mr);
+    const auto dv = d.viewDouble(scratch);
     auto out = Value::matrix(d.dims().rows(), d.dims().cols(), ValueType::DOUBLE, mr);
     keel::f64 *o = out.doubleDataMut();
     for (keel::usize i = 0; i < N; ++i)
-        o[i] = keel::as<keel::f64>(dayIndex(d.elemAsDouble(i)));
+        o[i] = keel::as<keel::f64>(dayIndex(dv[i]));
     return out;
 }
 
@@ -362,9 +378,11 @@ Value juliandate(keel::ArrayRef<Value> args, keel::Allocator *mr) {
             return s;
         }
         const keel::usize R = A.dims().rows(), C = A.dims().cols();
+        keel::ArenaTemp scratch = keel::get_scratch(mr);
+        const auto av = A.viewDouble(scratch);
         auto out = Value::matrix(R, C, ValueType::DOUBLE, mr);
         keel::f64 *o = out.doubleDataMut();
-        for (keel::usize i = 0; i < R * C; ++i) o[i] = A.elemAsDouble(i) + kJDFromSerial;
+        for (keel::usize i = 0; i < R * C; ++i) o[i] = av[i] + kJDFromSerial;
         return R == 1 && C == 1 ? Value::scalar(o[0], mr) : out;
     }
     Value s = datenum(args, mr);
@@ -385,9 +403,11 @@ Value mjuliandate(keel::ArrayRef<Value> args, keel::Allocator *mr) {
             return s;
         }
         const keel::usize R = A.dims().rows(), C = A.dims().cols();
+        keel::ArenaTemp scratch = keel::get_scratch(mr);
+        const auto av = A.viewDouble(scratch);
         auto out = Value::matrix(R, C, ValueType::DOUBLE, mr);
         keel::f64 *o = out.doubleDataMut();
-        for (keel::usize i = 0; i < R * C; ++i) o[i] = A.elemAsDouble(i) + kMJDFromSerial;
+        for (keel::usize i = 0; i < R * C; ++i) o[i] = av[i] + kMJDFromSerial;
         return R == 1 && C == 1 ? Value::scalar(o[0], mr) : out;
     }
     Value s = datenum(args, mr);
@@ -416,11 +436,16 @@ Value eomday(const Value &y, const Value &m, keel::Allocator *mr) {
     const keel::usize N = keel::max(ny, nm);
     const keel::usize rows = ny > 1 ? y.dims().rows() : m.dims().rows();
     const keel::usize cols = ny > 1 ? y.dims().cols() : m.dims().cols();
+    keel::ArenaTemp scratch = keel::get_scratch(mr);
+    const auto yv = ny == 1 ? keel::ArrayRef<keel::f64>{} : y.viewDouble(scratch);
+    const auto mv = nm == 1 ? keel::ArrayRef<keel::f64>{} : m.viewDouble(scratch);
+    const keel::f64 yScal = ny == 1 ? y.toScalar() : 0.0;
+    const keel::f64 mScal = nm == 1 ? m.toScalar() : 0.0;
     auto out = Value::matrix(rows, cols, ValueType::DOUBLE, mr);
     keel::f64 *o = out.doubleDataMut();
     for (keel::usize i = 0; i < N; ++i) {
-        keel::f64 yi = ny == 1 ? y.toScalar() : y.elemAsDouble(i);
-        keel::f64 mi = nm == 1 ? m.toScalar() : m.elemAsDouble(i);
+        keel::f64 yi = ny == 1 ? yScal : yv[i];
+        keel::f64 mi = nm == 1 ? mScal : mv[i];
         o[i] = eomOne(yi, mi);
     }
     return out;

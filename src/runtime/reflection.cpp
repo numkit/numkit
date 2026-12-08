@@ -117,7 +117,7 @@ bool checkIsClassOrSub(const Value &v, const char *target, Engine &eng)
     return false;
 }
 
-void functions_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs,
+void rt_functions(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs,
                    CallContext &ctx)
 {
     if (args.empty() || !args[0].isFuncHandle())
@@ -131,13 +131,13 @@ void functions_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Va
     outs[0] = keel::move(s);
 }
 
-void localfunctions_reg(keel::ArrayRef<Value>, keel::usize, keel::MutArrayRef<Value> outs,
+void rt_localfunctions(keel::ArrayRef<Value>, keel::usize, keel::MutArrayRef<Value> outs,
                         CallContext &ctx)
 {
     outs[0] = Value::cell(0, 1, ctx.engine->allocator());
 }
 
-void class_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs,
+void rt_class(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs,
                CallContext &ctx)
 {
     if (args.empty())
@@ -149,7 +149,7 @@ void class_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value>
         ctx.engine->allocator());
 }
 
-void isa_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs,
+void rt_isa(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs,
              CallContext &ctx)
 {
     if (args.size() < 2)
@@ -191,14 +191,14 @@ void isa_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> o
     outs[0] = Value::logicalScalar(result, ctx.engine->allocator());
 }
 
-void isobject_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs,
+void rt_isobject(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs,
                   CallContext &ctx)
 {
     outs[0] = Value::logicalScalar(!args.empty() && args[0].isObject(),
                                    ctx.engine->allocator());
 }
 
-void properties_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs,
+void rt_properties(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs,
                     CallContext &ctx)
 {
     if (args.empty())
@@ -213,7 +213,7 @@ void properties_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<V
     outs[0] = c;
 }
 
-void methods_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs,
+void rt_methods(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs,
                  CallContext &ctx)
 {
     if (args.empty())
@@ -239,7 +239,7 @@ void methods_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Valu
     outs[0] = c;
 }
 
-void isprop_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs,
+void rt_isprop(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs,
                 CallContext &ctx)
 {
     if (args.size() < 2)
@@ -270,7 +270,7 @@ void isprop_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value
     }
 }
 
-void ismethod_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs,
+void rt_ismethod(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs,
                   CallContext &ctx)
 {
     if (args.size() < 2)
@@ -294,7 +294,7 @@ void ismethod_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Val
     }
 }
 
-void superclasses_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs,
+void rt_superclasses(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs,
                       CallContext &ctx)
 {
     if (args.empty())
@@ -321,7 +321,7 @@ void superclasses_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef
     outs[0] = c;
 }
 
-void metaclass_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs,
+void rt_metaclass(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs,
                    CallContext &ctx)
 {
     if (args.empty())
@@ -343,7 +343,7 @@ void metaclass_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Va
     outs[0] = buildMetaClass(cn, coreEngine(ctx), mr);
 }
 
-void iscategorical_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs,
+void rt_iscategorical(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs,
                        CallContext &ctx)
 {
     if (args.size() != 1)
@@ -353,7 +353,7 @@ void iscategorical_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRe
                                    ctx.engine->allocator());
 }
 
-void istimetable_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs,
+void rt_istimetable(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs,
                      CallContext &ctx)
 {
     if (args.size() != 1)
@@ -369,19 +369,19 @@ struct RegEntry {
 };
 
 constexpr RegEntry kReflectionFns[] = {
-    {"functions", &functions_reg},
-    {"localfunctions", &localfunctions_reg},
-    {"class", &class_reg},
-    {"isa", &isa_reg},
-    {"isobject", &isobject_reg},
-    {"properties", &properties_reg},
-    {"methods", &methods_reg},
-    {"isprop", &isprop_reg},
-    {"ismethod", &ismethod_reg},
-    {"superclasses", &superclasses_reg},
-    {"metaclass", &metaclass_reg},
-    {"iscategorical", &iscategorical_reg},
-    {"istimetable", &istimetable_reg},
+    {"functions", &rt_functions},
+    {"localfunctions", &rt_localfunctions},
+    {"class", &rt_class},
+    {"isa", &rt_isa},
+    {"isobject", &rt_isobject},
+    {"properties", &rt_properties},
+    {"methods", &rt_methods},
+    {"isprop", &rt_isprop},
+    {"ismethod", &rt_ismethod},
+    {"superclasses", &rt_superclasses},
+    {"metaclass", &rt_metaclass},
+    {"iscategorical", &rt_iscategorical},
+    {"istimetable", &rt_istimetable},
 };
 
 } // namespace

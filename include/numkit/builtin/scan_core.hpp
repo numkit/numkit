@@ -27,17 +27,16 @@ struct ScanfOut
 /// @brief Common fscanf/sscanf body once the input buffer has been materialised.
 ///
 /// Parses `input` per `fmt` (cyclically, bounded by `sz`), writes the shaped
-/// result into `outs[0]` and (when `nargout > 1`) the count into `outs[1]`.
+/// result into `outs[0]` and (when `outs.size() > 1`) the count into `outs[1]`.
 ///
 /// @param input Input string buffer to scan.
 /// @param fmt C-style scan format specification.
 /// @param sz Target array size specification.
-/// @param nargout Number of requested output values.
-/// @param outs Output spans to fill with results.
+/// @param outs Output spans sized to the requested output count.
 /// @param r Output statistics struct (count + bytes consumed).
 /// @param mr Memory resource for allocations.
 void scanfEmit(keel::StringRef input, keel::StringRef fmt,
-               const ::numkit::ops::SizeSpec &sz, keel::usize nargout,
+               const ::numkit::ops::SizeSpec &sz,
                keel::MutArrayRef<Value> outs, ScanfOut &r,
                keel::Allocator *mr = nullptr);
 

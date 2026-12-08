@@ -119,7 +119,7 @@ Value categories(keel::Allocator *mr)
 
 namespace detail {
 
-static void help_reg(keel::ArrayRef<Value> args, keel::usize nargout, keel::MutArrayRef<Value> outs, CallContext &ctx) {
+static void helpAdapter(keel::ArrayRef<Value> args, keel::usize nargout, keel::MutArrayRef<Value> outs, CallContext &ctx) {
     const auto &catalog = HelpCatalog::instance();
     keel::String text;
 
@@ -154,7 +154,7 @@ static void help_reg(keel::ArrayRef<Value> args, keel::usize nargout, keel::MutA
     }
 }
 
-static void what_reg(keel::ArrayRef<Value> args, keel::usize nargout, keel::MutArrayRef<Value> outs, CallContext &ctx) {
+static void whatAdapter(keel::ArrayRef<Value> args, keel::usize nargout, keel::MutArrayRef<Value> outs, CallContext &ctx) {
     if (nargout > 0) {
         outs[0] = what(args, ctx.engine->allocator());
     } else {
@@ -176,15 +176,15 @@ static void what_reg(keel::ArrayRef<Value> args, keel::usize nargout, keel::MutA
     }
 }
 
-static void builtins_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs, CallContext &ctx) {
+static void builtinsAdapter(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs, CallContext &ctx) {
     outs[0] = builtins(args, ctx.engine->allocator());
 }
 
-static void categories_reg(keel::ArrayRef<Value>, keel::usize, keel::MutArrayRef<Value> outs, CallContext &ctx) {
+static void categoriesAdapter(keel::ArrayRef<Value>, keel::usize, keel::MutArrayRef<Value> outs, CallContext &ctx) {
     outs[0] = categories(ctx.engine->allocator());
 }
 
-static void inmem_reg(keel::ArrayRef<Value>, keel::usize nargout, keel::MutArrayRef<Value> outs, CallContext &ctx) {
+static void inmemAdapter(keel::ArrayRef<Value>, keel::usize nargout, keel::MutArrayRef<Value> outs, CallContext &ctx) {
     keel::Array<keel::String> userFuncs;
     keel::Array<keel::String> classes;
 
@@ -214,12 +214,12 @@ static void inmem_reg(keel::ArrayRef<Value>, keel::usize nargout, keel::MutArray
 
 void HelpLibrary::install(Engine &engine)
 {
-    engine.registerFunction("help",       &detail::help_reg);
-    engine.registerFunction("doc",        &detail::help_reg);
-    engine.registerFunction("what",       &detail::what_reg);
-    engine.registerFunction("builtins",   &detail::builtins_reg);
-    engine.registerFunction("categories", &detail::categories_reg);
-    engine.registerFunction("inmem",      &detail::inmem_reg);
+    engine.registerFunction("help",       &detail::helpAdapter);
+    engine.registerFunction("doc",        &detail::helpAdapter);
+    engine.registerFunction("what",       &detail::whatAdapter);
+    engine.registerFunction("builtins",   &detail::builtinsAdapter);
+    engine.registerFunction("categories", &detail::categoriesAdapter);
+    engine.registerFunction("inmem",      &detail::inmemAdapter);
 }
 
 } // namespace numkit::bundle

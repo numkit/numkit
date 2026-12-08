@@ -100,7 +100,7 @@ inline const char *classNameOf(const Value &v)
     switch (v.type()) {
     case ValueType::DOUBLE:      return "double";
     case ValueType::SINGLE:      return "single";
-    case ValueType::COMPLEX:     return "double";  // MATLAB: complex numbers are class 'double'
+    case ValueType::COMPLEX:     return "double";  // complex numbers are class 'double'
     case ValueType::LOGICAL:     return "logical";
     case ValueType::CHAR:        return "char";
     case ValueType::CELL:        return "cell";
@@ -231,7 +231,7 @@ inline bool parseUniformOutputFlag(keel::ArrayRef<Value> args, keel::usize dataA
 {
     bool uniform = true;
     for (keel::usize i = dataArgCount; i + 1 < args.size(); i += 2) {
-        if (!args[i].isChar() && !args[i].isString())
+        if (!args[i].isText())
             throw Error(keel::format("{}: expected option name (string)", fn),
                          0, 0, fn, "", keel::format("numkit:{}:badFlag", fn));
         const keel::String key = lowerName(args[i].toString());

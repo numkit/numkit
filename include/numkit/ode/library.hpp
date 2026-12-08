@@ -2,7 +2,7 @@
 /// @ingroup group_ode
 // toolboxes/ode/include/numkit/ode/library.hpp
 //
-// Ordinary Differential Equations Toolbox. Mirrors MATLAB's `ode*` and
+// Ordinary Differential Equations Toolbox. Mirrors reference engine's `ode*` and
 // `odeset` / `odeget` API surface for initial-value problems.
 
 #pragma once

@@ -3,7 +3,7 @@
 // toolboxes/linalg/include/numkit/linalg/library.hpp
 //
 // Linear Algebra Toolbox — user-facing linalg functions (lu, qr, chol,
-// svd, eig, det, inv, pinv, norm, expm, …). Mirrors MATLAB's Linear
+// svd, eig, det, inv, pinv, norm, expm, …). Mirrors reference engine's Linear
 // Algebra documentation tree.
 //
 // Layering note:

@@ -3,7 +3,7 @@
 // Workspace-persistence builtins (save / load). Dispatches between the
 // ASCII backend (saveload_ascii.cpp) and the binary .mat backend
 // (saveload_mat.cpp) based on flags and the filename's extension —
-// matching MATLAB's defaults (binary .mat unless `-ascii` is given).
+// matching default conventions (binary .mat unless `-ascii` is given).
 
 #include <keel/arena.h>
 #include <keel/array.h>
@@ -28,7 +28,7 @@ void saveAscii(Engine &engine, Environment &env,
 
 void loadAscii(Engine &engine, Environment &env,
                keel::StringRef filename,
-               keel::usize nargout, keel::MutArrayRef<Value> outs);
+               keel::MutArrayRef<Value> outs);
 
 struct SaveMatFlags {
     keel::i32 matVersion = 5;
@@ -46,7 +46,7 @@ void saveMat(Engine &engine, Environment &env,
 void loadMat(Engine &engine, Environment &env,
              keel::StringRef filename,
              keel::ArrayRef<keel::String> varnames,
-             keel::usize nargout, keel::MutArrayRef<Value> outs);
+             keel::MutArrayRef<Value> outs);
 
 namespace {
 
@@ -90,12 +90,12 @@ void save(Engine &engine, Environment &env, keel::ArrayRef<Value> args)
     engine.syncFrameToEnv(&env);
 
     // Three-way mode pick: explicit flag wins; otherwise extension hint;
-    // otherwise MATLAB default (binary mat).
+    // otherwise default to binary mat.
     enum class Mode { Auto, Ascii, Mat };
     Mode mode = Mode::Auto;
-    // matVersion follows MATLAB-flag convention: 4 = MAT4, 5/6 = MAT5,
+    // matVersion follows -vN flag convention: 4 = MAT4, 5/6 = MAT5,
     // 7 = MAT5 + zlib, 73 = MAT 7.3 (HDF5). `-mat` alone defaults to 5.
-    // Whichever `-vN` appears last wins (mirrors MATLAB).
+    // Whichever `-vN` appears last wins.
     SaveMatFlags matFlags{};
     matFlags.matVersion = 5;
 
@@ -147,7 +147,7 @@ void save(Engine &engine, Environment &env, keel::ArrayRef<Value> args)
 }
 
 void load(Engine &engine, Environment &env, keel::ArrayRef<Value> args,
-          keel::usize nargout, keel::MutArrayRef<Value> outs)
+          keel::MutArrayRef<Value> outs)
 {
     keel::String filename;
     if (args.empty() || !extractScalarTextArg(args[0], filename))
@@ -213,9 +213,9 @@ void load(Engine &engine, Environment &env, keel::ArrayRef<Value> args,
         mode = endsWithIgnoreCase(filename.as_ref(), ".mat") ? Mode::Mat : Mode::Ascii;
 
     if (mode == Mode::Mat) {
-        loadMat(engine, env, filename.as_ref(), varnames.as_ref(), nargout, outs);
+        loadMat(engine, env, filename.as_ref(), varnames.as_ref(), outs);
     } else {
-        loadAscii(engine, env, filename.as_ref(), nargout, outs);
+        loadAscii(engine, env, filename.as_ref(), outs);
     }
 }
 
@@ -225,16 +225,17 @@ void load(Engine &engine, Environment &env, keel::ArrayRef<Value> args,
 
 namespace detail {
 
-void save_reg(keel::ArrayRef<Value> args, keel::usize nargout, keel::MutArrayRef<Value> outs, CallContext &ctx)
+void rt_save(keel::ArrayRef<Value> args, keel::usize nargout, keel::MutArrayRef<Value> outs, CallContext &ctx)
 {
     (void)nargout;
     (void)outs;
     save(coreEngine(ctx), *ctx.env, args);
 }
 
-void load_reg(keel::ArrayRef<Value> args, keel::usize nargout, keel::MutArrayRef<Value> outs, CallContext &ctx)
+void rt_load(keel::ArrayRef<Value> args, keel::usize nargout, keel::MutArrayRef<Value> outs, CallContext &ctx)
 {
-    load(coreEngine(ctx), *ctx.env, args, nargout, outs);
+    const keel::usize want = (nargout < outs.size()) ? nargout : outs.size();
+    load(coreEngine(ctx), *ctx.env, args, keel::MutArrayRef<Value>(outs.data(), want));
 }
 
 } // namespace detail

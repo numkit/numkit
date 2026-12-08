@@ -29,7 +29,7 @@ void registerCellfunCallbackBuiltin(Engine &engine);
 /// @param mr  Memory resource (nullptr → process default).
 /// @return    `n × n` empty cell array.
 /// @see cell(rows, cols, mr), cell(rows, cols, pages, mr)
-Value cell(keel::usize n, keel::Allocator *mr = nullptr);
+[[nodiscard]] Value cell(keel::usize n, keel::Allocator *mr = nullptr);
 
 /// @brief Rectangular cell array (`c = cell(rows, cols)`).
 ///
@@ -37,7 +37,7 @@ Value cell(keel::usize n, keel::Allocator *mr = nullptr);
 /// @param cols  Number of columns.
 /// @param mr    Memory resource (nullptr → process default).
 /// @return      `rows × cols` empty cell array.
-Value cell(keel::usize rows, keel::usize cols, keel::Allocator *mr = nullptr);
+[[nodiscard]] Value cell(keel::usize rows, keel::usize cols, keel::Allocator *mr = nullptr);
 
 /// @brief 3-D cell array (`c = cell(rows, cols, pages)`).
 ///
@@ -48,7 +48,7 @@ Value cell(keel::usize rows, keel::usize cols, keel::Allocator *mr = nullptr);
 /// @param pages  Number of pages (0 → 2-D).
 /// @param mr     Memory resource (nullptr → process default).
 /// @return       Empty cell array.
-Value cell(keel::usize rows, keel::usize cols, keel::usize pages, keel::Allocator *mr = nullptr);
+[[nodiscard]] Value cell(keel::usize rows, keel::usize cols, keel::usize pages, keel::Allocator *mr = nullptr);
 
 /// @brief Apply a callback to each cell
 /// (`y = cellfun(fn, c, uniformOutput)`).
@@ -74,7 +74,7 @@ Value cell(keel::usize rows, keel::usize cols, keel::usize pages, keel::Allocato
 ///                       `uniformOutput`).
 /// @throws Error         Non-cell `c`, or non-scalar result in
 ///                       uniform mode.
-Value cellfun(FnHandle fn, const Value &c, bool uniformOutput,
+[[nodiscard]] Value cellfun(FnHandle fn, const Value &c, bool uniformOutput,
               keel::Allocator *mr = nullptr);
 
 /// @brief Wrap each element in a scalar cell (`c = num2cell(A)`).
@@ -83,7 +83,7 @@ Value cellfun(FnHandle fn, const Value &c, bool uniformOutput,
 /// @param mr  Memory resource (nullptr → process default).
 /// @return    Cell array of the same shape, each cell holding one element.
 /// @see cell2mat
-Value num2cell(const Value &x, keel::Allocator *mr = nullptr);
+[[nodiscard]] Value num2cell(const Value &x, keel::Allocator *mr = nullptr);
 
 /// @brief Concatenate cells into a matrix (`A = cell2mat(c)`).
 ///
@@ -94,7 +94,7 @@ Value num2cell(const Value &x, keel::Allocator *mr = nullptr);
 /// @param mr  Memory resource (nullptr → process default).
 /// @return    Concatenated matrix.
 /// @see num2cell, mat2cell
-Value cell2mat(const Value &c, keel::Allocator *mr = nullptr);
+[[nodiscard]] Value cell2mat(const Value &c, keel::Allocator *mr = nullptr);
 
 /// @brief Test whether a cell array holds only char rows
 /// (`tf = iscellstr(c)`).
@@ -102,7 +102,7 @@ Value cell2mat(const Value &c, keel::Allocator *mr = nullptr);
 /// @param c   Input Value.
 /// @param mr  Memory resource (nullptr → process default).
 /// @return    LOGICAL scalar.
-Value iscellstr(const Value &c, keel::Allocator *mr = nullptr);
+[[nodiscard]] Value iscellstr(const Value &c, keel::Allocator *mr = nullptr);
 
 /// @brief Convert to cell-of-strings (`c = cellstr(x)`).
 ///
@@ -113,7 +113,7 @@ Value iscellstr(const Value &c, keel::Allocator *mr = nullptr);
 /// @param x   Input Value.
 /// @param mr  Memory resource (nullptr → process default).
 /// @return    Cell-of-strings.
-Value cellstr(const Value &x, keel::Allocator *mr = nullptr);
+[[nodiscard]] Value cellstr(const Value &x, keel::Allocator *mr = nullptr);
 
 /// @brief Split a matrix into a cell array of blocks
 /// (`c = mat2cell(A, R, C)`).
@@ -131,7 +131,7 @@ Value cellstr(const Value &x, keel::Allocator *mr = nullptr);
 /// @throws Error  Partition sums don't match input size
 ///                (`m:mat2cell:rowSum` / `m:mat2cell:colSum`).
 /// @see cell2mat
-Value mat2cell(const Value &x, const Value &rowSizes,
+[[nodiscard]] Value mat2cell(const Value &x, const Value &rowSizes,
                const Value &colSizes = Value::Empty,
                keel::Allocator *mr = nullptr);
 

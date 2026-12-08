@@ -34,23 +34,20 @@ void disp(::numkit::Engine &engine, keel::ArrayRef<Value> args);
 /// @brief Reads formatted data from file descriptor (`fscanf(fid, fmt, size)`).
 /// @param engine Reference to executing Engine instance.
 /// @param args Input arguments span [fid, fmt, size].
-/// @param nargout Number of requested outputs.
-/// @param outs Output spans to fill with results.
-void fscanf(::numkit::Engine &engine, keel::ArrayRef<Value> args, keel::usize nargout, keel::MutArrayRef<Value> outs);
+/// @param outs Output spans sized to requested outputs.
+void fscanf(::numkit::Engine &engine, keel::ArrayRef<Value> args, keel::MutArrayRef<Value> outs);
 
 /// @brief Reads tabular data from open file descriptor or string (`textscan(fid, fmt)`).
 /// @param engine Reference to executing Engine instance.
 /// @param args Input arguments span [fid/str, fmt, ...].
-/// @param nargout Number of requested outputs.
-/// @param outs Output spans to fill with results.
-void textscan(::numkit::Engine &engine, keel::ArrayRef<Value> args, keel::usize nargout, keel::MutArrayRef<Value> outs);
+/// @param outs Output spans sized to requested outputs.
+void textscan(::numkit::Engine &engine, keel::ArrayRef<Value> args, keel::MutArrayRef<Value> outs);
 
 /// @brief Reads formatted data from a text file into separate output arrays (`textread(filename, fmt, ...)`).
 /// @param engine Reference to executing Engine instance.
 /// @param args Input arguments span [filename, fmt, ...].
-/// @param nargout Number of requested outputs.
-/// @param outs Output spans to fill with results.
-void textread(::numkit::Engine &engine, keel::ArrayRef<Value> args, keel::usize nargout, keel::MutArrayRef<Value> outs);
+/// @param outs Output spans sized to requested outputs.
+void textread(::numkit::Engine &engine, keel::ArrayRef<Value> args, keel::MutArrayRef<Value> outs);
 
 
 /// @}

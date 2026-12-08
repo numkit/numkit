@@ -32,7 +32,7 @@ Environment *resolveEvalScope(CallContext &ctx)
     return ctx.env;
 }
 
-void run_reg(keel::ArrayRef<Value> args, keel::usize,
+void rt_run(keel::ArrayRef<Value> args, keel::usize,
              keel::MutArrayRef<Value> outs, CallContext &ctx)
 {
     if (args.empty() || !args[0].isChar())
@@ -77,7 +77,7 @@ void run_reg(keel::ArrayRef<Value> args, keel::usize,
     outs[0] = (ansVal && !ansVal->isDeleted()) ? *ansVal : Value();
 }
 
-void mfilename_reg(keel::ArrayRef<Value> args, keel::usize,
+void rt_mfilename(keel::ArrayRef<Value> args, keel::usize,
                    keel::MutArrayRef<Value> outs, CallContext &ctx)
 {
     bool fullpath = false;
@@ -122,7 +122,7 @@ void mfilename_reg(keel::ArrayRef<Value> args, keel::usize,
     }
 }
 
-void eval_reg(keel::ArrayRef<Value> args, keel::usize nargout,
+void rt_eval(keel::ArrayRef<Value> args, keel::usize nargout,
               keel::MutArrayRef<Value> outs, CallContext &ctx)
 {
     if (!args.empty() && args[0].isObject()) {
@@ -137,7 +137,7 @@ void eval_reg(keel::ArrayRef<Value> args, keel::usize nargout,
             }
         }
     }
-    if (args.empty() || (!args[0].isChar() && !args[0].isString()))
+    if (args.empty() || !args[0].isText())
         throw numkit::Error("eval requires a string");
     const bool suppress = (nargout >= 1);
     outs[0] = coreEngine(ctx).eval(args[0].toString().as_ref(),
@@ -145,10 +145,10 @@ void eval_reg(keel::ArrayRef<Value> args, keel::usize nargout,
                                suppress);
 }
 
-void evalc_reg(keel::ArrayRef<Value> args, keel::usize nargout,
-               keel::MutArrayRef<Value> outs, CallContext &ctx)
+void rt_evalc(keel::ArrayRef<Value> args, keel::usize nargout,
+              keel::MutArrayRef<Value> outs, CallContext &ctx)
 {
-    if (args.empty() || (!args[0].isChar() && !args[0].isString()))
+    if (args.empty() || !args[0].isText())
         throw numkit::Error("evalc requires a string");
     keel::String captured;
     auto prevOut = coreEngine(ctx).swapOutputFunc(
@@ -169,13 +169,13 @@ void evalc_reg(keel::ArrayRef<Value> args, keel::usize nargout,
         outs[1] = res;
 }
 
-void vectorize_reg(keel::ArrayRef<Value> args, keel::usize,
-                   keel::MutArrayRef<Value> outs, CallContext &ctx)
+void rt_vectorize(keel::ArrayRef<Value> args, keel::usize,
+                  keel::MutArrayRef<Value> outs, CallContext &ctx)
 {
     if (args.empty())
         throw numkit::Error("vectorize: not enough input arguments");
     keel::String src;
-    if (args[0].isChar() || args[0].isString()) {
+    if (args[0].isText()) {
         src = args[0].toString();
     } else if (args[0].isObject()) {
         bool converted = false;
@@ -185,7 +185,7 @@ void vectorize_reg(keel::ArrayRef<Value> args, keel::usize,
                 Value outChar;
                 keel::MutArrayRef<Value> outRef(&outChar, 1);
                 (*m)(selfCopy, keel::ArrayRef<Value>{}, 1, outRef, ctx);
-                if (outChar.isChar() || outChar.isString()) {
+                if (outChar.isText()) {
                     src = outChar.toString();
                     converted = true;
                 }
@@ -222,15 +222,15 @@ void vectorize_reg(keel::ArrayRef<Value> args, keel::usize,
     outs[0] = Value::fromString(out.as_ref(), ctx.engine->allocator());
 }
 
-void input_reg(keel::ArrayRef<Value> args, keel::usize nargout,
-               keel::MutArrayRef<Value> outs, CallContext &ctx)
+void rt_input(keel::ArrayRef<Value> args, keel::usize nargout,
+              keel::MutArrayRef<Value> outs, CallContext &ctx)
 {
-    if (args.empty() || (!args[0].isChar() && !args[0].isString()))
+    if (args.empty() || !args[0].isText())
         throw numkit::Error(
             "input: prompt must be a character vector or string scalar");
     bool asText = false;
     if (args.size() > 1) {
-        if (!args[1].isChar() && !args[1].isString())
+        if (!args[1].isText())
             throw numkit::Error("input: format must be the character 's'");
         const keel::String fmt = args[1].toString();
         if (fmt != "s")
@@ -268,7 +268,7 @@ void input_reg(keel::ArrayRef<Value> args, keel::usize nargout,
                                    /*suppressDisplay=*/true);
 }
 
-void evalin_reg(keel::ArrayRef<Value> args, keel::usize nargout,
+void rt_evalin(keel::ArrayRef<Value> args, keel::usize nargout,
                 keel::MutArrayRef<Value> outs, CallContext &ctx)
 {
     if (args.size() < 2)
@@ -299,13 +299,13 @@ void evalin_reg(keel::ArrayRef<Value> args, keel::usize nargout,
 
 void registerEvalFamily(Engine &engine)
 {
-    engine.registerFunction("run",       &run_reg);
-    engine.registerFunction("mfilename", &mfilename_reg);
-    engine.registerFunction("eval",      &eval_reg);
-    engine.registerFunction("evalc",     &evalc_reg);
-    engine.registerFunction("vectorize", &vectorize_reg);
-    engine.registerFunction("input",     &input_reg);
-    engine.registerFunction("evalin",    &evalin_reg);
+    engine.registerFunction("run",       &rt_run);
+    engine.registerFunction("mfilename", &rt_mfilename);
+    engine.registerFunction("eval",      &rt_eval);
+    engine.registerFunction("evalc",     &rt_evalc);
+    engine.registerFunction("vectorize", &rt_vectorize);
+    engine.registerFunction("input",     &rt_input);
+    engine.registerFunction("evalin",    &rt_evalin);
 }
 
 } // namespace numkit::runtime

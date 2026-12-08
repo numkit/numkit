@@ -55,7 +55,7 @@ void warning(Engine &engine, keel::ArrayRef<Value> args);  // lint: engine-io
 /// @param mr    Memory resource (nullptr → process default).
 /// @return      Struct with `{identifier, message}` fields.
 /// @throws Error  Bad argument count (`m:MException:nargin`).
-Value mexception(keel::ArrayRef<Value> args, keel::Allocator *mr = nullptr);
+[[nodiscard]] Value mexception(keel::ArrayRef<Value> args, keel::Allocator *mr = nullptr);
 
 // ── rethrow(ME) / throw(ME) ──────────────────────────────────────────
 

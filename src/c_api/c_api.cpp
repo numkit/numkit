@@ -427,7 +427,7 @@ keel::usize numkit_engine_format(numkit_engine_ctx *ctx,
                     numkit::CallContext callCtx{&ctx->engine, &ctx->engine.workspaceEnv()};
                     (*charPtr)(selfCopy, keel::ArrayRef<numkit::Value>(), 1,
                                keel::MutArrayRef<numkit::Value>(&out, 1), callCtx);
-                    if (out.isChar() || out.isString()) {
+                    if (out.isText()) {
                         s = out.toString();
                     }
                 }

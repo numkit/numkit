@@ -206,8 +206,10 @@ void VM::execCellOp(const Instruction &I, Value *R, CallFrame &frame)
                 if (R[I.b].isLogical() || isColonSub || !R[I.b].isScalar()) {
                     keel::usize maxLen = R[I.a].numel();
                     if (!R[I.b].isLogical() && !isColonSub) {
-                        for (keel::usize k = 0; k < R[I.b].numel(); ++k) {
-                            keel::usize idx = Value::checkedScalarIndex(R[I.b].elemAsDouble(k));
+                        keel::ArenaTemp scratch = keel::get_scratch(engine_.mr_);
+                        const auto idxVals = R[I.b].viewDouble(scratch);
+                        for (keel::f64 raw : idxVals) {
+                            keel::usize idx = Value::checkedScalarIndex(raw);
                             if (idx + 1 > maxLen)
                                 maxLen = idx + 1;
                         }

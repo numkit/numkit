@@ -14,17 +14,25 @@
 
 namespace numkit::io {
 
+/// @addtogroup group_iofun
+/// @{
+
+/// @file extras.hpp
+/// @ingroup group_iofun
+/// @brief Modern text-file helpers.
+
 using ::numkit::FsContext;
 
 /// @brief Read a file's entire content through the FsContext VFS — shared by
 /// fileread / readlines / readmatrix and by `type`. Engine-free.
+/// @param fs Filesystem session (VFS registry + resolver).
+/// @param filename Path to file.
+/// @param fnName Calling builtin name for error diagnostics.
+/// @return File text contents.
 /// @throws Error  on a read failure (`fnName` names the calling builtin).
 keel::String slurpFile(FsContext &fs, keel::StringRef filename,
                        const char *fnName);
 
-/// @file
-/// @brief Modern text-file helpers.
-///
 /// File routes go through the VFS via `FsContext` so callers see consistent
 /// path resolution (script origin, `NUMKIT_FS`, native fallback). Every helper
 /// here is Engine-free — `type` takes an output-sink callback for emission.
@@ -34,12 +42,12 @@ keel::String slurpFile(FsContext &fs, keel::StringRef filename,
 /// Pure text→Value (no Engine, no VFS), mirroring `csvreadFromString` /
 /// `image::imreadFromBytes`. Comma / semicolon / tab delimited; a leading
 /// all-non-numeric header row is skipped automatically; unparseable cells
-/// read as 0. The MATLAB-facing `readmatrix` adds VFS read on top of this.
+/// read as 0. The reference-compatible `readmatrix` adds VFS read on top of this.
 ///
 /// @param content  Delimited text.
 /// @param mr       Memory resource (nullptr → process default).
 /// @return         DOUBLE matrix.
-Value readmatrixFromString(keel::StringRef content,
+[[nodiscard]] Value readmatrixFromString(keel::StringRef content,
                            keel::Allocator *mr = nullptr);
 
 /// @brief Serialize a numeric matrix to CSV text — **Engine-free**.
@@ -60,7 +68,7 @@ keel::String writematrixToString(const Value &m);
 /// @return          `1 × N` CHAR row containing the file contents.
 /// @throws Error    File not found / read error.
 /// @see readlines, readmatrix
-Value fileread(FsContext &fs, keel::StringRef filename,
+[[nodiscard]] Value fileread(FsContext &fs, keel::StringRef filename,
                keel::Allocator *mr = nullptr);
 
 /// @brief Read file as STRING array (`L = readlines(filename)`).
@@ -72,7 +80,7 @@ Value fileread(FsContext &fs, keel::StringRef filename,
 /// @param mr        Memory resource (nullptr → process default).
 /// @return          STRING column array.
 /// @see fileread, writelines
-Value readlines(FsContext &fs, keel::StringRef filename,
+[[nodiscard]] Value readlines(FsContext &fs, keel::StringRef filename,
                 keel::Allocator *mr = nullptr);
 
 /// @brief Write a STRING array as text lines (`writelines(lines, filename)`).
@@ -98,7 +106,7 @@ void writelines(FsContext &fs, const Value &lines, keel::StringRef filename);
 /// @return          Numeric matrix (DOUBLE).
 /// @throws Error    File not found / parse failure.
 /// @see writematrix, fileread
-Value readmatrix(FsContext &fs, keel::StringRef filename,
+[[nodiscard]] Value readmatrix(FsContext &fs, keel::StringRef filename,
                  keel::Allocator *mr = nullptr);
 
 /// @brief Write numeric matrix as CSV (`writematrix(M, filename)`).
@@ -117,7 +125,7 @@ void writematrix(FsContext &fs, const Value &m, keel::StringRef filename);
 ///
 /// Reads the file via the VFS (`slurpFile`) and writes it to `out`, appending a
 /// trailing newline when the content lacks one. Core-free: the Engine coupling
-/// (its output sink) is injected by the caller — the bundle `type_reg` adapter
+/// (its output sink) is injected by the caller — the bundle type adapter
 /// binds `out` to `engine.outputText`. No return value.
 ///
 /// @param fs        Filesystem context (VFS read).
@@ -128,4 +136,5 @@ void type(FsContext &fs,
           keel::FunctionRef<void(keel::StringRef)> out,
           keel::StringRef filename);
 
+/// @}
 } // namespace numkit::io

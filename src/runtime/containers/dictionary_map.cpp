@@ -384,13 +384,13 @@ void registerDictionaryAndMap(Engine &engine)
         cm.construct = [](keel::ArrayRef<Value> args, CallContext &ctx) -> Value {
             auto *mr = ctx.engine->allocator();
             Value m = containers::map(mr);
-            if (args.size() >= 2 && !args[0].isChar() && !args[0].isString()) {
+            if (args.size() >= 2 && !args[0].isText()) {
                 keel::Array<Value> ks(mr), vs(mr);
                 extractKeys(args[0], ks, mr);
                 extractVals(args[1], vs, mr);
                 for (keel::usize i = 0; i < ks.size() && i < vs.size(); ++i)
                     containers::set(m, ks[i], vs[i]);
-            } else if (args.size() >= 2 && (args[0].isChar() || args[0].isString())) {
+            } else if (args.size() >= 2 && args[0].isText()) {
                 KVPayload *p = mut(m); // configure KeyType/ValueType options
                 for (keel::usize i = 0; i + 1 < args.size(); i += 2) {
                     keel::String opt = args[i].toString();

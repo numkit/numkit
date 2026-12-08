@@ -2,7 +2,7 @@
 //
 // CSV text I/O (csvread / csvwrite). The PARSE / SERIALIZE cores are Engine-free
 // (csvreadFromString / csvwriteToString — pure text↔Value, usable from the C++
-// library API with no Engine, mirroring image::imreadFromBytes). The MATLAB-facing
+// library API with no Engine, mirroring image::imreadFromBytes). The reference-engine-facing
 // entries (csvread/csvwrite + the detail reg adapters) add VFS path resolution +
 // read/write via the Engine.
 
@@ -30,7 +30,7 @@ namespace numkit::io {
 namespace {
 
 // Auto-append ".csv" when the filename's basename has no extension.
-// Matches MATLAB's quiet behaviour so short names like "out" still DTRT.
+// Matches the reference engine's quiet behaviour so short names like "out" still DTRT.
 keel::String resolveCsvPath(keel::StringRef rawPath)
 {
     keel::String path = keel::String::from(rawPath);
@@ -48,7 +48,7 @@ keel::String resolveCsvPath(keel::StringRef rawPath)
 }
 
 // Parse one CSV line into a vector of doubles. Empty / non-numeric
-// cells map to 0.0 (matching MATLAB's csvread contract). Trailing \r
+// cells map to 0.0 (matching the reference engine's csvread contract). Trailing \r
 // is stripped so CRLF files don't leak a carriage return into the last
 // cell's parse range.
 keel::Array<keel::f64> parseCsvLine(keel::Allocator *mr, keel::StringRef raw)
@@ -203,7 +203,7 @@ keel::String csvwriteToString(const Value &M, keel::usize offR, keel::usize offC
 }
 
 // ════════════════════════════════════════════════════════════════════════
-// csvread / csvwrite — MATLAB-facing entries: VFS path resolution + read/write
+// csvread / csvwrite — reference-engine-facing entries: VFS path resolution + read/write
 //
 //   csvread(filename)                         → full numeric CSV → matrix
 //   csvread(filename, R1, C1)                 → skip first R1 rows / C1 cols
@@ -254,7 +254,7 @@ Value csvread(FsContext &fs, keel::ArrayRef<Value> args, keel::Allocator *mr)
 
 Value dlmread(FsContext &fs, keel::ArrayRef<Value> args, keel::Allocator *mr)
 {
-    if (args.empty() || !(args[0].isChar() || args[0].isString()))
+    if (args.empty() || !args[0].isText())
         throw Error("dlmread: first argument must be a filename",
                     0, 0, "dlmread", "", "numkit:dlmread:badFilename");
 
@@ -262,7 +262,7 @@ Value dlmread(FsContext &fs, keel::ArrayRef<Value> args, keel::Allocator *mr)
     keel::String delim;
     bool hasDelim = false;
     keel::usize argIdx = 1;
-    if (argIdx < args.size() && (args[argIdx].isChar() || args[argIdx].isString())) {
+    if (argIdx < args.size() && args[argIdx].isText()) {
         delim = args[argIdx].toString();
         hasDelim = !delim.empty();
         ++argIdx;
@@ -272,10 +272,12 @@ Value dlmread(FsContext &fs, keel::ArrayRef<Value> args, keel::Allocator *mr)
     bool haveRange = false;
     if (argIdx < args.size()) {
         if (args[argIdx].numel() == 4) {
-            r1 = keel::as<keel::usize>(args[argIdx].elemAsDouble(0));
-            c1 = keel::as<keel::usize>(args[argIdx].elemAsDouble(1));
-            r2 = keel::as<keel::usize>(args[argIdx].elemAsDouble(2));
-            c2 = keel::as<keel::usize>(args[argIdx].elemAsDouble(3));
+            keel::f64 rng[4]{};
+            args[argIdx].copyAsDouble(rng);
+            r1 = keel::as<keel::usize>(rng[0]);
+            c1 = keel::as<keel::usize>(rng[1]);
+            r2 = keel::as<keel::usize>(rng[2]);
+            c2 = keel::as<keel::usize>(rng[3]);
             haveRange = true;
             if (r2 < r1 || c2 < c1)
                 throw Error("dlmread: invalid range [R1 C1 R2 C2]",
@@ -288,9 +290,11 @@ Value dlmread(FsContext &fs, keel::ArrayRef<Value> args, keel::Allocator *mr)
                 if (args[argIdx + 2].numel() != 4)
                     throw Error("dlmread: range argument must be [R1 C1 R2 C2]",
                                 0, 0, "dlmread", "", "numkit:dlmread:badRange");
+                keel::f64 rng[4]{};
+                args[argIdx + 2].copyAsDouble(rng);
                 haveRange = true;
-                r2 = keel::as<keel::usize>(args[argIdx + 2].elemAsDouble(2));
-                c2 = keel::as<keel::usize>(args[argIdx + 2].elemAsDouble(3));
+                r2 = keel::as<keel::usize>(rng[2]);
+                c2 = keel::as<keel::usize>(rng[3]);
                 if (r2 < r1 || c2 < c1)
                     throw Error("dlmread: invalid range [R1 C1 R2 C2]",
                                 0, 0, "dlmread", "", "numkit:dlmread:badRange");

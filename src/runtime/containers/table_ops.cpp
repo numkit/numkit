@@ -5,6 +5,7 @@
 #include "table_internal.hpp"
 
 #include <keel/algo.h>
+#include <keel/arena.h>
 #include <keel/array.h>
 #include <keel/core.h>
 #include <keel/format.h>
@@ -30,7 +31,7 @@ void innerjoinImpl(const TablePayload *lp, const TablePayload *rp,
     auto *alloc = mr ? mr : keel::default_allocator();
     keel::Array<keel::String> leftKeys(alloc), rightKeys(alloc);
     for (keel::usize i = 0; i + 1 < optArgs.size(); i += 2) {
-        if (!optArgs[i].isChar() && !optArgs[i].isString())
+        if (!optArgs[i].isText())
             continue;
         keel::String k = optArgs[i].toString();
         if (iequalsTableOpt(k, "Keys")) {
@@ -60,6 +61,17 @@ void innerjoinImpl(const TablePayload *lp, const TablePayload *rp,
         if (idx >= 0) rKeyCols.push_back(keel::as<keel::usize>(idx));
     }
     keel::usize nKeys = keel::min(lKeyCols.size(), rKeyCols.size());
+    keel::ArenaTemp scratch = keel::get_scratch(mr);
+    keel::Array<keel::ArrayRef<keel::f64>> lNumViews(nKeys, scratch.allocator());
+    keel::Array<keel::ArrayRef<keel::f64>> rNumViews(nKeys, scratch.allocator());
+    for (keel::usize k = 0; k < nKeys; ++k) {
+        const Value &lc = lp->cols[lKeyCols[k]];
+        const Value &rc = rp->cols[rKeyCols[k]];
+        if ((lc.isNumeric() || lc.isLogical()) && (rc.isNumeric() || rc.isLogical())) {
+            lNumViews[k] = lc.viewDouble(scratch);
+            rNumViews[k] = rc.viewDouble(scratch);
+        }
+    }
     auto rowsMatch = [&](keel::usize lr, keel::usize rr) -> bool {
         for (keel::usize k = 0; k < nKeys; ++k) {
             const Value &lc = lp->cols[lKeyCols[k]];
@@ -76,8 +88,8 @@ void innerjoinImpl(const TablePayload *lp, const TablePayload *rp,
                 }
             }
             if ((lc.isNumeric() || lc.isLogical()) && (rc.isNumeric() || rc.isLogical())) {
-                keel::f64 d1 = lc.elemAsDouble(lr);
-                keel::f64 d2 = rc.elemAsDouble(rr);
+                keel::f64 d1 = lNumViews[k][lr];
+                keel::f64 d2 = rNumViews[k][rr];
                 if (keel::is_nan(d1) || keel::is_nan(d2) || d1 != d2)
                     return false;
                 continue;
@@ -208,15 +220,17 @@ keel::Arc<TablePayload> retimeOne(const TablePayload *p, keel::StringRef newTime
         rtElems.push_back(makeQuarterStart(buckets[g].y, quarterly ? buckets[g].b : 1));
     res->rowTimes = Value::vertcat(rtElems.data(), rtElems.size(), mr);
 
+    keel::ArenaTemp scratch = keel::get_scratch(mr);
     for (keel::usize j = 0; j < p->width(); ++j) {
         const Value &col = p->cols[j];
+        const auto cv = col.isNumeric() ? col.viewDouble(scratch) : keel::ArrayRef<keel::f64>{};
         Value outCol = Value::matrix(nb, 1, ValueType::DOUBLE, mr);
         keel::f64 *dst = outCol.doubleDataMut();
         for (keel::usize g = 0; g < nb; ++g) {
             keel::Array<keel::f64> vals(alloc);
             for (keel::usize r : buckets[g].rows) {
-                if (col.isNumeric() && r < col.numel()) {
-                    keel::f64 v = col.elemAsDouble(r);
+                if (col.isNumeric() && r < cv.size()) {
+                    keel::f64 v = cv[r];
                     if (!keel::is_nan(v)) vals.push_back(v);
                 }
             }
@@ -244,7 +258,7 @@ void syncImpl(keel::ArrayRef<Value> allArgs, keel::MutArrayRef<Value> outs, Call
     for (const auto &a : allArgs) {
         if (const TablePayload *tp = tableCst(a)) {
             tables.push_back(tp);
-        } else if (a.isChar() || a.isString()) {
+        } else if (a.isText()) {
             if (iequalsTableOpt(a.toString(), "intersection"))
                 intersectMode = true;
         }
@@ -330,16 +344,18 @@ void syncImpl(keel::ArrayRef<Value> allArgs, keel::MutArrayRef<Value> outs, Call
                 }
             }
         }
+        keel::ArenaTemp scratch = keel::get_scratch(mr);
         for (keel::usize j = 0; j < tp->width(); ++j) {
             keel::String vn = tp->varNames[j].clone(alloc);
             if (res->findVar(vn) >= 0) vn.append("_2");
             res->varNames.push_back(keel::move(vn));
             const Value &src = tp->cols[j];
+            const auto srcV = src.isNumeric() ? src.viewDouble(scratch) : keel::ArrayRef<keel::f64>{};
             Value col = Value::matrix(nr, 1, ValueType::DOUBLE, mr);
             keel::f64 *dst = col.doubleDataMut();
             for (keel::usize i = 0; i < nr; ++i) {
                 dst[i] = (rowMap[i] >= 0 && src.isNumeric())
-                       ? src.elemAsDouble(keel::as<keel::usize>(rowMap[i]))
+                       ? srcV[keel::as<keel::usize>(rowMap[i])]
                        : keel::Limits<keel::f64>::quiet_nan();
             }
             res->cols.push_back(keel::move(col));
@@ -354,7 +370,7 @@ void syncImpl(keel::ArrayRef<Value> allArgs, keel::MutArrayRef<Value> outs, Call
 
 namespace {
 
-void innerjoin_reg(keel::ArrayRef<Value> args, keel::usize nargout, keel::MutArrayRef<Value> outs, CallContext &ctx)
+void rt_innerjoin(keel::ArrayRef<Value> args, keel::usize nargout, keel::MutArrayRef<Value> outs, CallContext &ctx)
 {
     argcheck::checkNargin(args.size(), 2, 16, "innerjoin");
     const TablePayload *lp = tableCst(args[0]);
@@ -363,7 +379,7 @@ void innerjoin_reg(keel::ArrayRef<Value> args, keel::usize nargout, keel::MutArr
         throw Error("innerjoin: first two arguments must be tables", 0, 0, "innerjoin", "", "numkit:innerjoin:notATable");
     innerjoinImpl(lp, rp, args.slice(2), nargout, outs, ctx);
 }
-void retime_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs, CallContext &ctx)
+void rt_retime(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs, CallContext &ctx)
 {
     argcheck::checkNargin(args.size(), 2, 8, "retime");
     const TablePayload *p = tableCst(args[0]);
@@ -371,7 +387,7 @@ void retime_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value
     keel::String method = args.size() >= 3 ? args[2].toString() : keel::String::from("mean");
     outs[0] = makeTableValue(retimeOne(p, basis, method, ctx.engine->allocator()), ctx.engine->allocator());
 }
-void synchronize_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs, CallContext &ctx)
+void rt_synchronize(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs, CallContext &ctx)
 {
     argcheck::checkNargin(args.size(), 2, 16, "synchronize");
     syncImpl(args, outs, ctx);
@@ -379,20 +395,20 @@ void synchronize_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<
 
 
 // ── Table predicates, inspection, and conversion functions ───────────────
-void istable_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs, CallContext &ctx)
+void rt_istable(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs, CallContext &ctx)
 {
     argcheck::checkNargin(args.size(), 1, 1, "istable");
     const TablePayload *p = tableCst(args[0]);
     outs[0] = Value::logicalScalar(p != nullptr && !p->isTimetable, ctx.engine->allocator());
 }
-void istabular_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs, CallContext &ctx)
+void rt_istabular(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs, CallContext &ctx)
 {
     argcheck::checkNargin(args.size(), 1, 1, "istabular");
     bool ok = tableCst(args[0]) != nullptr
            || (args[0].isObject() && args[0].objectClassNameRef() == "timetable");
     outs[0] = Value::logicalScalar(ok, ctx.engine->allocator());
 }
-void height_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs, CallContext &ctx)
+void rt_height(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs, CallContext &ctx)
 {
     argcheck::checkNargin(args.size(), 1, 1, "height");
     if (const TablePayload *p = tableCst(args[0]))
@@ -400,7 +416,7 @@ void height_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value
     else
         outs[0] = Value::scalar(keel::as<keel::f64>(args[0].dims().rows()), ctx.engine->allocator());
 }
-void width_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs, CallContext &ctx)
+void rt_width(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs, CallContext &ctx)
 {
     argcheck::checkNargin(args.size(), 1, 1, "width");
     if (const TablePayload *p = tableCst(args[0]))
@@ -409,7 +425,7 @@ void width_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value>
         outs[0] = Value::scalar(keel::as<keel::f64>(args[0].dims().cols()), ctx.engine->allocator());
 }
 
-void table2array_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs, CallContext &ctx)
+void rt_table2array(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs, CallContext &ctx)
 {
     argcheck::checkNargin(args.size(), 1, 1, "table2array");
     const TablePayload *p = tableCst(args[0]);
@@ -426,7 +442,7 @@ void table2array_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<
     outs[0] = extractBraceArray(p, rIdx.as_ref(), cIdx.as_ref(), mr);
 }
 
-void array2table_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs, CallContext &ctx)
+void rt_array2table(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs, CallContext &ctx)
 {
     argcheck::checkNargin(args.size(), 1, 7, "array2table");
     const Value &A = args[0];
@@ -468,7 +484,7 @@ void array2table_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<
     outs[0] = makeTableValue(keel::move(p), mr);
 }
 
-void cell2table_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs, CallContext &ctx)
+void rt_cell2table(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs, CallContext &ctx)
 {
     argcheck::checkNargin(args.size(), 1, 7, "cell2table");
     const Value &C = args[0];
@@ -536,7 +552,7 @@ void cell2table_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<V
     outs[0] = makeTableValue(keel::move(p), mr);
 }
 
-void table2cell_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs, CallContext &ctx)
+void rt_table2cell(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs, CallContext &ctx)
 {
     argcheck::checkNargin(args.size(), 1, 1, "table2cell");
     const TablePayload *p = tableCst(args[0]);
@@ -558,7 +574,7 @@ void table2cell_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<V
     outs[0] = keel::move(out);
 }
 
-void struct2table_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs, CallContext &ctx)
+void rt_struct2table(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs, CallContext &ctx)
 {
     argcheck::checkNargin(args.size(), 1, 5, "struct2table");
     const Value &S = args[0];
@@ -655,7 +671,7 @@ void struct2table_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef
     outs[0] = makeTableValue(keel::move(p), mr);
 }
 
-void table2struct_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs, CallContext &ctx)
+void rt_table2struct(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs, CallContext &ctx)
 {
     argcheck::checkNargin(args.size(), 1, 3, "table2struct");
     const TablePayload *p = tableCst(args[0]);
@@ -707,7 +723,7 @@ void table2struct_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef
     outs[0] = keel::move(sa);
 }
 
-void addvars_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs, CallContext &ctx)
+void rt_addvars(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs, CallContext &ctx)
 {
     argcheck::checkNargin(args.size(), 2, 32, "addvars");
     const TablePayload *p = tableCst(args[0]);
@@ -721,7 +737,7 @@ void addvars_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Valu
     keel::usize dataEnd = args.size();
     keel::usize insertPos = out->width();
     keel::Array<keel::String> newNames(alloc);
-    while (dataEnd >= 3 && (args[dataEnd - 2].isChar() || args[dataEnd - 2].isString())) {
+    while (dataEnd >= 3 && args[dataEnd - 2].isText()) {
         keel::String key = args[dataEnd - 2].toString();
         const Value &val = args[dataEnd - 1];
         if (iequalsTableOpt(key, "NewVariableNames")) {
@@ -771,7 +787,7 @@ void addvars_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Valu
     outs[0] = makeTableValue(keel::move(out), mr);
 }
 
-void removevars_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs, CallContext &ctx)
+void rt_removevars(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs, CallContext &ctx)
 {
     argcheck::checkNargin(args.size(), 2, 2, "removevars");
     const TablePayload *p = tableCst(args[0]);
@@ -799,7 +815,7 @@ void removevars_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<V
     outs[0] = makeTableValue(keel::move(out), mr);
 }
 
-void renamevars_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs, CallContext &ctx)
+void rt_renamevars(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs, CallContext &ctx)
 {
     argcheck::checkNargin(args.size(), 3, 3, "renamevars");
     const TablePayload *p = tableCst(args[0]);
@@ -820,7 +836,7 @@ void renamevars_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<V
     outs[0] = makeTableValue(keel::move(out), mr);
 }
 
-void movevars_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs, CallContext &ctx)
+void rt_movevars(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs, CallContext &ctx)
 {
     argcheck::checkNargin(args.size(), 4, 4, "movevars");
     const TablePayload *p = tableCst(args[0]);
@@ -870,23 +886,27 @@ void movevars_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Val
 }
 
 
-void categorical_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs, CallContext &ctx)
+void rt_categorical(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs, CallContext &ctx)
 {
     argcheck::checkNargin(args.size(), 1, 5, "categorical");
     auto *mr = ctx.engine->allocator();
     const Value &A = args[0];
     keel::usize nr = A.dims().rows(), nc = A.dims().cols();
     Value out = Value::stringArray(nr, nc, mr);
+    keel::ArenaTemp scratch = keel::get_scratch(mr);
     if (args.size() >= 3) {
         const Value &vset = args[1];
         auto cnames = TablePayload::extractNames(args[2], "categorical", "catnames");
         keel::usize nset = keel::min(vset.numel(), cnames.size());
+        const bool isNum = (A.isNumeric() || A.isLogical());
+        const auto aView = isNum ? A.viewDouble(scratch) : keel::ArrayRef<keel::f64>{};
+        const auto vsetView = (isNum && A.numel() > 0 && nset > 0) ? vset.viewDouble(scratch) : keel::ArrayRef<keel::f64>{};
         for (keel::usize i = 0; i < A.numel(); ++i) {
             keel::String mapped;
-            if (A.isNumeric() || A.isLogical()) {
-                keel::f64 av = A.elemAsDouble(i);
+            if (isNum) {
+                keel::f64 av = aView[i];
                 for (keel::usize k = 0; k < nset; ++k) {
-                    if (vset.elemAsDouble(k) == av) {
+                    if (vsetView[k] == av) {
                         mapped = cnames[k].clone();
                         break;
                     }
@@ -906,6 +926,7 @@ void categorical_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<
             out.stringElemSet(i, mapped);
         }
     } else {
+        const auto aView = A.isNumeric() ? A.viewDouble(scratch) : keel::ArrayRef<keel::f64>{};
         for (keel::usize i = 0; i < A.numel(); ++i) {
             if (A.isString())
                 out.stringElemSet(i, A.stringElem(i));
@@ -914,7 +935,7 @@ void categorical_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<
             else if (A.isLogical())
                 out.stringElemSet(i, A.logicalData()[i] ? "true" : "false");
             else if (A.isNumeric()) {
-                out.stringElemSet(i, keel::format("%g", A.elemAsDouble(i)));
+                out.stringElemSet(i, keel::format("%g", aView[i]));
             }
         }
     }
@@ -931,24 +952,24 @@ void registerTableOps(Engine &engine)
         void (*fn)(keel::ArrayRef<Value>, keel::usize, keel::MutArrayRef<Value>, CallContext &);
     };
     static constexpr Entry kTableOpFns[] = {
-        {"innerjoin", &innerjoin_reg},
-        {"retime", &retime_reg},
-        {"synchronize", &synchronize_reg},
-        {"istable", &istable_reg},
-        {"istabular", &istabular_reg},
-        {"height", &height_reg},
-        {"width", &width_reg},
-        {"table2array", &table2array_reg},
-        {"array2table", &array2table_reg},
-        {"cell2table", &cell2table_reg},
-        {"table2cell", &table2cell_reg},
-        {"struct2table", &struct2table_reg},
-        {"table2struct", &table2struct_reg},
-        {"addvars", &addvars_reg},
-        {"removevars", &removevars_reg},
-        {"renamevars", &renamevars_reg},
-        {"movevars", &movevars_reg},
-        {"categorical", &categorical_reg},
+        {"innerjoin", &rt_innerjoin},
+        {"retime", &rt_retime},
+        {"synchronize", &rt_synchronize},
+        {"istable", &rt_istable},
+        {"istabular", &rt_istabular},
+        {"height", &rt_height},
+        {"width", &rt_width},
+        {"table2array", &rt_table2array},
+        {"array2table", &rt_array2table},
+        {"cell2table", &rt_cell2table},
+        {"table2cell", &rt_table2cell},
+        {"struct2table", &rt_struct2table},
+        {"table2struct", &rt_table2struct},
+        {"addvars", &rt_addvars},
+        {"removevars", &rt_removevars},
+        {"renamevars", &rt_renamevars},
+        {"movevars", &rt_movevars},
+        {"categorical", &rt_categorical},
     };
     for (const auto &entry : kTableOpFns)
         engine.registerFunction(entry.name, entry.fn);

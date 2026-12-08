@@ -34,7 +34,7 @@ namespace numkit::runtime {
 using numkit::builtin::detail::scanfEmit;
 using numkit::builtin::detail::ScanfOut;
 
-void fscanf(Engine &engine, keel::ArrayRef<Value> args, keel::usize nargout, keel::MutArrayRef<Value> outs)
+void fscanf(Engine &engine, keel::ArrayRef<Value> args, keel::MutArrayRef<Value> outs)
 {
     keel::Allocator *mr = engine.allocator();
     if (args.size() < 2 || !args[0].isScalar() || !args[1].isChar())
@@ -52,7 +52,7 @@ void fscanf(Engine &engine, keel::ArrayRef<Value> args, keel::usize nargout, kee
     keel::String fmt = args[1].toString();
 
     ScanfOut r{0, 0};
-    scanfEmit(input, fmt, sz, nargout, outs, r, mr);
+    scanfEmit(input, fmt, sz, outs, r, mr);
     f->cursor += r.bytesConsumed;
 
     // Populate ferror on a partial match so scripts can distinguish
@@ -91,10 +91,10 @@ struct TextscanOptions
     keel::Array<keel::String> treatAsEmpty;
     // In explicit-delim mode only: when true, runs of delim chars
     // collapse to one boundary (no empty fields emitted). Default
-    // false, matching MATLAB; whitespace-default mode always
+    // false, matching the reference engine; whitespace-default mode always
     // collapses regardless.
     bool multipleDelimsAsOne = false;
-    // Value substituted for empty numeric fields. MATLAB default NaN.
+    // Value substituted for empty numeric fields. Default NaN.
     keel::f64 emptyValue = keel::Limits<keel::f64>::quiet_nan();
 };
 
@@ -141,9 +141,8 @@ keel::Array<TextscanConv> parseTextscanFormat(keel::StringRef fmt, keel::Allocat
 
 } // namespace
 
-void textscan(Engine &engine, keel::ArrayRef<Value> args, keel::usize nargout, keel::MutArrayRef<Value> outs)
+void textscan(Engine &engine, keel::ArrayRef<Value> args, keel::MutArrayRef<Value> outs)
 {
-    (void)nargout;
     keel::Allocator *mr = engine.allocator();
     if (args.size() < 2 || !args[1].isChar())
         throw Error("textscan: requires (source, format [, N] [, opt, value …])");
@@ -300,7 +299,7 @@ void textscan(Engine &engine, keel::ArrayRef<Value> args, keel::usize nargout, k
     // signals the caller to end the cycle.
     //
     // Whitespace-default: runs of whitespace+EOL+comments all
-    // collapse to one boundary — MATLAB's documented contract.
+    // collapse to one boundary — the documented reference contract.
     // Explicit-delim: EOL still collapses, but a single delim
     // char counts as ONE boundary, so "1,,3" yields three
     // fields with the middle one empty (subject to
@@ -528,10 +527,10 @@ void textscan(Engine &engine, keel::ArrayRef<Value> args, keel::usize nargout, k
     outs[0] = keel::move(result);
 }
 
-void textread(Engine &engine, keel::ArrayRef<Value> args, keel::usize nargout, keel::MutArrayRef<Value> outs)
+void textread(Engine &engine, keel::ArrayRef<Value> args, keel::MutArrayRef<Value> outs)
 {
     keel::Allocator *mr = engine.allocator();
-    if (args.empty() || (!args[0].isChar() && !args[0].isString()))
+    if (args.empty() || !args[0].isText())
         throw Error("textread: first argument must be a filename string",
                     0, 0, "textread", "", "numkit:textread:badFilename");
     keel::String filename = args[0].toString();
@@ -562,9 +561,9 @@ void textread(Engine &engine, keel::ArrayRef<Value> args, keel::usize nargout, k
     }
 
     Value cellOut;
-    textscan(engine, scanArgs.as_ref(), 1, keel::MutArrayRef<Value>(&cellOut, 1));
+    textscan(engine, scanArgs.as_ref(), keel::MutArrayRef<Value>(&cellOut, 1));
     const keel::usize nCols = cellOut.isCell() ? cellOut.numel() : 0;
-    const keel::usize want = (nargout == 0) ? 1 : nargout;
+    const keel::usize want = outs.empty() ? 1 : outs.size();
     if (want > nCols)
         throw Error(keel::format("textread: requested {} outputs, but format specifies only {}", want, nCols),
                     0, 0, "textread", "", "numkit:textread:tooManyOutputs");

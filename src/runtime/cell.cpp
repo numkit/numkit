@@ -135,8 +135,10 @@ Value num2cell(const Value &x, keel::Allocator *mr)
         for (keel::usize i = 0; i < n; ++i)
             c.cellAt(i) = Value::complexScalar(x.complexData()[i], mr);
     } else {
+        keel::ArenaTemp scratch = keel::get_scratch(mr);
+        const auto dv = x.viewDouble(scratch);
         for (keel::usize i = 0; i < n; ++i)
-            c.cellAt(i) = Value::scalar(x.elemAsDouble(i), mr);
+            c.cellAt(i) = Value::scalar(dv[i], mr);
     }
     return c;
 }
@@ -198,6 +200,7 @@ static Value num2cellDim(const Value &x, keel::ArrayRef<keel::i32> dims,
     for (keel::usize ci = 0; ci < cellTotal; ++ci)
         out.cellAt(ci) = Value::matrixND(elemShape.data(), elemNd, elemType, mr);
 
+    const auto xv = cplx ? keel::ArrayRef<keel::f64>{} : x.viewDouble(scratch);
     for (keel::usize lin = 0; lin < inTotal; ++lin) {
         keel::usize rem = lin;
         keel::usize ci = 0, ei = 0;
@@ -214,7 +217,7 @@ static Value num2cellDim(const Value &x, keel::ArrayRef<keel::i32> dims,
         if (cplx)
             cellVal.complexDataMut()[ei] = x.complexData()[lin];
         else
-            cellVal.doubleDataMut()[ei] = x.elemAsDouble(lin);
+            cellVal.doubleDataMut()[ei] = xv[lin];
     }
     return out;
 }
@@ -321,7 +324,7 @@ Value cellstr(const Value &x, keel::Allocator *mr)
     // cell-of-strings → unchanged.
     if (x.isCell()) {
         // Validate it's already a cellstr; otherwise copy regardless
-        // (MATLAB's cellstr just rebuilds char from any input).
+        // (reference cellstr just rebuilds char from any input).
         return x;
     }
     if (x.isChar()) {
@@ -344,7 +347,7 @@ Value cellstr(const Value &x, keel::Allocator *mr)
             for (keel::usize c = 0; c < nc; ++c)
                 row.push_back(src[r + c * nr]);
             // deblank: strip trailing spaces (but not other whitespace,
-            // matching MATLAB's deblank).
+            // matching reference deblank).
             while (!row.empty() && row.back() == ' ')
                 row.pop_back();
             out.cellAt(r) = Value::fromString(row, mr);
@@ -382,25 +385,27 @@ Value mat2cell(const Value &x, const Value &rowSizesV, const Value &colSizesV, k
     auto rowS = keel::Array<keel::usize>(scratch.allocator());
     auto colS = keel::Array<keel::usize>(scratch.allocator());
 
+    const auto rowSizesD = rowSizesV.viewDouble(scratch);
     if (vectorForm) {
         if (R == 1) {
             rowS.push_back(R);
             colS.reserve(nRow);
             for (keel::usize i = 0; i < nRow; ++i)
-                colS.push_back(keel::as<keel::usize>(rowSizesV.elemAsDouble(i)));
+                colS.push_back(keel::as<keel::usize>(rowSizesD[i]));
         } else {
             rowS.reserve(nRow);
             for (keel::usize i = 0; i < nRow; ++i)
-                rowS.push_back(keel::as<keel::usize>(rowSizesV.elemAsDouble(i)));
+                rowS.push_back(keel::as<keel::usize>(rowSizesD[i]));
             colS.push_back(C);
         }
     } else {
+        const auto colSizesD = colSizesV.viewDouble(scratch);
         rowS.reserve(nRow);
         for (keel::usize i = 0; i < nRow; ++i)
-            rowS.push_back(keel::as<keel::usize>(rowSizesV.elemAsDouble(i)));
+            rowS.push_back(keel::as<keel::usize>(rowSizesD[i]));
         colS.reserve(nCol);
         for (keel::usize j = 0; j < nCol; ++j)
-            colS.push_back(keel::as<keel::usize>(colSizesV.elemAsDouble(j)));
+            colS.push_back(keel::as<keel::usize>(colSizesD[j]));
     }
 
     keel::usize rsum = 0, csum = 0;
@@ -444,7 +449,7 @@ namespace detail {
 // the shared LoopContinuation, running each callback as a pausable VM frame
 // instead of the synchronous callReentrant path. Only the user-code-handle
 // single-cell form is taken here; everything else (builtin handle, multi-output,
-// bad options) falls back to the synchronous cellfun_reg via tryStart → nullptr.
+// bad options) falls back to the synchronous rt_cellfun via tryStart → nullptr.
 struct CellfunCallbackBuiltin : CallbackBuiltin
 {
     keel::Arc<VmContinuation> tryStart(keel::ArrayRef<Value> args, keel::usize nargout,
@@ -548,7 +553,7 @@ static Value cellfunN(keel::ArrayRef<Value> cells, bool uniformOutput, Apply app
     return out;
 }
 
-// Legacy string-function-name forms — MATLAB cellfun('name', C[, extra]):
+// Legacy string-function-name forms — cellfun('name', C[, extra]):
 //   isempty | islogical | isreal  → logical per cell
 //   length | ndims | prodofsize   → double per cell
 //   size, C, k                    → size(C{i}, k)
@@ -579,7 +584,7 @@ static Value cellfunStringForm(keel::ArrayRef<Value> args, keel::Allocator *mr,
             throw Error("cellfun: 'size' dimension must be a positive integer",
                          0, 0, "cellfun", "", "numkit:cellfun:badName");
     } else if (isIsclass) {
-        if (args.size() < 3 || !(args[2].isChar() || args[2].isString()))
+        if (args.size() < 3 || !args[2].isText())
             throw Error("cellfun: the 'isclass' form needs a class name: cellfun('isclass', C, 'cls')",
                          0, 0, "cellfun", "", "numkit:cellfun:badName");
         clsName = args[2].toString();
@@ -620,7 +625,7 @@ static Value cellfunStringForm(keel::ArrayRef<Value> args, keel::Allocator *mr,
     return out;
 }
 
-void cellfun_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs, CallContext &ctx)
+void rt_cellfun(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs, CallContext &ctx)
 {
     if (args.size() < 2)
         throw Error("cellfun: requires at least 2 arguments (fn, C)",
@@ -628,7 +633,7 @@ void cellfun_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Valu
     auto *mr = ctx.engine->allocator();
 
     // Legacy string-function-name form: cellfun('isempty', C), cellfun('size', C, k), …
-    if (args[0].isChar() || args[0].isString()) {
+    if (args[0].isText()) {
         outs[0] = cellfunStringForm(args, mr, coreEnginePtr(ctx));
         return;
     }
@@ -685,7 +690,7 @@ void cellfun_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Valu
     outs[0] = cellfunN(keel::ArrayRef<Value>(&args[1], nCells), uniform, cb, mr);
 }
 
-void cell_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs, CallContext &ctx)
+void rt_cell(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs, CallContext &ctx)
 {
     keel::Allocator *mr = ctx.engine->allocator();
     if (args.empty())
@@ -694,9 +699,10 @@ void cell_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> 
     // Single vector arg: cell([m n p ...]).
     if (args.size() == 1 && !args[0].isScalar() && args[0].numel() >= 2) {
         const keel::usize n = args[0].numel();
+        const auto dv = args[0].viewDouble(scratch);
         auto dims = keel::Array<keel::usize>(n, scratch.allocator());
         for (keel::usize i = 0; i < n; ++i)
-            dims[i] = keel::as<keel::usize>(args[0].elemAsDouble(i));
+            dims[i] = keel::as<keel::usize>(dv[i]);
         outs[0] = Value::cellND(dims.data(), keel::as<keel::i32>(n), mr);
         return;
     }
@@ -723,7 +729,7 @@ void cell_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> 
     outs[0] = Value::cellND(dims.data(), keel::as<keel::i32>(args.size()), mr);
 }
 
-void num2cell_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs, CallContext &ctx)
+void rt_num2cell(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs, CallContext &ctx)
 {
     if (args.empty())
         throw Error("num2cell requires 1 argument",
@@ -736,8 +742,9 @@ void num2cell_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Val
         keel::Array<keel::i32> dims(scratch.allocator());
         for (keel::usize i = 1; i < args.size(); ++i) {
             const Value &dv = args[i];
+            const auto dvals = dv.viewDouble(scratch);
             for (keel::usize k = 0; k < dv.numel(); ++k)
-                dims.push_back(keel::as<keel::i32>(dv.elemAsDouble(k)));
+                dims.push_back(keel::as<keel::i32>(dvals[k]));
         }
         outs[0] = num2cellDim(args[0], dims, mr);
         return;
@@ -745,7 +752,7 @@ void num2cell_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Val
     outs[0] = num2cell(args[0], mr);
 }
 
-void cell2mat_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs, CallContext &ctx)
+void rt_cell2mat(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs, CallContext &ctx)
 {
     if (args.empty())
         throw Error("cell2mat requires 1 argument",
@@ -753,7 +760,7 @@ void cell2mat_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Val
     outs[0] = cell2mat(args[0], ctx.engine->allocator());
 }
 
-void iscellstr_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs, CallContext &ctx)
+void rt_iscellstr(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs, CallContext &ctx)
 {
     if (args.empty())
         throw Error("iscellstr requires 1 argument",
@@ -761,7 +768,7 @@ void iscellstr_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Va
     outs[0] = iscellstr(args[0], ctx.engine->allocator());
 }
 
-void cellstr_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs, CallContext &ctx)
+void rt_cellstr(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs, CallContext &ctx)
 {
     if (args.empty())
         throw Error("cellstr requires 1 argument",
@@ -769,7 +776,7 @@ void cellstr_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Valu
     outs[0] = cellstr(args[0], ctx.engine->allocator());
 }
 
-void mat2cell_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs, CallContext &ctx)
+void rt_mat2cell(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs, CallContext &ctx)
 {
     if (args.size() < 2)
         throw Error("mat2cell: requires (A, R[, C])",
@@ -862,14 +869,25 @@ struct ArrayfunCallbackBuiltin : CallbackBuiltin
                 return nullptr; // size mismatch -> sync path throws the error
         auto *mr = eng.allocator();
         Dims outDims = (*inputs)[0].dims();
+        auto dblInputs = keel::make_arc<keel::Array<Value>>();
+        dblInputs->reserve(inputs->size());
+        for (const auto &in : *inputs) {
+            if (in.type() == ValueType::DOUBLE) {
+                dblInputs->push_back(in);
+            } else {
+                Value dv = Value::matrix(1, n, ValueType::DOUBLE, mr);
+                in.copyAsDouble(dv.doubleDataMut());
+                dblInputs->push_back(keel::move(dv));
+            }
+        }
         auto cont = keel::make_arc<LoopContinuation>();
         cont->handle = args[0];
         cont->n = n;
         cont->dest = dest;
-        cont->makeArgs = [inputs, mr](keel::usize i) -> keel::Array<Value> {
-            keel::Array<Value> callArgs(inputs->size());
-            for (keel::usize k = 0; k < inputs->size(); ++k)
-                callArgs[k] = Value::scalar((*inputs)[k].elemAsDouble(i), mr);
+        cont->makeArgs = [dblInputs, mr](keel::usize i) -> keel::Array<Value> {
+            keel::Array<Value> callArgs(dblInputs->size());
+            for (keel::usize k = 0; k < dblInputs->size(); ++k)
+                callArgs[k] = Value::scalar((*dblInputs)[k].doubleData()[i], mr);
             return callArgs;
         };
         cont->pack = [uniform, outDims, mr](keel::Array<Value> &results) -> Value {
@@ -885,7 +903,7 @@ struct ArrayfunCallbackBuiltin : CallbackBuiltin
     }
 };
 
-void deal_reg(keel::ArrayRef<Value> args, keel::usize nargout,
+void rt_deal(keel::ArrayRef<Value> args, keel::usize nargout,
               keel::MutArrayRef<Value> outs, CallContext &)
 {
     if (args.empty())
@@ -900,7 +918,7 @@ void deal_reg(keel::ArrayRef<Value> args, keel::usize nargout,
         outs[i] = args[i];
 }
 
-void celldisp_reg(keel::ArrayRef<Value> args, keel::usize,
+void rt_celldisp(keel::ArrayRef<Value> args, keel::usize,
                   keel::MutArrayRef<Value>, CallContext &ctx)
 {
     if (args.empty())
@@ -919,7 +937,7 @@ void celldisp_reg(keel::ArrayRef<Value> args, keel::usize,
     }
 }
 
-void arrayfun_reg(keel::ArrayRef<Value> args, keel::usize /*nargout*/,
+void rt_arrayfun(keel::ArrayRef<Value> args, keel::usize /*nargout*/,
                   keel::MutArrayRef<Value> outs, CallContext &ctx)
 {
     if (args.size() < 2)
@@ -956,13 +974,18 @@ void arrayfun_reg(keel::ArrayRef<Value> args, keel::usize /*nargout*/,
     }
     auto *mr = ctx.engine->allocator();
 
+    keel::ArenaTemp scratch = keel::get_scratch(mr);
+    keel::Array<keel::ArrayRef<keel::f64>> inputViews(inputs.size(), scratch.allocator());
+    for (keel::usize k = 0; k < inputs.size(); ++k)
+        inputViews[k] = inputs[k]->viewDouble(scratch);
+
     keel::Array<Value> callArgs(inputs.size());
     if (uniformOutput) {
         keel::Array<Value> results;
         results.reserve(n);
         for (keel::usize i = 0; i < n; ++i) {
             for (keel::usize k = 0; k < inputs.size(); ++k)
-                callArgs[k] = Value::scalar(inputs[k]->elemAsDouble(i), mr);
+                callArgs[k] = Value::scalar(inputViews[k][i], mr);
             results.push_back(ctx.engine->callFunctionHandle(
                 handle,
                 keel::ArrayRef<Value>(callArgs.data(), callArgs.size()),
@@ -974,7 +997,7 @@ void arrayfun_reg(keel::ArrayRef<Value> args, keel::usize /*nargout*/,
         auto cell = allocCellShape(inputs[0]->dims(), mr);
         for (keel::usize i = 0; i < n; ++i) {
             for (keel::usize k = 0; k < inputs.size(); ++k)
-                callArgs[k] = Value::scalar(inputs[k]->elemAsDouble(i), mr);
+                callArgs[k] = Value::scalar(inputViews[k][i], mr);
             Value r = ctx.engine->callFunctionHandle(
                 handle,
                 keel::ArrayRef<Value>(callArgs.data(), callArgs.size()),
@@ -996,16 +1019,16 @@ void registerCellfunCallbackBuiltin(Engine &engine)
 
 void registerCellsRuntime(Engine &engine)
 {
-    engine.registerFunction("cell",      &detail::cell_reg);
-    engine.registerFunction("num2cell",  &detail::num2cell_reg);
-    engine.registerFunction("cell2mat",  &detail::cell2mat_reg);
-    engine.registerFunction("iscellstr", &detail::iscellstr_reg);
-    engine.registerFunction("cellstr",   &detail::cellstr_reg);
-    engine.registerFunction("mat2cell",  &detail::mat2cell_reg);
-    engine.registerFunction("cellfun",   &detail::cellfun_reg);
-    engine.registerFunction("deal",      &detail::deal_reg);
-    engine.registerFunction("celldisp",  &detail::celldisp_reg);
-    engine.registerFunction("arrayfun",  &detail::arrayfun_reg);
+    engine.registerFunction("cell",      &detail::rt_cell);
+    engine.registerFunction("num2cell",  &detail::rt_num2cell);
+    engine.registerFunction("cell2mat",  &detail::rt_cell2mat);
+    engine.registerFunction("iscellstr", &detail::rt_iscellstr);
+    engine.registerFunction("cellstr",   &detail::rt_cellstr);
+    engine.registerFunction("mat2cell",  &detail::rt_mat2cell);
+    engine.registerFunction("cellfun",   &detail::rt_cellfun);
+    engine.registerFunction("deal",      &detail::rt_deal);
+    engine.registerFunction("celldisp",  &detail::rt_celldisp);
+    engine.registerFunction("arrayfun",  &detail::rt_arrayfun);
 
     registerCellfunCallbackBuiltin(engine);
 }

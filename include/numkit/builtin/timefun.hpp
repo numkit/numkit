@@ -15,7 +15,7 @@ namespace numkit::builtin {
 /// @{
 
 
-/// @file
+/// @file timefun.hpp
 /// @ingroup group_timefun
 /// @brief Date, time, high-resolution profiling timers, and calendar utilities.
 ///
@@ -56,7 +56,7 @@ keel::String date();
 /// @param mr Memory resource for allocations (nullptr for default).
 /// @return `1 x 6` matrix of current date and time components.
 /// @see datevec, now, date
-Value clock(keel::Allocator *mr = nullptr);
+[[nodiscard]] Value clock(keel::Allocator *mr = nullptr);
 
 /// @brief Elapsed time in seconds between two date vectors (`etime(t2, t1)`).
 /// @param t2 Ending date vector(s) (`N x 6` or `1 x 6`).
@@ -64,35 +64,35 @@ Value clock(keel::Allocator *mr = nullptr);
 /// @param mr Memory resource.
 /// @return Column vector of elapsed seconds.
 /// @see clock, datevec
-Value etime(const Value &t2, const Value &t1, keel::Allocator *mr = nullptr);
+[[nodiscard]] Value etime(const Value &t2, const Value &t1, keel::Allocator *mr = nullptr);
 
 /// @brief Converts date components or string to serial date number (`datenum(...)`).
 /// @param args Span of arguments (e.g. `(str [, fmt])` or `(Y, M, D [, H, MI, S])`).
 /// @param mr Memory resource.
 /// @return Serial date number array or scalar.
 /// @see datestr, datevec, now
-Value datenum(keel::ArrayRef<Value> args, keel::Allocator *mr = nullptr);
+[[nodiscard]] Value datenum(keel::ArrayRef<Value> args, keel::Allocator *mr = nullptr);
 
 /// @brief Formats serial date number or date vector into text string (`datestr(...)`).
 /// @param args Span of arguments (e.g. `(D [, fmt])` or `(D, fmt, P)`).
 /// @param mr Memory resource.
 /// @return Character array or string representation.
 /// @see datenum, datevec
-Value datestr(keel::ArrayRef<Value> args, keel::Allocator *mr = nullptr);
+[[nodiscard]] Value datestr(keel::ArrayRef<Value> args, keel::Allocator *mr = nullptr);
 
 /// @brief Converts serial date number or text into date vector matrix `[Y, M, D, H, MI, S]` (`datevec(...)`).
 /// @param args Span of arguments (e.g. `(D)` or `(str [, fmt])`).
 /// @param mr Memory resource.
 /// @return `N x 6` matrix of date components.
 /// @see datenum, datestr, clock
-Value datevec(keel::ArrayRef<Value> args, keel::Allocator *mr = nullptr);
+[[nodiscard]] Value datevec(keel::ArrayRef<Value> args, keel::Allocator *mr = nullptr);
 
 /// @brief Day of week for date number or text (`weekday(d)`).
 /// @param d Serial date number or text representation.
 /// @param mr Memory resource.
 /// @return Day of week integer (1=Sunday, 2=Monday, ..., 7=Saturday).
 /// @see eomday, calendar
-Value weekday(const Value &d, keel::Allocator *mr = nullptr);
+[[nodiscard]] Value weekday(const Value &d, keel::Allocator *mr = nullptr);
 
 /// @brief End of month day for year and month (`eomday(y, m)`).
 /// @param y Year.
@@ -100,34 +100,34 @@ Value weekday(const Value &d, keel::Allocator *mr = nullptr);
 /// @param mr Memory resource.
 /// @return Number of days in the month (28, 29, 30, or 31).
 /// @see weekday, calendar
-Value eomday(const Value &y, const Value &m, keel::Allocator *mr = nullptr);
+[[nodiscard]] Value eomday(const Value &y, const Value &m, keel::Allocator *mr = nullptr);
 
 /// @brief Generates 6x7 calendar matrix for year and month (`calendar(...)`).
 /// @param args Span containing `()` for current month, `(d)` for date, or `(y, m)`.
 /// @param mr Memory resource.
 /// @return `6 x 7` calendar matrix.
 /// @see weekday, eomday
-Value calendar(keel::ArrayRef<Value> args, keel::Allocator *mr = nullptr);
+[[nodiscard]] Value calendar(keel::ArrayRef<Value> args, keel::Allocator *mr = nullptr);
 
 /// @brief Julian date number from serial date or date components (`juliandate(...)`).
 /// @param args Span of arguments `(D)` or `(Y, M, D [, H, MI, S])`.
 /// @param mr Memory resource.
 /// @return Julian date number.
 /// @see mjuliandate, datenum
-Value juliandate(keel::ArrayRef<Value> args, keel::Allocator *mr = nullptr);
+[[nodiscard]] Value juliandate(keel::ArrayRef<Value> args, keel::Allocator *mr = nullptr);
 
 /// @brief Modified Julian date number (`mjuliandate(...)`).
 /// @param args Span of arguments `(D)` or `(Y, M, D [, H, MI, S])`.
 /// @param mr Memory resource.
 /// @return Modified Julian date (`JD - 2400000.5`).
 /// @see juliandate, datenum
-Value mjuliandate(keel::ArrayRef<Value> args, keel::Allocator *mr = nullptr);
+[[nodiscard]] Value mjuliandate(keel::ArrayRef<Value> args, keel::Allocator *mr = nullptr);
 
 /// @brief Week number of the year for a given date (`weeknum(...)`).
 /// @param args Span of arguments `(D [, weekStart [, european]])`.
 /// @param mr Memory resource.
 /// @return Week of year number.
-Value weeknum(keel::ArrayRef<Value> args, keel::Allocator *mr = nullptr);
+[[nodiscard]] Value weeknum(keel::ArrayRef<Value> args, keel::Allocator *mr = nullptr);
 
 /// @brief Shifts date by quantity in specified time units (`addtodate(d, q, unit)`).
 /// @param d Serial date number.
@@ -135,13 +135,13 @@ Value weeknum(keel::ArrayRef<Value> args, keel::Allocator *mr = nullptr);
 /// @param unit Time unit string (`'day'`, `'month'`, `'year'`, `'hour'`, `'minute'`, `'second'`, `'millisecond'`).
 /// @param mr Memory resource.
 /// @return Shifted serial date number.
-Value addtodate(const Value &d, keel::f64 quantity, keel::StringRef unit, keel::Allocator *mr = nullptr);
+[[nodiscard]] Value addtodate(const Value &d, keel::f64 quantity, keel::StringRef unit, keel::Allocator *mr = nullptr);
 
 /// @brief Formats date number as ISO integer `YYYYMMDD` (`yyyymmdd(...)`).
 /// @param args Span of arguments.
 /// @param mr Memory resource.
 /// @return Array of packed `YYYYMMDD` integer values.
-Value yyyymmdd(keel::ArrayRef<Value> args, keel::Allocator *mr = nullptr);
+[[nodiscard]] Value yyyymmdd(keel::ArrayRef<Value> args, keel::Allocator *mr = nullptr);
 
 
 /// @}

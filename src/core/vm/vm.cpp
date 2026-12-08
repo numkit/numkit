@@ -27,6 +27,17 @@
 
 namespace numkit {
 
+static keel::f64 colonScalar(const Value &v, keel::Allocator *alloc)
+{
+    if (v.numel() > 1 && v.isNumeric()) {
+        if (v.type() == ValueType::DOUBLE)
+            return v.doubleData()[0];
+        keel::ArenaTemp scratch = keel::get_scratch(alloc);
+        return v.viewDouble(scratch)[0];
+    }
+    return v.toScalar();
+}
+
 
 ExecStatus VM::dispatchLoop()
 {
@@ -362,20 +373,23 @@ enter_frame:
                     const Value &va = R[I.b];
                     const Value &vb = R[I.c];
                     bool matched    = false;
-                    if (va.isChar() && vb.isChar()) {
-                        matched = (va.asStringRef() == vb.asStringRef());
-                    } else if ((va.isString() || va.isChar()) && (vb.isString() || vb.isChar())) {
+                    if (va.isText() && vb.isText()) {
                         matched = (va.asStringRef() == vb.asStringRef());
                     } else {
                         const bool an = va.isNumeric() || va.isLogical() || va.isChar();
                         const bool bn = vb.isNumeric() || vb.isLogical() || vb.isChar();
                         if (an && bn && va.numel() == vb.numel()) {
                             if (va.isScalar() && vb.isScalar()) {
-                                matched = (va.elemAsDouble(0u) == vb.elemAsDouble(0u));
+                                const keel::f64 da = va.isComplex() ? va.toComplexScalar().real() : va.toScalar();
+                                const keel::f64 db = vb.isComplex() ? vb.toComplexScalar().real() : vb.toScalar();
+                                matched = (da == db);
                             } else if (va.dims() == vb.dims()) {
+                                keel::ArenaTemp scratch = keel::get_scratch(engine_.mr_);
+                                const auto da = va.viewDouble(scratch);
+                                const auto db = vb.viewDouble(scratch);
                                 matched = true;
                                 for (keel::usize k = 0u; k < va.numel(); ++k) {
-                                    if (va.elemAsDouble(k) != vb.elemAsDouble(k)) {
+                                    if (da[k] != db[k]) {
                                         matched = false;
                                         break;
                                     }
@@ -605,9 +619,6 @@ enter_frame:
                 // live in the ForState, the loop var is recomputed as start + index*step
                 // each iteration. Non-double or object operands materialize the typed
                 // colon range so char/integer/custom-class loops match COLON semantics.
-                auto colonScalar = [](const Value &v) -> keel::f64 {
-                    return (v.numel() > 1 && v.isNumeric()) ? v.elemAsDouble(0) : v.toScalar();
-                };
                 const bool allDouble = (R[I.b].type() == ValueType::DOUBLE)
                                        && (R[I.c].type() == ValueType::DOUBLE)
                                        && (I.e == kInvalidReg || R[I.e].type() == ValueType::DOUBLE);
@@ -641,8 +652,8 @@ enter_frame:
                             if (R[I.b].isEmpty() || R[I.c].isEmpty())
                                 rangeVal = Value::matrix(1, 0, t, engine_.mr_);
                             else
-                                rangeVal = Value::colonRangeTyped(colonScalar(R[I.b]),
-                                                                  colonScalar(R[I.c]), t,
+                                rangeVal = Value::colonRangeTyped(colonScalar(R[I.b], engine_.mr_),
+                                                                  colonScalar(R[I.c], engine_.mr_), t,
                                                                   engine_.mr_);
                         }
                     } else {
@@ -678,8 +689,8 @@ enter_frame:
                                 rangeVal = Value::matrix(1, 0, t, engine_.mr_);
                             else
                                 rangeVal = Value::colonRangeTyped(
-                                    colonScalar(R[I.b]), colonScalar(R[I.e]),
-                                    colonScalar(R[I.c]), t, engine_.mr_);
+                                    colonScalar(R[I.b], engine_.mr_), colonScalar(R[I.e], engine_.mr_),
+                                    colonScalar(R[I.c], engine_.mr_), t, engine_.mr_);
                         }
                     }
                     ForState fs;
@@ -707,10 +718,10 @@ enter_frame:
                     ip += I.d;
                     continue;
                 }
-                const keel::f64 start = colonScalar(R[I.b]);
-                const keel::f64 stop  = colonScalar(R[I.c]);
+                const keel::f64 start = colonScalar(R[I.b], engine_.mr_);
+                const keel::f64 stop  = colonScalar(R[I.c], engine_.mr_);
                 const keel::f64 step  = (I.e == kInvalidReg) ? 1.0
-                                                          : colonScalar(R[I.e]);
+                                                          : colonScalar(R[I.e], engine_.mr_);
                 const keel::usize count = Value::colonCount(start, step, stop);
                 if (count == 0) { R[I.a] = Value::matrix(0, 0, ValueType::DOUBLE, engine_.mr_);
                     ip += I.d;
@@ -748,7 +759,7 @@ enter_frame:
             }
 
             // ── Colon ────────────────────────────────────────────
-            // Type rule (matches MATLAB + tree_walker.cpp:colonOutputType):
+            // Type rule (matches the reference engine + tree_walker.cpp:colonOutputType):
             //   * all double → DOUBLE
             //   * one non-double type T (others double) → T
             //   * two different non-double types → throw
@@ -781,10 +792,7 @@ enter_frame:
                     R[I.a] = Value::matrix(1, 0, t, engine_.mr_);
                     break;
                 }
-                auto colonScalar = [](const Value &v) -> keel::f64 {
-                    return (v.numel() > 1 && v.isNumeric()) ? v.elemAsDouble(0) : v.toScalar();
-                };
-                keel::f64 start = colonScalar(R[I.b]), stop = colonScalar(R[I.c]);
+                keel::f64 start = colonScalar(R[I.b], engine_.mr_), stop = colonScalar(R[I.c], engine_.mr_);
                 R[I.a] = Value::colonRangeTyped(start, stop, t, engine_.mr_);
                 break;
             }
@@ -821,11 +829,8 @@ enter_frame:
                     R[I.a] = Value::matrix(1, 0, t, engine_.mr_);
                     break;
                 }
-                auto colonScalar = [](const Value &v) -> keel::f64 {
-                    return (v.numel() > 1 && v.isNumeric()) ? v.elemAsDouble(0) : v.toScalar();
-                };
-                keel::f64 start = colonScalar(R[I.b]), step = colonScalar(R[I.c]),
-                       stop = colonScalar(R[I.e]);
+                keel::f64 start = colonScalar(R[I.b], engine_.mr_), step = colonScalar(R[I.c], engine_.mr_),
+                       stop = colonScalar(R[I.e], engine_.mr_);
                 R[I.a] = Value::colonRangeTyped(start, step, stop, t, engine_.mr_);
                 break;
             }
@@ -1924,7 +1929,7 @@ enter_frame:
 
             case OpCode::THROW: {
                 // a = register containing error message (string or struct)
-                if (R[I.a].isChar() || R[I.a].isString())
+                if (R[I.a].isText())
                     throw Error(R[I.a].asStringRef());
                 if (R[I.a].isStruct()) {
                     const keel::StringRef msg = R[I.a].hasField("message")

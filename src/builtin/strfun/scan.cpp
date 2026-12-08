@@ -270,7 +270,7 @@ Value makeCharRow(const keel::f64 *vals, keel::usize n, keel::Allocator *mr)
 }
 
 // Column-major char matrix from the flat `vals` buffer. Unfilled
-// cells stay zero (MATLAB's documented fill for partial char reads).
+// cells stay zero (the reference engine's documented fill for partial char reads).
 Value makeCharMatrix(const keel::f64 *vals, keel::usize n,
                      numkit::ops::SizeSpec sz, keel::Allocator *mr)
 {
@@ -286,7 +286,7 @@ Value makeCharMatrix(const keel::f64 *vals, keel::usize n,
     return M;
 }
 
-// Chooses the output shape per the MATLAB contract: char array when
+// Chooses the output shape per the reference-engine contract: char array when
 // the format has only %s/%c conversions, column-of-doubles otherwise.
 // Takes a pre-computed `hasNumericConv` flag so the caller doesn't
 // need to re-walk the format string.
@@ -310,7 +310,7 @@ namespace detail {
 
 void scanfEmit(keel::StringRef input, keel::StringRef fmt,
                const numkit::ops::SizeSpec &sz,
-               keel::usize nargout, keel::MutArrayRef<Value> outs, ScanfOut &r,
+               keel::MutArrayRef<Value> outs, ScanfOut &r,
                keel::Allocator *mr)
 {
     keel::ArenaTemp scratch = keel::get_scratch(mr);
@@ -327,7 +327,7 @@ void scanfEmit(keel::StringRef input, keel::StringRef fmt,
         outs[0] = makeCharMatrix(values.data(), values.size(), sz, mr);
     else
         outs[0] = shapeScanfOutput(values.data(), values.size(), hasNum, mr);
-    if (nargout > 1)
+    if (outs.size() > 1)
         outs[1] = Value::scalar(keel::as<keel::f64>(r.count), mr);
 }
 
@@ -350,7 +350,7 @@ void scanfEmit(keel::StringRef input, keel::StringRef fmt,
 //   %*…               suppress (read but don't emit)
 //   width digits      max chars for %s/%c; ignored for numeric
 //
-// Output type follows MATLAB's rule: if the format contains ANY
+// Output type follows the reference engine's rule: if the format contains ANY
 // numeric conversion, the result is a column vector of doubles
 // (where %s/%c characters become ASCII codes). If the format has
 // only text conversions, the result is a char array with the
@@ -358,7 +358,7 @@ void scanfEmit(keel::StringRef input, keel::StringRef fmt,
 // ════════════════════════════════════════════════════════════════════════
 
 
-void sscanf(keel::ArrayRef<Value> args, keel::usize nargout, keel::MutArrayRef<Value> outs, keel::Allocator *mr)
+void sscanf(keel::ArrayRef<Value> args, keel::MutArrayRef<Value> outs, keel::Allocator *mr)
 {
     if (args.size() < 2 || !args[0].isChar() || !args[1].isChar())
         throw Error("sscanf: requires (str, format [, size])");
@@ -369,11 +369,11 @@ void sscanf(keel::ArrayRef<Value> args, keel::usize nargout, keel::MutArrayRef<V
 
     auto fmt = args[1].toString();
     ScanfOut r{0, 0};
-    scanfEmit(args[0].toString(), fmt, sz, nargout, outs, r, mr);
+    scanfEmit(args[0].toString(), fmt, sz, outs, r, mr);
 
-    if (nargout > 2)
+    if (outs.size() > 2)
         outs[2] = Value::fromString("", mr); // errmsg — always empty for now
-    if (nargout > 3)
+    if (outs.size() > 3)
         outs[3] = Value::scalar(keel::as<keel::f64>(r.bytesConsumed + 1), mr);
 }
 

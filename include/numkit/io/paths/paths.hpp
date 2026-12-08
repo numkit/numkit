@@ -15,9 +15,13 @@
 
 namespace numkit::io {
 
+/// @addtogroup group_iofun
+/// @{
+
 using ::numkit::FsContext;
 
-/// @file
+/// @file paths.hpp
+/// @ingroup group_iofun
 /// @brief Pure path-string manipulation + host temp-area access.
 ///
 /// `filesep` / `fullfile` / `fileparts` are path-string ops; `tempdir`
@@ -32,7 +36,7 @@ using ::numkit::FsContext;
 /// @param mr  Memory resource (nullptr → process default).
 /// @return    `1 × 1` CHAR.
 /// @see fullfile
-Value filesep(keel::Allocator *mr = nullptr);
+[[nodiscard]] Value filesep(keel::Allocator *mr = nullptr);
 
 /// @brief Concatenate path segments (`p = fullfile(parts)`).
 ///
@@ -44,9 +48,13 @@ Value filesep(keel::Allocator *mr = nullptr);
 /// @param mr     Memory resource (nullptr → process default).
 /// @return       CHAR path.
 /// @see filesep, fileparts
-Value fullfile(keel::ArrayRef<keel::String> parts,
+[[nodiscard]] Value fullfile(keel::ArrayRef<keel::String> parts,
                keel::Allocator *mr = nullptr);
-Value fullfile(keel::ArrayRef<keel::StringRef> parts,
+/// @brief Overload accepting non-owning string slices (`p = fullfile(parts)`).
+/// @param parts  Path segments to join.
+/// @param mr     Memory resource (nullptr → process default).
+/// @return       CHAR path.
+[[nodiscard]] Value fullfile(keel::ArrayRef<keel::StringRef> parts,
                keel::Allocator *mr = nullptr);
 
 /// @brief Split a path into folder / name / ext
@@ -70,7 +78,7 @@ fileparts(keel::StringRef path,
 /// @param mr      Memory resource (nullptr → process default).
 /// @return        CHAR path.
 /// @see tempname
-Value tempdir(FsContext &fs, keel::Allocator *mr = nullptr);
+[[nodiscard]] Value tempdir(FsContext &fs, keel::Allocator *mr = nullptr);
 
 /// @brief Unique temp file path (`p = tempname()`).
 ///
@@ -82,6 +90,7 @@ Value tempdir(FsContext &fs, keel::Allocator *mr = nullptr);
 /// @param mr      Memory resource (nullptr → process default).
 /// @return        CHAR path.
 /// @see tempdir
-Value tempname(FsContext &fs, keel::Allocator *mr = nullptr);
+[[nodiscard]] Value tempname(FsContext &fs, keel::Allocator *mr = nullptr);
 
+/// @}
 } // namespace numkit::io

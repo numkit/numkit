@@ -17,8 +17,8 @@
 namespace numkit::runtime {
 
 // ════════════════════════════════════════════════════════════════════════
-// setenv / getenv — MATLAB-compatible process-environment access.
-// Session-scoped (does not persist across restarts), same as MATLAB.
+// setenv / getenv — process-environment access.
+// Session-scoped (does not persist across restarts).
 //
 //   setenv(name)           → set name to empty string
 //   setenv(name, value)    → set name to value
@@ -56,11 +56,11 @@ Value getenv(keel::ArrayRef<Value> args, keel::Allocator *mr)
 
 namespace detail {
 
-void setenv_reg(keel::ArrayRef<Value> args, keel::usize nargout, keel::MutArrayRef<Value> outs, CallContext &ctx)
+void rt_setenv(keel::ArrayRef<Value> args, keel::usize nargout, keel::MutArrayRef<Value> outs, CallContext &ctx)
 {
     (void)nargout;
     (void)outs;
-    if (args.empty() || (!args[0].isChar() && !args[0].isString()))
+    if (args.empty() || !args[0].isText())
         throw Error("setenv: first argument must be a variable name");
     keel::String name = args[0].toString();
     if (name.empty())
@@ -69,23 +69,23 @@ void setenv_reg(keel::ArrayRef<Value> args, keel::usize nargout, keel::MutArrayR
         throw Error("setenv: variable name cannot contain '='");
     keel::String value;
     if (args.size() >= 2) {
-        if (!args[1].isChar() && !args[1].isString())
+        if (!args[1].isText())
             throw Error("setenv: value must be a char array");
         value = args[1].toString();
     }
     coreEngine(ctx).setEnvVar(name.as_ref(), value.as_ref());
 }
 
-void getenv_reg(keel::ArrayRef<Value> args, keel::usize nargout, keel::MutArrayRef<Value> outs, CallContext &ctx)
+void rt_getenv(keel::ArrayRef<Value> args, keel::usize nargout, keel::MutArrayRef<Value> outs, CallContext &ctx)
 {
     (void)nargout;
-    if (args.empty() || (!args[0].isChar() && !args[0].isString()))
+    if (args.empty() || !args[0].isText())
         throw Error("getenv: argument must be a variable name");
     outs[0] = Value::fromString(coreEngine(ctx).getEnvVar(args[0].toString().as_ref()).as_ref(),
                                 ctx.engine->allocator());
 }
 
-void loadmodule_reg(keel::ArrayRef<Value> args, keel::usize nargout, keel::MutArrayRef<Value> outs, CallContext &ctx)
+void rt_loadmodule(keel::ArrayRef<Value> args, keel::usize nargout, keel::MutArrayRef<Value> outs, CallContext &ctx)
 {
     if (args.empty() || !args[0].isChar())
         throw Error("loadmodule: first argument must be a module path or library name");
@@ -102,7 +102,7 @@ void loadmodule_reg(keel::ArrayRef<Value> args, keel::usize nargout, keel::MutAr
     }
 }
 
-void loadedmodules_reg(keel::ArrayRef<Value> args, keel::usize nargout, keel::MutArrayRef<Value> outs, CallContext &ctx)
+void rt_loadedmodules(keel::ArrayRef<Value> args, keel::usize nargout, keel::MutArrayRef<Value> outs, CallContext &ctx)
 {
     (void)args;
     (void)nargout;
@@ -118,10 +118,10 @@ void loadedmodules_reg(keel::ArrayRef<Value> args, keel::usize nargout, keel::Mu
 
 void registerEnvRuntime(Engine &engine)
 {
-    engine.registerFunction("setenv", &detail::setenv_reg);
-    engine.registerFunction("getenv", &detail::getenv_reg);
-    engine.registerFunction("loadmodule", &detail::loadmodule_reg);
-    engine.registerFunction("loadedmodules", &detail::loadedmodules_reg);
+    engine.registerFunction("setenv", &detail::rt_setenv);
+    engine.registerFunction("getenv", &detail::rt_getenv);
+    engine.registerFunction("loadmodule", &detail::rt_loadmodule);
+    engine.registerFunction("loadedmodules", &detail::rt_loadedmodules);
 }
 
 } // namespace numkit::runtime

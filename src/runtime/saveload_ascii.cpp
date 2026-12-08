@@ -57,7 +57,7 @@ void saveAscii(Engine &engine, Environment &env,
 
 void loadAscii(Engine &engine, Environment &env,
                keel::StringRef filename,
-               keel::usize nargout, keel::MutArrayRef<Value> outs)
+               keel::MutArrayRef<Value> outs)
 {
     keel::Allocator *mr = engine.allocator();
     auto resolved = engine.resolvePath(filename);
@@ -69,7 +69,7 @@ void loadAscii(Engine &engine, Environment &env,
     }
 
     // Parse each non-empty, non-comment line as whitespace-separated
-    // doubles. MATLAB ignores '%' and '#' line comments.
+    // doubles. Ignores '%' and '#' line comments.
     keel::ArenaTemp scratch = keel::get_scratch(mr);
     keel::Array<keel::Array<keel::f64>> rows(scratch.allocator());
     keel::String line(scratch.allocator());
@@ -124,12 +124,12 @@ void loadAscii(Engine &engine, Environment &env,
                 data[c * nrows + r] = rows[r][c];
     }
 
-    if (nargout > 0) {
+    if (!outs.empty()) {
         outs[0] = keel::move(M);
         return;
     }
 
-    // No LHS — MATLAB assigns to a variable named after the file's
+    // No LHS — assign to a variable named after the file's
     // stem (basename without directory and extension).
     keel::StringRef stem = filename;
     for (keel::usize i = stem.size(); i > 0; --i) {

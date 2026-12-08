@@ -26,7 +26,7 @@ inline void appendRepeat(keel::String &out, keel::usize count, char ch)
 }
 
 // Apply a %s conversion spec (flags / width / precision) to a string value,
-// matching MATLAB/C printf semantics: precision caps the number of characters
+// matching reference-engine/C printf semantics: precision caps the number of characters
 // emitted, width right-justifies (or left-justifies with the '-' flag) by
 // padding with spaces. Length modifiers (l/h) are ignored. Done manually
 // rather than via snprintf to avoid passing user-controlled format strings.
@@ -73,7 +73,7 @@ keel::StringRef specBody(keel::StringRef spec)
     return spec.substr(0, len);
 }
 
-// Format a non-finite value the way MATLAB does: Inf / -Inf / NaN (capital),
+// Format a non-finite value the way the reference engine does: Inf / -Inf / NaN (capital),
 // honouring the field width and the '+'/' ' sign flags (only on +Inf; NaN
 // never takes a sign). Precision is ignored. Used for both float (%f/%e/%g)
 // and integer (%d/...) conversions.
@@ -109,7 +109,7 @@ void formatNonFinite(keel::StringRef spec, keel::f64 v, keel::String &out)
     }
 }
 
-// Format an integer conversion (%d/%i/%u/%o/%x/%X). MATLAB semantics:
+// Format an integer conversion (%d/%i/%u/%o/%x/%X). Reference-engine semantics:
 //   - a finite whole number prints as an integer;
 //   - a non-integer value falls back to %e, keeping flags/width/precision
 //     (e.g. sprintf('%d',3.7) -> '3.700000e+00', sprintf('%.2d',3.7) ->
@@ -152,7 +152,7 @@ void formatIntegerConv(keel::StringRef spec, char type, keel::f64 v, keel::Strin
         return;
     }
 
-    // Non-integer → %e fallback (MATLAB overrides the integer conversion).
+    // Non-integer → %e fallback (the reference engine overrides the integer conversion).
     fmtStr.push_back('e');
     std::snprintf(buf, sizeof(buf), fmtStr.c_str(), v);
     out.append(buf);
@@ -220,11 +220,11 @@ keel::String formatOnce(keel::StringRef fmt, keel::ArrayRef<Value> args, keel::u
             char type = fmt[i];
             // The verbatim spec text (before any '*' splicing), emitted as a
             // literal when this conversion runs out of arguments and the
-            // caller asked for that behaviour (MATLAB compose short chunks).
+            // caller asked for that behaviour (reference-engine compose short chunks).
             const keel::StringRef literalSpec = fmt.substr(start, i - start + 1);
 
             // Resolve C-style '*' field width / precision taken from the
-            // argument list (MATLAB supports this: sprintf('%*.*f',8,2,pi)).
+            // argument list (the reference engine supports this: sprintf('%*.*f',8,2,pi)).
             // Each '*' consumes one numeric arg, in order (width then
             // precision), BEFORE the conversion consumes its value arg. We
             // splice the concrete integer into the spec so the downstream
@@ -243,10 +243,9 @@ keel::String formatOnce(keel::StringRef fmt, keel::ArrayRef<Value> args, keel::u
             }
 
             if (type == 's') {
-                // MATLAB %s accepts both char arrays and string scalars, and
+                // Reference-engine %s accepts both char arrays and string scalars, and
                 // honours width / precision in the spec (e.g. %5s, %-5s, %.1s).
-                if (ai < args.size()
-                    && (args[ai].isChar() || args[ai].isString()))
+                if (ai < args.size() && args[ai].isText())
                     applyStringSpec(spec.as_ref(), args[ai].toString(), out);
                 else if (literalWhenShort && ai >= args.size())
                     out.append(literalSpec);
@@ -274,7 +273,7 @@ keel::String formatOnce(keel::StringRef fmt, keel::ArrayRef<Value> args, keel::u
                 if (ai < args.size()) {
                     const keel::f64 v = args[ai].toScalar();
                     if (!keel::is_finite(v)) {
-                        // MATLAB prints Inf / -Inf / NaN (capitalised) rather
+                        // The reference engine prints Inf / -Inf / NaN (capitalised) rather
                         // than the C library's lowercase inf/nan.
                         formatNonFinite(spec.as_ref(), v, out);
                     } else {
@@ -333,7 +332,7 @@ keel::String formatCyclic(keel::StringRef fmt, keel::ArrayRef<Value> args, keel:
     stream.reserve(args.size() > argStart ? args.size() - argStart : 0);
     for (keel::usize i = argStart; i < args.size(); ++i) {
         const Value &a = args[i];
-        // A string array supplies one argument per element (MATLAB cycles
+        // A string array supplies one argument per element (the reference engine cycles
         // the format over them, like a numeric array). A char array is a
         // single atomic %s argument, so it is NOT expanded here.
         if (a.isString()) {
@@ -343,7 +342,7 @@ keel::String formatCyclic(keel::StringRef fmt, keel::ArrayRef<Value> args, keel:
             continue;
         }
         if (a.isChar() || a.isScalar()) {
-            // MATLAB uses the REAL part of a complex argument for every numeric
+            // The reference engine uses the REAL part of a complex argument for every numeric
             // conversion (sprintf('%g',1+2i) -> "1"); the imaginary part is
             // discarded. Push the real part so formatOnce's toScalar succeeds.
             if (a.type() == ValueType::COMPLEX)

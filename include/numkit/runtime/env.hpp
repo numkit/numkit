@@ -17,7 +17,7 @@ namespace numkit::runtime {
 
 void registerEnvRuntime(Engine &engine);
 
-/// @file
+/// @file env.hpp
 /// @ingroup group_iofun
 /// @brief Process-environment builtins.
 ///
@@ -43,7 +43,7 @@ void setenv(keel::ArrayRef<Value> args);
 ///              the variable is unset.
 /// @throws Error  Bad argument type or count
 ///                (`m:getenv:nargin` / `m:getenv:badArg`).
-Value getenv(keel::ArrayRef<Value> args, keel::Allocator *mr = nullptr);
+[[nodiscard]] Value getenv(keel::ArrayRef<Value> args, keel::Allocator *mr = nullptr);
 
 
 /// @}

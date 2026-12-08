@@ -49,7 +49,7 @@ Value structure(keel::ArrayRef<Value> nameValuePairs, keel::Allocator *mr)
     bool hasNonScalarCell = false;
     for (keel::usize i = 0; i + 1 < nameValuePairs.size(); i += 2) {
         const Value &name = nameValuePairs[i];
-        if (!name.isChar() && !name.isString())
+        if (!name.isText())
             throw Error("struct: field names must be char arrays", 0, 0, "struct", "",
                          "numkit:struct:invalidFieldName");
         const Value &v = nameValuePairs[i + 1];
@@ -257,7 +257,7 @@ Value orderfields(const Value &s, keel::Allocator *mr)
         throw Error("orderfields requires a struct", 0, 0, "orderfields", "",
                      "numkit:orderfields:notStruct");
     // BUG #15 follow-up: orderfields explicitly sorts alphabetically
-    // (MATLAB documented behaviour). Now that fieldOrder defaults to
+    // (documented reference behaviour). Now that fieldOrder defaults to
     // insertion order, build a copy with the order tracker re-sorted.
     Value out = s;
     if (out.isStructArray() ? out.numel() > 0 : true) {
@@ -293,7 +293,7 @@ Value orderfields(const Value &s, keel::Allocator *mr)
 }
 
 // orderfields(S, NAMES) — reorder S's fields to the order given by the
-// cell array NAMES (MATLAB's 2-arg form). Provided names that exist are
+// cell array NAMES (2-arg form). Provided names that exist are
 // placed first in the given order; any existing field not listed is
 // appended (never drop data). Used by the Variable Editor's rename to
 // keep a renamed field in its original slot.
@@ -416,12 +416,12 @@ Value cell2struct(const Value &c, const Value &fields, keel::Allocator *mr)
 
 namespace detail {
 
-void struct_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs, CallContext &ctx)
+void rt_struct(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs, CallContext &ctx)
 {
     outs[0] = structure(args, ctx.engine->allocator());
 }
 
-void fieldnames_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs, CallContext &ctx)
+void rt_fieldnames(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs, CallContext &ctx)
 {
     if (args.empty())
         throw Error("fieldnames: requires 1 argument", 0, 0, "fieldnames", "",
@@ -429,7 +429,7 @@ void fieldnames_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<V
     outs[0] = fieldnames(args[0], ctx.engine->allocator());
 }
 
-void isfield_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs, CallContext &ctx)
+void rt_isfield(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs, CallContext &ctx)
 {
     if (args.size() < 2)
         throw Error("isfield requires 2 arguments", 0, 0, "isfield", "",
@@ -437,7 +437,7 @@ void isfield_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Valu
     outs[0] = isfield(args[0], args[1], ctx.engine->allocator());
 }
 
-void rmfield_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs, CallContext &ctx)
+void rt_rmfield(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs, CallContext &ctx)
 {
     if (args.size() < 2)
         throw Error("rmfield requires 2 arguments", 0, 0, "rmfield", "",
@@ -510,7 +510,7 @@ struct StructfunCallbackBuiltin : CallbackBuiltin
     }
 };
 
-void structfun_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs, CallContext &ctx)
+void rt_structfun(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs, CallContext &ctx)
 {
     if (args.size() < 2)
         throw Error("structfun: requires at least 2 arguments (fn, S)",
@@ -543,7 +543,7 @@ void structfun_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Va
     }
 }
 
-void getfield_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs, CallContext &ctx)
+void rt_getfield(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs, CallContext &ctx)
 {
     if (args.size() < 2)
         throw Error("getfield requires (S, name)",
@@ -573,7 +573,7 @@ void getfield_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Val
     outs[0] = keel::move(cur);
 }
 
-void setfield_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs, CallContext &ctx)
+void rt_setfield(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs, CallContext &ctx)
 {
     if (args.size() < 3)
         throw Error("setfield requires (S, name, value)",
@@ -581,7 +581,7 @@ void setfield_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Val
     outs[0] = setfield(args[0], args[1], args[2], ctx.engine->allocator());
 }
 
-void orderfields_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs, CallContext &ctx)
+void rt_orderfields(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs, CallContext &ctx)
 {
     if (args.empty())
         throw Error("orderfields requires 1 argument",
@@ -593,7 +593,7 @@ void orderfields_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<
         outs[0] = orderfields(args[0], ctx.engine->allocator());
 }
 
-void struct2cell_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs, CallContext &ctx)
+void rt_struct2cell(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs, CallContext &ctx)
 {
     if (args.empty())
         throw Error("struct2cell requires 1 argument",
@@ -601,7 +601,7 @@ void struct2cell_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<
     outs[0] = struct2cell(args[0], ctx.engine->allocator());
 }
 
-void cell2struct_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs, CallContext &ctx)
+void rt_cell2struct(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs, CallContext &ctx)
 {
     if (args.size() < 2)
         throw Error("cell2struct requires (C, fields)",
@@ -619,16 +619,16 @@ void registerStructfunCallbackBuiltin(Engine &engine)
 
 void registerStructuresRuntime(Engine &engine)
 {
-    engine.registerFunction("struct",      &detail::struct_reg);
-    engine.registerFunction("fieldnames",  &detail::fieldnames_reg);
-    engine.registerFunction("isfield",     &detail::isfield_reg);
-    engine.registerFunction("rmfield",     &detail::rmfield_reg);
-    engine.registerFunction("structfun",   &detail::structfun_reg);
-    engine.registerFunction("getfield",    &detail::getfield_reg);
-    engine.registerFunction("setfield",    &detail::setfield_reg);
-    engine.registerFunction("orderfields", &detail::orderfields_reg);
-    engine.registerFunction("struct2cell", &detail::struct2cell_reg);
-    engine.registerFunction("cell2struct", &detail::cell2struct_reg);
+    engine.registerFunction("struct",      &detail::rt_struct);
+    engine.registerFunction("fieldnames",  &detail::rt_fieldnames);
+    engine.registerFunction("isfield",     &detail::rt_isfield);
+    engine.registerFunction("rmfield",     &detail::rt_rmfield);
+    engine.registerFunction("structfun",   &detail::rt_structfun);
+    engine.registerFunction("getfield",    &detail::rt_getfield);
+    engine.registerFunction("setfield",    &detail::rt_setfield);
+    engine.registerFunction("orderfields", &detail::rt_orderfields);
+    engine.registerFunction("struct2cell", &detail::rt_struct2cell);
+    engine.registerFunction("cell2struct", &detail::rt_cell2struct);
 
     registerStructfunCallbackBuiltin(engine);
 }

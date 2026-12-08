@@ -5,6 +5,7 @@
 #include "table_internal.hpp"
 
 #include <keel/algo.h>
+#include <keel/arena.h>
 #include <keel/array.h>
 #include <keel/core.h>
 #include <keel/format.h>
@@ -38,7 +39,7 @@ bool iequalsTableOpt(keel::StringRef a, const char *b)
 
 bool isKnownTableOption(const Value &v)
 {
-    if ((!v.isChar() && !v.isString()) || v.dims().rows() > 1)
+    if (!v.isText() || v.dims().rows() > 1)
         return false;
     if (v.isString() && v.numel() != 1)
         return false;
@@ -73,7 +74,7 @@ keel::Array<keel::usize> resolveTableSubscript(const Value &sub,
         keel::iota(idx.begin(), idx.end(), keel::usize{0});
         return idx;
     }
-    if (sub.isChar() || sub.isString() || sub.isCell()) {
+    if (sub.isText() || sub.isCell()) {
         auto wanted = TablePayload::extractNames(sub, fn, isColDim ? "VariableNames" : "RowNames");
         keel::Array<keel::usize> idx;
         idx.reserve(wanted.size());
@@ -162,12 +163,14 @@ Value extractBraceArray(const TablePayload *p,
     if (allNumeric) {
         Value out = Value::matrix(nr, totalCols, ValueType::DOUBLE, mr);
         keel::f64 *dst = out.doubleDataMut();
+        keel::ArenaTemp scratch = keel::get_scratch(mr);
         keel::usize colOff = 0;
         for (const auto &s : sliced) {
+            const auto sv = s.viewDouble(scratch);
             keel::usize sc = s.dims().cols();
             for (keel::usize j = 0; j < sc; ++j)
                 for (keel::usize i = 0; i < nr; ++i)
-                    dst[i + (colOff + j) * nr] = s.elemAsDouble(i + j * nr);
+                    dst[i + (colOff + j) * nr] = sv[i + j * nr];
             colOff += sc;
         }
         return out;
@@ -223,10 +226,12 @@ keel::String formatTableCell(const Value &col, keel::usize row)
         return os;
     }
     if (col.isNumeric()) {
+        keel::ArenaTemp scratch = keel::get_scratch();
+        const auto cv = col.viewDouble(scratch);
         keel::String os;
         for (keel::usize j = 0; j < nc; ++j) {
             if (j > 0) os.append("  ");
-            keel::f64 d = col.elemAsDouble(row + j * nr);
+            keel::f64 d = cv[row + j * nr];
             if (keel::is_nan(d)) os.append("NaN");
             else if (keel::is_inf(d)) os.append(d < 0 ? "-Inf" : "Inf");
             else {
@@ -245,8 +250,10 @@ keel::String formatTableCell(const Value &col, keel::usize row)
 keel::i32 compareColumnRows(const Value &col, keel::usize r1, keel::usize r2)
 {
     if (col.isNumeric() || col.isLogical()) {
-        keel::f64 a = col.elemAsDouble(r1);
-        keel::f64 b = col.elemAsDouble(r2);
+        keel::ArenaTemp scratch = keel::get_scratch();
+        const auto cv = col.viewDouble(scratch);
+        keel::f64 a = cv[r1];
+        keel::f64 b = cv[r2];
         if (keel::is_nan(a) && keel::is_nan(b)) return 0;
         if (keel::is_nan(a)) return 1; // NaNs sort last
         if (keel::is_nan(b)) return -1;
@@ -260,7 +267,7 @@ keel::i32 compareColumnRows(const Value &col, keel::usize r1, keel::usize r2)
     if (col.isCell()) {
         const Value &ca = col.cellAt(r1);
         const Value &cb = col.cellAt(r2);
-        if ((ca.isChar() || ca.isString()) && (cb.isChar() || cb.isString())) {
+        if (ca.isText() && cb.isText()) {
             keel::String a = ca.toString();
             keel::String b = cb.toString();
             return a.as_ref() < b.as_ref() ? -1 : (a.as_ref() > b.as_ref() ? 1 : 0);
@@ -306,14 +313,16 @@ void registerTableClasses(Engine &engine)
                 return makeTableValue(keel::move(p), mr);
 
             // Form 1: table('Size', [r, c], 'VariableTypes', {...}, ...)
-            if (args.size() >= 4 && (args[0].isChar() || args[0].isString())
+            if (args.size() >= 4 && args[0].isText()
                 && iequalsTableOpt(args[0].toString(), "Size")) {
                 const Value &szVal = args[1];
                 if (!szVal.isNumeric() || szVal.numel() != 2)
                     throw Error("table: 'Size' must be a 2-element numeric vector [numRows, numVars]",
                                 0, 0, "table", "", "numkit:table:invalidSize");
-                keel::usize nr = keel::as<keel::usize>(keel::max(0.0, keel::round(szVal.elemAsDouble(0))));
-                keel::usize nc = keel::as<keel::usize>(keel::max(0.0, keel::round(szVal.elemAsDouble(1))));
+                keel::ArenaTemp scratch = keel::get_scratch(mr);
+                const auto szD = szVal.viewDouble(scratch);
+                keel::usize nr = keel::as<keel::usize>(keel::max(0.0, keel::round(szD[0])));
+                keel::usize nc = keel::as<keel::usize>(keel::max(0.0, keel::round(szD[1])));
                 p->nrows = nr;
                 keel::Array<keel::String> vtypes(alloc);
                 keel::Array<keel::String> vnames(alloc);
@@ -769,8 +778,8 @@ void registerTableClasses(Engine &engine)
                keel::MutArrayRef<Value> out, CallContext &ctx) {
             const TablePayload *p = tableCst(self);
             auto *mr = ctx.engine->allocator();
-            keel::i32 dim = args.size() >= 1 ? keel::as<keel::i32>(keel::round_i64(args[0].elemAsDouble(0))) : 0;
-            keel::i32 ndims = args.size() >= 2 ? keel::as<keel::i32>(keel::round_i64(args[1].elemAsDouble(0))) : 2;
+            keel::i32 dim = args.size() >= 1 ? keel::as<keel::i32>(keel::round_i64(args[0].toScalar())) : 0;
+            keel::i32 ndims = args.size() >= 2 ? keel::as<keel::i32>(keel::round_i64(args[1].toScalar())) : 2;
             if (ndims == 1 || dim == 0)
                 out[0] = Value::scalar(keel::as<keel::f64>(p->nrows), mr);
             else if (dim == 1)
@@ -851,7 +860,7 @@ void registerTableClasses(Engine &engine)
             const TablePayload *p = tableCst(self);
             auto *mr = ctx.engine->allocator();
             auto *alloc = mr ? mr : keel::default_allocator();
-            keel::usize k = args.empty() ? 8 : keel::as<keel::usize>(keel::max(0.0, args[0].elemAsDouble(0)));
+            keel::usize k = args.empty() ? 8 : keel::as<keel::usize>(keel::max(0.0, args[0].toScalar()));
             keel::usize take = keel::min(k, p->nrows);
             keel::Array<keel::usize> rIdx(alloc);
             rIdx.resize(take);
@@ -873,7 +882,7 @@ void registerTableClasses(Engine &engine)
             const TablePayload *p = tableCst(self);
             auto *mr = ctx.engine->allocator();
             auto *alloc = mr ? mr : keel::default_allocator();
-            keel::usize k = args.empty() ? 8 : keel::as<keel::usize>(keel::max(0.0, args[0].elemAsDouble(0)));
+            keel::usize k = args.empty() ? 8 : keel::as<keel::usize>(keel::max(0.0, args[0].toScalar()));
             keel::usize take = keel::min(k, p->nrows);
             keel::usize start = p->nrows - take;
             keel::Array<keel::usize> rIdx(alloc);
@@ -915,8 +924,10 @@ void registerTableClasses(Engine &engine)
                     keel::f64 mx = -keel::Limits<keel::f64>::infinity();
                     keel::Array<keel::f64> vals(alloc);
                     vals.reserve(col.numel());
+                    keel::ArenaTemp scratch = keel::get_scratch(mr);
+                    const auto cv = col.viewDouble(scratch);
                     for (keel::usize i = 0; i < col.numel(); ++i) {
-                        keel::f64 d = col.elemAsDouble(i);
+                        keel::f64 d = cv[i];
                         if (!keel::is_nan(d)) {
                             mn = keel::min(mn, d);
                             mx = keel::max(mx, d);
@@ -951,7 +962,7 @@ void registerTableClasses(Engine &engine)
             if (args.empty()) {
                 sortCols.resize(p->width());
                 keel::iota(sortCols.begin(), sortCols.end(), keel::usize{0});
-            } else if ((args[0].isChar() || args[0].isString())
+            } else if (args[0].isText()
                        && iequalsTableOpt(args[0].toString(), "RowNames")) {
                 // Sort by rowNames
                 sortCols.clear();
@@ -1036,7 +1047,7 @@ void registerTableClasses(Engine &engine)
                         isDirOnly = true;
                 }
                 if (!isDirOnly) {
-                    if ((args[i].isChar() || args[i].isString())
+                    if (args[i].isText()
                         && iequalsTableOpt(args[i].toString(), "RowNames")) {
                         sortCols.clear();
                     } else {
@@ -1046,7 +1057,7 @@ void registerTableClasses(Engine &engine)
                 }
             }
             if (sortCols.empty() && (args.size() < 2
-                || !((args[1].isChar() || args[1].isString())
+                || !(args[1].isText()
                      && iequalsTableOpt(args[1].toString(), "RowNames")))) {
                 sortCols.resize(p->width());
                 keel::iota(sortCols.begin(), sortCols.end(), keel::usize{0});
@@ -1113,13 +1124,13 @@ void registerTableClasses(Engine &engine)
             keel::Array<keel::usize> checkCols(alloc);
             keel::usize minNumMissing = 1;
             for (keel::usize i = 0; i + 1 < args.size(); i += 2) {
-                if (!args[i].isChar() && !args[i].isString())
+                if (!args[i].isText())
                     continue;
                 keel::String key = args[i].toString();
                 if (iequalsTableOpt(key, "DataVariables")) {
                     checkCols = resolveTableSubscript(args[i + 1], p->width(), p->varNames, true, "rmmissing");
                 } else if (iequalsTableOpt(key, "MinNumMissing")) {
-                    minNumMissing = keel::as<keel::usize>(keel::max(1.0, args[i + 1].elemAsDouble(0)));
+                    minNumMissing = keel::as<keel::usize>(keel::max(1.0, args[i + 1].toScalar()));
                 }
             }
             if (checkCols.empty()) {
@@ -1132,8 +1143,10 @@ void registerTableClasses(Engine &engine)
                 if (r >= nr || nc == 0)
                     return false;
                 if (col.isNumeric()) {
+                    keel::ArenaTemp scratch = keel::get_scratch(mr);
+                    const auto cv = col.viewDouble(scratch);
                     for (keel::usize colC = 0; colC < nc; ++colC)
-                        if (keel::is_nan(col.elemAsDouble(r + colC * nr)))
+                        if (keel::is_nan(cv[r + colC * nr]))
                             return true;
                     return false;
                 }
@@ -1148,7 +1161,7 @@ void registerTableClasses(Engine &engine)
                         const Value &el = col.cellAt(r + colC * nr);
                         if (el.isEmpty())
                             return true;
-                        if ((el.isChar() || el.isString()) && el.toString().empty())
+                        if (el.isText() && el.toString().empty())
                             return true;
                         if (el.isNumeric() && el.isScalar() && keel::is_nan(el.toScalar()))
                             return true;
@@ -1278,6 +1291,8 @@ void registerTableClasses(Engine &engine)
             for (const keel::String &m : methods) {
                 for (keel::usize dc : dataCols) {
                     const Value &col = p->cols[dc];
+                    keel::ArenaTemp scratch = keel::get_scratch(mr);
+                    const auto cv = col.isNumeric() ? col.viewDouble(scratch) : keel::ArrayRef<keel::f64>{};
                     Value statCol = Value::matrix(ng, 1, ValueType::DOUBLE, mr);
                     keel::f64 *dst = statCol.doubleDataMut();
                     for (keel::usize g = 0; g < ng; ++g) {
@@ -1285,8 +1300,8 @@ void registerTableClasses(Engine &engine)
                         keel::Array<keel::f64> vals(alloc);
                         vals.reserve(rows.size());
                         for (keel::usize r : rows) {
-                            if (col.isNumeric() && r < col.numel()) {
-                                keel::f64 v = col.elemAsDouble(r);
+                            if (col.isNumeric() && r < cv.size()) {
+                                keel::f64 v = cv[r];
                                 if (!keel::is_nan(v))
                                     vals.push_back(v);
                             }
@@ -1434,11 +1449,14 @@ void registerTableClasses(Engine &engine)
                         out->cols[j] = keel::move(col);
                     } else {
                         Value col = Value::matrix(totR, nc, ValueType::DOUBLE, mr);
+                        keel::ArenaTemp scratch = keel::get_scratch(mr);
+                        const auto v1 = c1.viewDouble(scratch);
+                        const auto v2 = c2.viewDouble(scratch);
                         for (keel::usize colC = 0; colC < nc; ++colC) {
                             for (keel::usize r = 0; r < nr1; ++r)
-                                col.doubleDataMut()[r + colC * totR] = c1.elemAsDouble(r + colC * nr1);
+                                col.doubleDataMut()[r + colC * totR] = v1[r + colC * nr1];
                             for (keel::usize r = 0; r < nr2; ++r)
-                                col.doubleDataMut()[(nr1 + r) + colC * totR] = c2.elemAsDouble(r + colC * nr2);
+                                col.doubleDataMut()[(nr1 + r) + colC * totR] = v2[r + colC * nr2];
                         }
                         out->cols[j] = keel::move(col);
                     }
@@ -1573,7 +1591,7 @@ void registerTableClasses(Engine &engine)
             if (args.empty())
                 return makeTableValue(keel::move(p), mr);
             keel::usize dataEnd = args.size();
-            while (dataEnd >= 2 && (args[dataEnd - 2].isChar() || args[dataEnd - 2].isString())
+            while (dataEnd >= 2 && args[dataEnd - 2].isText()
                    && (isKnownTableOption(args[dataEnd - 2]) || iequalsTableOpt(args[dataEnd - 2].toString(), "RowTimes"))) {
                 dataEnd -= 2;
             }
@@ -1642,11 +1660,13 @@ void registerTableClasses(Engine &engine)
                 keel::usize nr = p->nrows, nc = p->width();
                 Value tf = Value::matrix(nr, nc, ValueType::LOGICAL, mr);
                 keel::u8 *dst = tf.logicalDataMut();
+                keel::ArenaTemp scratch = keel::get_scratch(mr);
                 for (keel::usize j = 0; j < nc; ++j) {
                     const Value &col = p->cols[j];
+                    const auto cv = col.isNumeric() ? col.viewDouble(scratch) : keel::ArrayRef<keel::f64>{};
                     for (keel::usize i = 0; i < nr; ++i) {
                         bool miss = false;
-                        if (col.isNumeric() && i < col.numel()) miss = keel::is_nan(col.elemAsDouble(i));
+                        if (col.isNumeric() && i < cv.size()) miss = keel::is_nan(cv[i]);
                         else if (col.isString() && i < col.numel()) miss = col.stringElem(i).empty();
                         dst[i + j * nr] = miss ? 1 : 0;
                     }

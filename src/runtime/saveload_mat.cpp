@@ -542,7 +542,7 @@ void saveMat(Engine &engine, Environment &env,
 void loadMat(Engine &engine, Environment &env,
              keel::StringRef filename,
              keel::ArrayRef<keel::String> varnames,
-             keel::usize nargout, keel::MutArrayRef<Value> outs)
+             keel::MutArrayRef<Value> outs)
 {
     keel::Allocator *mr = engine.allocator();
     auto resolved = engine.resolvePath(filename);
@@ -571,7 +571,7 @@ void loadMat(Engine &engine, Environment &env,
     }
 
     Value asStruct;
-    if (nargout > 0) asStruct = Value::structure(mr);
+    if (!outs.empty()) asStruct = Value::structure(mr);
 
     const auto &file = decoded.value();
     for (keel::usize i = 0; i < file.vars.size(); ++i) {
@@ -588,15 +588,15 @@ void loadMat(Engine &engine, Environment &env,
             if (!requested) continue;
         }
         Value val = matArrayToValue(var.value, mr);
-        if (nargout > 0) {
-            if (!outs.empty()) asStruct.setField(0, var.name, keel::move(val));
+        if (!outs.empty()) {
+            asStruct.setField(0, var.name, keel::move(val));
         } else {
             env.set(var.name, val);
             engine.assignToCaller(0, var.name, keel::move(val));
         }
     }
 
-    if (nargout > 0 && !outs.empty()) outs[0] = keel::move(asStruct);
+    if (!outs.empty()) outs[0] = keel::move(asStruct);
 }
 
 } // namespace numkit::runtime

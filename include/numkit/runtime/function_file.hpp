@@ -1,11 +1,11 @@
 // runtime/include/numkit/runtime/function_file.hpp
 //
-// MATLAB `run`/file-execution semantics for FUNCTION files
+// reference engine `run`/file-execution semantics for FUNCTION files
 // (bugs/opened/lang/run-invokes-nullary-function-file.md): a file whose
 // first code construct is a function definition EXECUTES that function
 // when run — a nullary function runs to completion; a function with
 // required inputs is still CALLED and fails with the natural
-// "not enough input arguments" (exactly what MATLAB R2025b does —
+// "not enough input arguments" (exactly what reference engine R2025b does —
 // verified on the fieldtest corpus: extract_firms_data.m).
 //
 // Header-only: shared by the `run` builtin (runtime) and the native CLI

@@ -5,6 +5,7 @@
 #include "table_internal.hpp"
 
 #include <keel/algo.h>
+#include <keel/arena.h>
 #include <keel/array.h>
 #include <keel/compress.h>
 #include <keel/core.h>
@@ -53,7 +54,7 @@ static auto makeValidIdStr = [](keel::StringRef raw) -> keel::String {
     return s;
 };
 
-void makeValidName_reg(keel::ArrayRef<Value> args, keel::usize nargout, keel::MutArrayRef<Value> outs, CallContext &ctx) {
+void rt_makeValidName(keel::ArrayRef<Value> args, keel::usize nargout, keel::MutArrayRef<Value> outs, CallContext &ctx) {
     argcheck::checkNargin(args.size(), 1, 5, "makeValidName");
     auto *mr = ctx.engine->allocator();
     const Value &in = args[0];
@@ -479,7 +480,7 @@ static keel::Array<keel::Array<GridCell>> parseSpreadsheetOrCsvGrid(
     return parseCsvGrid(raw);
 }
 
-void detectImportOptions_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs, CallContext &ctx)
+void rt_detectImportOptions(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs, CallContext &ctx)
 {
     argcheck::checkNargin(args.size(), 1, 15, "detectImportOptions");
     auto *mr = ctx.engine->allocator();
@@ -489,10 +490,10 @@ void detectImportOptions_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutA
     keel::i32 sheetNum = 1;
     bool preserveNames = false;
     for (keel::usize i = 1; i + 1 < args.size(); i += 2) {
-        if (!args[i].isChar() && !args[i].isString()) continue;
+        if (!args[i].isText()) continue;
         keel::String k = args[i].toString();
         if (iequalsTableOpt(k, "Sheet")) {
-            if (args[i + 1].isNumeric()) sheetNum = keel::as<keel::i32>(args[i + 1].elemAsDouble(0));
+            if (args[i + 1].isNumeric()) sheetNum = keel::as<keel::i32>(args[i + 1].toScalar());
             else sheetName = args[i + 1].toString();
         } else if (iequalsTableOpt(k, "VariableNamingRule")) {
             preserveNames = iequalsTableOpt(args[i + 1].toString(), "preserve");
@@ -542,7 +543,7 @@ void detectImportOptions_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutA
     outs[0] = keel::move(opts);
 }
 
-void setvaropts_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs, CallContext &ctx)
+void rt_setvaropts(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs, CallContext &ctx)
 {
     argcheck::checkNargin(args.size(), 3, 15, "setvaropts");
     auto *mr = ctx.engine->allocator();
@@ -555,7 +556,7 @@ void setvaropts_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<V
     if (args.size() % 2 == 0)
         kvStart = 2;
     for (keel::usize i = kvStart; i + 1 < args.size(); i += 2) {
-        if (!args[i].isChar() && !args[i].isString()) continue;
+        if (!args[i].isText()) continue;
         keel::String k = args[i].toString();
         if (iequalsTableOpt(k, "TreatAsMissing")) {
             auto tokens = TablePayload::extractNames(args[i + 1], "setvaropts", "TreatAsMissing");
@@ -568,10 +569,10 @@ void setvaropts_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<V
     outs[0] = keel::move(opts);
 }
 
-void readtable_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs, CallContext &ctx)
+void rt_readtable(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs, CallContext &ctx)
 {
     argcheck::checkNargin(args.size(), 1, 15, "readtable");
-    if (!args[0].isChar() && !args[0].isString())
+    if (!args[0].isText())
         throw Error("readtable: first argument must be a filename",
                     0, 0, "readtable", "", "numkit:readtable:invalidFilename");
     auto *mr = ctx.engine->allocator();
@@ -588,7 +589,7 @@ void readtable_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Va
         if (opts.hasField("Sheet") && !opts.field("Sheet").toString().empty())
             sheetName = opts.field("Sheet").toString();
         if (opts.hasField("SheetNum") && opts.field("SheetNum").isNumeric())
-            sheetNum = keel::as<keel::i32>(opts.field("SheetNum").elemAsDouble(0));
+            sheetNum = keel::as<keel::i32>(opts.field("SheetNum").toScalar());
         if (opts.hasField("PreserveVariableNames") && opts.field("PreserveVariableNames").toBool())
             preserveNames = true;
         if (opts.hasField("VariableNamingRule")
@@ -599,12 +600,12 @@ void readtable_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Va
         kvStart = 2;
     }
     for (keel::usize i = kvStart; i + 1 < args.size(); i += 2) {
-        if (!args[i].isChar() && !args[i].isString())
+        if (!args[i].isText())
             continue;
         keel::String k = args[i].toString();
         if (iequalsTableOpt(k, "Sheet")) {
             if (args[i + 1].isNumeric())
-                sheetNum = keel::as<keel::i32>(args[i + 1].elemAsDouble(0));
+                sheetNum = keel::as<keel::i32>(args[i + 1].toScalar());
             else
                 sheetName = args[i + 1].toString();
         } else if (iequalsTableOpt(k, "VariableNamingRule")) {
@@ -746,6 +747,12 @@ static auto buildXlsxBytes = [](const TablePayload *p) -> keel::String {
         keel::format_into(sh, "<c r=\"{}1\" t=\"s\"><v>{}</v></c>", colLetters(j), si);
     }
     sh.append("</row>");
+    keel::ArenaTemp scratch = keel::get_scratch();
+    keel::Array<keel::ArrayRef<keel::f64>> numCols(nc, scratch.allocator());
+    for (keel::usize j = 0; j < nc; ++j) {
+        if (p->cols[j].isNumeric())
+            numCols[j] = p->cols[j].viewDouble(scratch);
+    }
     for (keel::usize r = 0; r < p->nrows; ++r) {
         keel::usize rowNum = r + 2;
         keel::format_into(sh, "<row r=\"{}\">", rowNum);
@@ -753,7 +760,7 @@ static auto buildXlsxBytes = [](const TablePayload *p) -> keel::String {
             const Value &col = p->cols[j];
             keel::String ref = keel::format("{}{}", colLetters(j), rowNum);
             if (col.isNumeric()) {
-                keel::f64 d = col.elemAsDouble(r);
+                keel::f64 d = numCols[j][r];
                 if (keel::is_finite(d))
                     keel::format_into(sh, "<c r=\"{}\"><v>%.15g</v></c>", ref, d);
             } else {
@@ -761,7 +768,7 @@ static auto buildXlsxBytes = [](const TablePayload *p) -> keel::String {
                 if (col.isString()) sv = col.stringElem(r);
                 else if (col.isCell()) {
                     const Value &el = col.cellAt(r);
-                    if (el.isChar() || el.isString()) sv = el.toString();
+                    if (el.isText()) sv = el.toString();
                 } else sv = formatTableCell(col, r);
                 if (!sv.empty()) {
                     keel::usize si = addShared(sv);
@@ -887,14 +894,14 @@ static auto buildXlsxBytes = [](const TablePayload *p) -> keel::String {
     return zip;
 };
 
-void writetable_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs, CallContext &ctx)
+void rt_writetable(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs, CallContext &ctx)
 {
     argcheck::checkNargin(args.size(), 1, 15, "writetable");
     const TablePayload *p = tableCst(args[0]);
     if (!p)
         throw Error("writetable: first argument must be a table",
                     0, 0, "writetable", "", "numkit:writetable:notATable");
-    keel::String filename = (args.size() >= 2 && (args[1].isChar() || args[1].isString()))
+    keel::String filename = (args.size() >= 2 && args[1].isText())
                           ? args[1].toString()
                           : keel::String::from("table.txt");
     bool isXlsx = filename.size() >= 5
@@ -905,6 +912,12 @@ void writetable_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<V
     } else {
         keel::String os;
         const keel::usize nc = p->width();
+        keel::ArenaTemp scratch = keel::get_scratch(ctx.engine->allocator());
+        keel::Array<keel::ArrayRef<keel::f64>> numCols(nc, scratch.allocator());
+        for (keel::usize j = 0; j < nc; ++j) {
+            if (p->cols[j].isNumeric())
+                numCols[j] = p->cols[j].viewDouble(scratch);
+        }
         for (keel::usize j = 0; j < nc; ++j) {
             if (j > 0) os.push_back(',');
             os.append(p->varNames[j].as_ref());
@@ -915,13 +928,13 @@ void writetable_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<V
                 if (j > 0) os.push_back(',');
                 const Value &col = p->cols[j];
                 if (col.isNumeric()) {
-                    keel::f64 d = col.elemAsDouble(r);
+                    keel::f64 d = numCols[j][r];
                     if (!keel::is_nan(d)) keel::format_into(os, "%.15g", d);
                 } else if (col.isString()) {
                     os.append(col.stringElem(r).as_ref());
                 } else if (col.isCell()) {
                     const Value &el = col.cellAt(r);
-                    if (el.isChar() || el.isString()) os.append(el.toString().as_ref());
+                    if (el.isText()) os.append(el.toString().as_ref());
                     else if (el.isNumeric() && el.isScalar() && !keel::is_nan(el.toScalar()))
                         keel::format_into(os, "%.15g", el.toScalar());
                 } else {
@@ -944,10 +957,10 @@ void writetable_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<V
     outs[0] = Value();
 }
 
-void xlsread_reg(keel::ArrayRef<Value> args, keel::usize nargout, keel::MutArrayRef<Value> outs, CallContext &ctx)
+void rt_xlsread(keel::ArrayRef<Value> args, keel::usize nargout, keel::MutArrayRef<Value> outs, CallContext &ctx)
 {
     argcheck::checkNargin(args.size(), 1, 5, "xlsread");
-    if (!args[0].isChar() && !args[0].isString())
+    if (!args[0].isText())
         throw Error("xlsread: first argument must be a filename",
                     0, 0, "xlsread", "", "numkit:xlsread:invalidFilename");
     auto *mr = ctx.engine->allocator();
@@ -956,8 +969,8 @@ void xlsread_reg(keel::ArrayRef<Value> args, keel::usize nargout, keel::MutArray
     keel::i32 sheetNum = 1;
     if (args.size() >= 2) {
         if (args[1].isNumeric() && !args[1].isEmpty())
-            sheetNum = keel::as<keel::i32>(args[1].elemAsDouble(0));
-        else if (args[1].isChar() || args[1].isString())
+            sheetNum = keel::as<keel::i32>(args[1].toScalar());
+        else if (args[1].isText())
             sheetName = args[1].toString();
     }
     keel::String raw = readRawFileBytes(ctx, filename, "xlsread");
@@ -1030,18 +1043,18 @@ void xlsread_reg(keel::ArrayRef<Value> args, keel::usize nargout, keel::MutArray
 
 void registerTableIo(Engine &engine)
 {
-    engine.registerFunction("matlab.lang", "makeValidName", &makeValidName_reg);
+    engine.registerFunction("matlab.lang", "makeValidName", &rt_makeValidName);
     struct Entry {
         const char *name;
         void (*fn)(keel::ArrayRef<Value>, keel::usize, keel::MutArrayRef<Value>, CallContext &);
     };
     static constexpr Entry kTableIoFns[] = {
-        {"detectImportOptions", &detectImportOptions_reg},
-        {"setvaropts", &setvaropts_reg},
-        {"readtable", &readtable_reg},
-        {"writetable", &writetable_reg},
-        {"xlsread", &xlsread_reg},
-        {"makeValidName", &makeValidName_reg},
+        {"detectImportOptions", &rt_detectImportOptions},
+        {"setvaropts", &rt_setvaropts},
+        {"readtable", &rt_readtable},
+        {"writetable", &rt_writetable},
+        {"xlsread", &rt_xlsread},
+        {"makeValidName", &rt_makeValidName},
     };
     for (const auto &entry : kTableIoFns)
         engine.registerFunction(entry.name, entry.fn);

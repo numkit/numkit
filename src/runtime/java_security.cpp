@@ -4,6 +4,7 @@
 // keel::crypto::Digest (zero JVM dependency; works identically on native
 // and WASM targets).
 
+#include <keel/arena.h>
 #include <keel/array.h>
 #include <keel/core.h>
 #include <keel/crypto/ct.h>
@@ -75,7 +76,7 @@ void extractBytes(const Value &val, keel::Array<keel::u8> &out, const char *call
             out.push_back(keel::as<keel::u8>(src[i]));
         return;
     }
-    if (val.isChar() || val.isString()) {
+    if (val.isText()) {
         const keel::String s = val.toString();
         out.reserve(s.size());
         for (keel::usize i = 0; i < s.size(); ++i)
@@ -84,9 +85,11 @@ void extractBytes(const Value &val, keel::Array<keel::u8> &out, const char *call
     }
     if (val.isNumeric() || val.isLogical()) {
         const keel::usize n = val.numel();
+        keel::ArenaTemp scratch = keel::get_scratch();
+        const auto dv = val.viewDouble(scratch);
         out.reserve(n);
         for (keel::usize i = 0; i < n; ++i) {
-            const keel::i64 v = keel::as<keel::i64>(val.elemAsDouble(i));
+            const keel::i64 v = keel::as<keel::i64>(dv[i]);
             out.push_back(keel::as<keel::u8>(v & 0xFF));
         }
         return;
@@ -111,14 +114,14 @@ Value finalizeToInt8Column(keel::crypto::Digest &d, keel::Allocator *mr)
     return out;
 }
 
-void messageDigestGetInstance_reg(keel::ArrayRef<Value> args,
+void rt_messageDigestGetInstance(keel::ArrayRef<Value> args,
                                   keel::usize nargout,
                                   keel::MutArrayRef<Value> outs,
                                   CallContext &ctx)
 {
     (void)nargout;
     argcheck::checkNargin(args.size(), 1, 2, "java.security.MessageDigest.getInstance");
-    if (!args[0].isChar() && !args[0].isString()) {
+    if (!args[0].isText()) {
         throw Error("java.security.MessageDigest.getInstance: algorithm name must be a char vector or string",
                     0, 0, "java.security.MessageDigest.getInstance", "",
                     "nk:MessageDigest:invalidAlgorithmType");
@@ -136,7 +139,7 @@ void messageDigestGetInstance_reg(keel::ArrayRef<Value> args,
     outs[0] = makeMessageDigestObject(*d, ctx.engine->allocator());
 }
 
-void messageDigestIsEqual_reg(keel::ArrayRef<Value> args,
+void rt_messageDigestIsEqual(keel::ArrayRef<Value> args,
                               keel::usize nargout,
                               keel::MutArrayRef<Value> outs,
                               CallContext &ctx)
@@ -277,9 +280,9 @@ void registerJavaSecurityRuntime(Engine &engine)
     // Register static methods under the exact fully-qualified dotted names
     // without polluting the unqualified global namespace.
     engine.registerFunction("java.security.MessageDigest.getInstance",
-                            &messageDigestGetInstance_reg);
+                            &rt_messageDigestGetInstance);
     engine.registerFunction("java.security.MessageDigest.isEqual",
-                            &messageDigestIsEqual_reg);
+                            &rt_messageDigestIsEqual);
 }
 
 } // namespace numkit::runtime

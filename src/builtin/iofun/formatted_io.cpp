@@ -35,14 +35,14 @@ keel::i32 fprintf(std::FILE *stream, keel::StringRef fmt, keel::ArrayRef<Value> 
 Value sscanf(keel::StringRef str, keel::StringRef fmt, keel::Allocator *mr) {
     Value args[2] = { Value::fromString(str, mr), Value::fromString(fmt, mr) };
     Value out;
-    numkit::builtin::sscanf(keel::ArrayRef<Value>(args, 2), 1, keel::MutArrayRef<Value>(&out, 1), mr);
+    numkit::builtin::sscanf(keel::ArrayRef<Value>(args, 2), keel::MutArrayRef<Value>(&out, 1), mr);
     return out;
 }
 
 Value textscan(keel::StringRef str, keel::StringRef fmt, keel::Allocator *mr) {
     Value args[2] = { Value::fromString(str, mr), Value::fromString(fmt, mr) };
     Value out;
-    numkit::builtin::sscanf(keel::ArrayRef<Value>(args, 2), 1, keel::MutArrayRef<Value>(&out, 1), mr);
+    numkit::builtin::sscanf(keel::ArrayRef<Value>(args, 2), keel::MutArrayRef<Value>(&out, 1), mr);
     return out;
 }
 

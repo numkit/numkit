@@ -146,12 +146,14 @@ Value num2hex(const Value &x, keel::Allocator *mr)
     if (n == 0) return Value::matrix(0, keel::as<keel::usize>(W), ValueType::CHAR, mr);
 
     // numel × W CHAR matrix, one row per element (column-major order).
+    keel::ArenaTemp scratch = keel::get_scratch(mr);
+    const auto xv = x.viewDouble(scratch);
     Value m = Value::matrix(n, keel::as<keel::usize>(W), ValueType::CHAR, mr);
     char *dst = static_cast<char *>(m.rawDataMut());
     char buf[24];
     static constexpr char kHexDigits[] = "0123456789abcdef";
     for (keel::usize i = 0; i < n; ++i) {
-        const keel::f64 v = x.elemAsDouble(i);
+        const keel::f64 v = xv[i];
         if (single) {
             const keel::f32 f = keel::as<keel::f32>(v);
             const keel::u32 bits = keel::bit_cast<keel::u32>(f);
@@ -215,21 +217,21 @@ Value rat(const Value &x, keel::f64 tol, keel::Allocator *mr)
     return Value::fromString(buildCFString(exp), mr);
 }
 
-// rats — fixed-width formatted ratio. MATLAB renders each element as
+// rats — fixed-width formatted ratio. The reference engine renders each element as
 // `numerator/denominator` and pads to `len` characters per element.
-// Default len = 13 per the MATLAB doc, BUT the rendered field is actually
-// `len + 1` characters wide — MATLAB reserves one extra column for a
+// Default len = 13 per the reference-engine doc, BUT the rendered field is actually
+// `len + 1` characters wide — the reference engine reserves one extra column for a
 // leading sign on negative values (kept as space when positive). Field
-// width = len + 1 here matches `strlength(rats(0.5))` = 14 in MATLAB R2025b.
-// For a vector input MATLAB concatenates the per-element fields into one
+// width = len + 1 here matches `strlength(rats(0.5))` = 14 in the reference engine.
+// For a vector input the reference engine concatenates the per-element fields into one
 // big string row.
 Value rats(const Value &x, keel::i32 len, keel::Allocator *mr)
 {
     if (len <= 0) len = 13;
-    const keel::i32 field_width = len + 1;  // MATLAB reserves 1 col for leading sign
+    const keel::i32 field_width = len + 1;  // reference engine reserves 1 col for leading sign
     const keel::usize n = x.numel();
 
-    // Layout per MATLAB R2025b: numerator is right-justified in the first
+    // Layout per reference engine: numerator is right-justified in the first
     // half of the field (cols 1..field_width/2), '/' sits at the boundary
     // (col field_width/2 + 1), denominator is left-justified in the second
     // half. Empirically: rats(0.5) → '      1/2     ' (numer at col 7,
@@ -277,15 +279,17 @@ Value rats(const Value &x, keel::i32 len, keel::Allocator *mr)
     }
 
     // Vector: concatenate per-element fields end-to-end (one row).
+    keel::ArenaTemp scratch = keel::get_scratch(mr);
+    const auto xv = x.viewDouble(scratch);
     keel::String out;
     out.reserve(n * keel::as<keel::usize>(field_width));
     for (keel::usize i = 0; i < n; ++i)
-        appendOne(out, x.elemAsDouble(i));
+        appendOne(out, xv[i]);
     return Value::fromString(out, mr);
 }
 
 // Single-string literal replacement: replace every non-overlapping occurrence
-// of `op` in `r0` with `np`. Empty `op` is a no-op (matches MATLAB).
+// of `op` in `r0` with `np`. Empty `op` is a no-op (matches reference engine).
 static keel::String strrepOne(keel::StringRef r0, keel::StringRef op,
                               keel::StringRef np)
 {
@@ -320,7 +324,7 @@ Value strrep(const Value &s, const Value &oldPat, const Value &newPat, keel::All
         return Value::fromString(r, p);
     }
 
-    // Cell-aware path (MATLAB: any cell-array argument => cell output). Cell
+    // Cell-aware path (reference engine: any cell-array argument => cell output). Cell
     // operands must share a common size, or be scalar (1x1) and broadcast;
     // non-cell char/string arguments broadcast to every element. The result
     // is a cell of char vectors shaped like the non-scalar cell operand.
@@ -386,16 +390,16 @@ Value endsWith(const Value &s, const Value &suffix, bool ignoreCase, keel::Alloc
 
 Value compose(const Value &fmt, const Value &x, keel::Allocator *mr)
 {
-    if (!fmt.isChar() && !fmt.isString())
+    if (!fmt.isText())
         throw Error("compose: format must be a char or string",
                      0, 0, "compose", "", "numkit:compose:badFmt");
     const keel::StringRef fmtRef = fmt.asStringRef();
-    // MATLAB: the output class mirrors the FORMAT class — a string format
+    // Reference engine: the output class mirrors the FORMAT class — a string format
     // yields a string array, a char format yields a cell of char vectors.
     const bool wantString = fmt.isString();
 
     // M = number of value-consuming conversion specs in one pass of the
-    // format. MATLAB applies the format repeatedly across each ROW of x,
+    // format. The reference engine applies the format repeatedly across each ROW of x,
     // consuming M values per output element, so an R×C input yields an
     // R×ceil(C/M) result. A short trailing chunk leaves the unfilled specs
     // as literal text (e.g. compose('%d-%d',[1 2 3]) -> "1-2","3-%d").
@@ -421,6 +425,8 @@ Value compose(const Value &fmt, const Value &x, keel::Allocator *mr)
     Value result = buildResult(R, outCols);
 
     keel::ArenaTemp scratch = keel::get_scratch(mr);
+    const keel::ArrayRef<keel::f64> xdv =
+        x.isNumeric() ? x.viewDouble(scratch) : keel::ArrayRef<keel::f64>{};
     keel::Array<Value> chunk(scratch.allocator());
     chunk.reserve(M);
     for (keel::usize r = 0; r < R; ++r) {
@@ -430,7 +436,9 @@ Value compose(const Value &fmt, const Value &x, keel::Allocator *mr)
                 const keel::usize col = j * M + k;
                 if (col >= C) break;  // short trailing chunk
                 // Column-major linear index of x(r, col).
-                chunk.push_back(elemScalar(x, col * R + r, mr));
+                const keel::usize idx = col * R + r;
+                chunk.push_back(x.isNumeric() ? Value::scalar(xdv[idx], mr)
+                                              : elemScalar(x, idx, mr));
             }
             const keel::String s =
                 formatOnce(fmtRef, {chunk.data(), chunk.size()}, 0,
@@ -508,7 +516,7 @@ Value split(const Value &s, const Value &delim, keel::Allocator *mr)
     keel::Array<keel::StringRef> parts(scratch.allocator());
     splitKeepEmpty(sRef, dRef, parts);
 
-    // MATLAB: a STRING input yields a string-array result; a char or cellstr
+    // Reference engine: a STRING input yields a string-array result; a char or cellstr
     // input yields a cell array of character vectors. The values and shape
     // (an N×1 column) are identical either way — only the container differs.
     if (s.isString()) {

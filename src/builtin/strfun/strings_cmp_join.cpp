@@ -245,7 +245,7 @@ Value strfind(const Value &s, const Value &pat, keel::Allocator *mr)
 {
     const keel::StringRef pp = pat.asStringRef();
     // A cell / non-scalar string array source -> same-shape CELL of index
-    // vectors (MATLAB); a scalar char / string -> a 1×k DOUBLE row vector.
+    // vectors (reference engine); a scalar char / string -> a 1×k DOUBLE row vector.
     if (s.isCell() || (s.isString() && !s.isScalar())) {
         const keel::usize r = keel::as<keel::usize>(s.dims().rows());
         const keel::usize c = keel::as<keel::usize>(s.dims().cols());
@@ -271,7 +271,7 @@ Value strjoin(const Value &c, const Value &delim, keel::Allocator *mr)
     const keel::usize n = c.numel();
     keel::String out;
     if (delim.isCell()) {
-        // MATLAB R2025b: a cell array of numel(C)-1 delimiters, interleaved
+        // Reference engine: a cell array of numel(C)-1 delimiters, interleaved
         // between consecutive elements: strjoin({'a','b','c'},{', ',' and '})
         // -> 'a, b and c'.
         const keel::usize nd = delim.numel();

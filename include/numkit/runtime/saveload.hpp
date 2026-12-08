@@ -16,7 +16,7 @@ class Environment;
 
 namespace numkit::runtime {
 
-/// @file
+/// @file saveload.hpp
 /// @ingroup group_iofun
 /// @brief Workspace persistence — `save` / `load` (ASCII + matio v5 .mat).
 ///
@@ -28,8 +28,8 @@ namespace numkit::runtime {
 /// lookup / assignment).
 ///
 /// `load`'s no-LHS branch writes into `Environment` using a
-/// stem-derived var name; the `(nargout, outs)` pair lets the same
-/// entry point serve both forms.
+/// stem-derived var name; passing an empty `outs` slice invokes the
+/// no-LHS form, whereas a non-empty `outs` returns the loaded struct in `outs[0]`.
 
 /// @brief Save workspace variables to an ASCII file
 /// (`save filename var1 var2 ...`).
@@ -58,13 +58,11 @@ void save(Engine &engine, Environment &env, keel::ArrayRef<Value> args);
 /// @param engine   Engine context (VFS).
 /// @param env      Variable environment to assign into.
 /// @param args     `(filename [, var1, var2, …])`.
-/// @param nargout  Number of requested outputs (0 = assign into
-///                 `env`, 1 = return struct).
-/// @param outs     Output slot for the struct form.
+/// @param outs     Empty for command form (assign into `env`), or 1+ slot for struct return.
 /// @throws Error   On VFS failure, parse failure, or unknown variable.
 /// @see save
 void load(Engine &engine, Environment &env, keel::ArrayRef<Value> args,
-          keel::usize nargout, keel::MutArrayRef<Value> outs);
+          keel::MutArrayRef<Value> outs);
 
 
 /// @}

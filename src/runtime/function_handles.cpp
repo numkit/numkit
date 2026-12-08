@@ -26,12 +26,12 @@ namespace numkit::runtime {
 namespace {
 
 // str2func('name') — create a function handle by name or anonymous source.
-void str2func_reg(keel::ArrayRef<Value> args, keel::usize /*nargout*/,
-                  keel::MutArrayRef<Value> outs, CallContext &ctx)
+void rt_str2func(keel::ArrayRef<Value> args, keel::usize /*nargout*/,
+                 keel::MutArrayRef<Value> outs, CallContext &ctx)
 {
     if (args.empty())
         throw numkit::Error("str2func requires 1 argument");
-    if (!args[0].isChar() && !args[0].isString())
+    if (!args[0].isText())
         throw numkit::Error("str2func: argument must be a string");
     keel::String s = args[0].toString();
     // str2func accepts three forms:
@@ -53,7 +53,7 @@ void str2func_reg(keel::ArrayRef<Value> args, keel::usize /*nargout*/,
 }
 
 // func2str(@fn) — recover a function handle's text.
-void func2str_reg(keel::ArrayRef<Value> args, keel::usize /*nargout*/,
+void rt_func2str(keel::ArrayRef<Value> args, keel::usize /*nargout*/,
                   keel::MutArrayRef<Value> outs, CallContext &ctx)
 {
     if (args.empty())
@@ -81,8 +81,8 @@ void func2str_reg(keel::ArrayRef<Value> args, keel::usize /*nargout*/,
 
 void registerFunctionHandles(Engine &engine)
 {
-    engine.registerFunction("str2func", &str2func_reg);
-    engine.registerFunction("func2str", &func2str_reg);
+    engine.registerFunction("str2func", &rt_str2func);
+    engine.registerFunction("func2str", &rt_func2str);
 }
 
 } // namespace numkit::runtime

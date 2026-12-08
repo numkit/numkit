@@ -38,7 +38,7 @@ namespace numkit::builtin {
 
 // ── Conversion ──────────────────────────────────────────────────────────
 
-// MATLAB num2str signatures (R2025b):
+// Reference-engine num2str signatures:
 //   num2str(X)         → ~5 significant digits (default)
 //   num2str(X, N)      → N significant digits, where N is integer
 //   num2str(X, FMT)    → printf-style format
@@ -46,7 +46,7 @@ namespace numkit::builtin {
 
 
 // A newline-joined layout string -> a char MATRIX with one row per line
-// (right-padded to max width), matching MATLAB's num2str return shape.
+// (right-padded to max width), matching the reference engine's num2str return shape.
 static Value charMatrixFromLines(keel::StringRef s, keel::Allocator *mr)
 {
     keel::ArenaTemp scratch = keel::get_scratch(mr);
@@ -84,7 +84,7 @@ Value num2str(const Value &x, keel::Allocator *mr)
         return Value::fromString(num2strComplexScalar(x.toComplex(), -1), mr);
     }
     if (x.isEmpty()) return Value::fromString("", mr);
-    // Real, non-scalar: synthesise MATLAB's default column format and route
+    // Real, non-scalar: synthesise the reference engine's default column format and route
     // through the FMT overload (which handles per-row layout, common-blank-
     // column stripping, and NaN/Inf spelling).
     if (!x.isScalar()) {
@@ -92,11 +92,11 @@ Value num2str(const Value &x, keel::Allocator *mr)
         return num2str(x, afmt.as_ref(), mr);
     }
     const keel::f64 v = x.toScalar();
-    // MATLAB num2str default precision is MAGNITUDE-AWARE, not a fixed 5 sig
+    // Reference-engine num2str default precision is MAGNITUDE-AWARE, not a fixed 5 sig
     // figs: it keeps ~4 digits after the integer part, so prec = digits-left-
     // of-decimal + 4 = max(floor(log10|v|),0) + 5. Hence num2str(1000000) =
     // "1000000" and num2str(1000000.5) = "1000000.5" (a fixed "%.5g" wrongly
-    // gave "1e+06"). Non-finite values use MATLAB's capitalised spelling.
+    // gave "1e+06"). Non-finite values use the reference engine's capitalised spelling.
     if (keel::is_nan(v)) return Value::fromString("NaN", mr);
     if (keel::is_inf(v)) return Value::fromString(v < 0 ? "-Inf" : "Inf", mr);
     keel::i32 prec = 5;
@@ -120,7 +120,7 @@ Value num2str(const Value &x, keel::i32 N, keel::Allocator *mr)
         return Value::fromString(num2strComplexScalar(x.toComplex(), n), mr);
     }
     if (x.isEmpty()) return Value::fromString("", mr);
-    // Real, non-scalar with explicit precision N: MATLAB uses a "%<N+7>.<N>g"
+    // Real, non-scalar with explicit precision N: the reference engine uses a "%<N+7>.<N>g"
     // column field for every element (no integer-detection in the N form).
     if (!x.isScalar()) {
         const keel::String afmt = num2strArrayFormat(x, N);
@@ -142,23 +142,23 @@ Value num2str(const Value &x, keel::StringRef fmt,
     // (%d/%i/%u/%o/%x read an int from the va_list, so passing a double
     // straight to snprintf printed garbage — e.g. num2str(5,'%05d') gave
     // "00000" instead of "00005"), the non-integer->%e fallback, and the
-    // Inf/NaN spelling. MATLAB then strips the leading AND trailing blank
+    // Inf/NaN spelling. The reference engine then strips the leading AND trailing blank
     // COLUMNS common to all rows (keeping leading zeros and internal
     // spacing) and returns an N-row char matrix:
     //   num2str(pi,'%8.4f')                 -> "3.1416"
     //   num2str(5,'%05d')                   -> "00005"
     //   num2str([1.5 2.25 3.125],'%8.3f')   -> "1.500   2.250   3.125"  (1 row)
     //   num2str([1.5 2.25;3.1 4],'%8.3f')   -> 2x13 char matrix
-    // The format is applied cyclically across each ROW (MATLAB sprintf
+    // The format is applied cyclically across each ROW (reference-engine sprintf
     // semantics), matching nk's sprintf which cycles a format over a
     // vector. NOTE: the DEFAULT-precision and integer-N forms for vector/
-    // matrix inputs (num2str([1 2 3]) / num2str(v,4)) use MATLAB's
+    // matrix inputs (num2str([1 2 3]) / num2str(v,4)) use the reference engine's
     // magnitude-dependent column-width algorithm and remain a deferred gap
-    // (num2str_reg still routes those to the scalar overloads, which throw
+    // (num2str still routes those to the scalar overloads, which throw
     // on non-scalars) — only the deterministic FMT form is handled here.
 
     // Scalar complex: apply the format to the real and imaginary parts
-    // independently and join them re±|im|i (MATLAB num2str(3.14159-2.71828i,
+    // independently and join them re±|im|i (reference-engine num2str(3.14159-2.71828i,
     // '%.3f') -> "3.142-2.718i"). Complex ARRAYS remain a deferred gap.
     if (x.type() == ValueType::COMPLEX) {
         if (!x.isScalar()) {
@@ -223,13 +223,14 @@ Value num2str(const Value &x, keel::StringRef fmt,
     auto rawRows = keel::Array<keel::String>(salloc);
     rawRows.reserve(nrows);
 
+    const auto xv = x.viewDouble(scratch);
     // Build one formatted string per row (format cycled across the row's
     // columns, in column order).
     for (keel::usize r = 0; r < nrows; ++r) {
         Value rowv = Value::matrix(1, ncols, ValueType::DOUBLE, mr);
         keel::f64 *rd = rowv.doubleDataMut();
         for (keel::usize c = 0; c < ncols; ++c)
-            rd[c] = x.elemAsDouble(c * nrows + r);
+            rd[c] = xv[c * nrows + r];
         keel::ArrayRef<Value> args(&rowv, 1);
         rawRows.push_back(sprintf(fmtVal, args, mr).toString());
     }
@@ -286,9 +287,9 @@ Value num2str(const Value &x, keel::StringRef fmt,
 
 Value int2str(const Value &x, keel::Allocator *mr)
 {
-    // MATLAB int2str: round half away from zero (std::round), render as a
+    // Reference-engine int2str: round half away from zero (std::round), render as a
     // plain integer with no decimals or scientific notation. Inf/-Inf/NaN
-    // pass through. For complex input MATLAB operates on the REAL part (the
+    // pass through. For complex input the reference engine operates on the REAL part (the
     // imaginary part is discarded): int2str(3.6+1.2i) = "4".
 
     // Vector / 2-D matrix: round every element FIRST (printf %.0f rounds
@@ -298,12 +299,15 @@ Value int2str(const Value &x, keel::Allocator *mr)
     if (!x.isEmpty() && !x.isScalar() && !x.dims().is3D()) {
         const keel::usize n = x.numel();
         const bool cplx = (x.type() == ValueType::COMPLEX);
+        keel::ArenaTemp scratch = keel::get_scratch(mr);
+        const keel::ArrayRef<keel::f64> xv =
+            cplx ? keel::ArrayRef<keel::f64>{} : x.viewDouble(scratch);
         Value rounded = Value::matrix(x.dims().rows(), x.dims().cols(),
                                       ValueType::DOUBLE, mr);
         keel::f64 *rd = rounded.doubleDataMut();
         keel::f64 maxabs = 0.0;
         for (keel::usize i = 0; i < n; ++i) {
-            const keel::f64 vi = cplx ? x.complexData()[i].real() : x.elemAsDouble(i);
+            const keel::f64 vi = cplx ? x.complexData()[i].real() : xv[i];
             keel::f64 r = keel::is_finite(vi) ? keel::round(vi) : vi;
             if (r == 0.0) r = 0.0;   // normalise -0 -> 0
             rd[i] = r;
@@ -408,8 +412,8 @@ static keel::f64 strtodFull(keel::StringRef t, keel::f64 defVal)
     return parsed.value();
 }
 
-// Parse ONE token the way MATLAB str2double does: strip ALL commas (thousands
-// separators) and ALL whitespace (MATLAB tolerates spaces even inside complex
+// Parse ONE token the way reference-engine str2double does: strip ALL commas (thousands
+// separators) and ALL whitespace (the reference engine tolerates spaces even inside complex
 // literals, e.g. ' 2 + 3i '), then the ENTIRE remaining token must parse as a
 // single real OR complex number — otherwise NaN. Complex: a trailing lowercase
 // 'i' or 'j' marks the imaginary part ('2i', '1+2i', '1-2j', 'i', '-i',
@@ -438,7 +442,7 @@ static Str2DoubleResult str2doubleParse(keel::StringRef str)
     if (last != 'i' && last != 'j')               // pure real
         return { strtodFull(t, nan), 0.0, false };   // internal whitespace -> NaN
 
-    // COMPLEX: MATLAB tolerates whitespace around the +/- and the i/j
+    // COMPLEX: the reference engine tolerates whitespace around the +/- and the i/j
     // (e.g. ' 2 + 3i '), so strip ALL remaining whitespace before splitting.
     keel::String c2;
     c2.reserve(t.size());
@@ -479,7 +483,7 @@ Value str2double(const Value &s, keel::Allocator *mr)
     const keel::f64 nan = keel::Limits<keel::f64>::quiet_nan();
 
     // A cell array of char/string vectors OR a non-scalar string array maps
-    // element-wise to a matrix of the SAME shape (MATLAB str2double). NaN where
+    // element-wise to a matrix of the SAME shape (reference-engine str2double). NaN where
     // an element fails to parse, is empty, or is not char/string. The output is
     // COMPLEX iff ANY element parses as a complex literal (real elements then
     // carry a zero imaginary part); otherwise it stays DOUBLE (zero regression).
@@ -493,7 +497,7 @@ Value str2double(const Value &s, keel::Allocator *mr)
         for (keel::usize i = 0; i < n; ++i) {
             if (s.isCell()) {
                 const Value &el = s.cellAt(i);
-                res[i] = (el.isChar() || el.isString())
+                res[i] = el.isText()
                              ? str2doubleParse(el.asStringRef())
                              : Str2DoubleResult{nan, 0.0, false};
             } else {
@@ -527,7 +531,7 @@ Value str2double(const Value &s, keel::Allocator *mr)
 
 Value mat2str(const Value &x, keel::i32 precision, keel::Allocator *mr)
 {
-    // CHAR: render a quoted char literal (MATLAB R2025b). A char row ->
+    // CHAR: render a quoted char literal (reference engine). A char row ->
     // 'abc'; a multi-row char matrix -> ['ab';'cd']; empty char '' -> "''".
     // Internal single quotes are doubled ('a''b'). Checked before the empty
     // guard so '' produces "''" rather than "[]".
@@ -570,21 +574,22 @@ Value mat2str(const Value &x, keel::i32 precision, keel::Allocator *mr)
                      0, 0, "mat2str", "", "numkit:mat2str:rank");
     const keel::usize R = d.rows(), C = d.cols();
 
-    // Logical: elements print as the words true / false (MATLAB R2025b),
+    // Logical: elements print as the words true / false (reference engine),
     // e.g. mat2str(true) -> "true", mat2str([true false]) -> "[true false]".
     if (x.isLogical()) {
-        auto fmtL = [](keel::f64 v) -> const char * {
-            return v != 0.0 ? "true" : "false";
+        auto fmtL = [](bool v) -> const char * {
+            return v ? "true" : "false";
         };
         if (x.isScalar())
-            return Value::fromString(fmtL(x.elemAsDouble(0)), mr);
+            return Value::fromString(fmtL(x.toScalar() != 0.0), mr);
+        const keel::u8 *ld = x.logicalData();
         keel::String out;
         out.push_back('[');
         for (keel::usize r = 0; r < R; ++r) {
             if (r > 0) out.push_back(';');
             for (keel::usize c = 0; c < C; ++c) {
                 if (c > 0) out.push_back(' ');
-                out.append(fmtL(x.elemAsDouble(c * R + r)));
+                out.append(fmtL(ld[c * R + r] != 0));
             }
         }
         out.push_back(']');
@@ -593,12 +598,12 @@ Value mat2str(const Value &x, keel::i32 precision, keel::Allocator *mr)
 
     const keel::i32 prec = keel::clamp(precision, 1, 99);
     auto appendFmt = [prec](keel::String &dst, keel::f64 v) {
-        if (v == 0.0) v = 0.0;   // normalize -0 → 0 (MATLAB never prints "-0")
+        if (v == 0.0) v = 0.0;   // normalize -0 → 0 (reference engine never prints "-0")
         char buf[64];
         dst.append(keel::format_f64_general_to(v, prec, buf));
     };
 
-    // Complex: format each element INDEPENDENTLY (matches MATLAB mat2str) —
+    // Complex: format each element INDEPENDENTLY (matches reference-engine mat2str) —
     // an element with exactly-zero imaginary part prints as a bare real, even
     // when other elements of the same array are complex. E.g.
     // mat2str(complex([5 3],[0 4])) -> "[5 3+4i]" (NOT "[5+0i 3+4i]"); an
@@ -634,15 +639,17 @@ Value mat2str(const Value &x, keel::i32 precision, keel::Allocator *mr)
         return Value::fromString(out, mr);
     }
 
-    // Real numeric (double / single / int8..uint64). Read via elemAsDouble so
-    // integer and single arrays format the same way MATLAB mat2str does:
+    // Real numeric (double / single / int8..uint64). Read via toScalar/viewDouble so
+    // integer and single arrays format the same way reference-engine mat2str does:
     // bare values with no class wrapper (mat2str(int8([1 2])) -> "[1 2]").
     if (x.isScalar()) {
         keel::String s;
-        appendFmt(s, x.elemAsDouble(0));
+        appendFmt(s, x.toScalar());
         return Value::fromString(s, mr);
     }
 
+    keel::ArenaTemp scratch = keel::get_scratch(mr);
+    const auto xv = x.viewDouble(scratch);
     keel::String out;
     out.reserve(R * C * keel::as<keel::usize>(prec + 4) + R + 4);
     out.push_back('[');
@@ -650,7 +657,7 @@ Value mat2str(const Value &x, keel::i32 precision, keel::Allocator *mr)
         if (r > 0) out.push_back(';');
         for (keel::usize c = 0; c < C; ++c) {
             if (c > 0) out.push_back(' ');
-            appendFmt(out, x.elemAsDouble(c * R + r));
+            appendFmt(out, xv[c * R + r]);
         }
     }
     out.push_back(']');

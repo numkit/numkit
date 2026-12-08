@@ -49,10 +49,10 @@ public:
     // Find function help by name (case-insensitive)
     const HelpEntry *findFunction(keel::StringRef name) const;
 
-    // Generate formatted MATLAB-style help overview of all categories
+    // Generate formatted help overview of all categories
     keel::String formatAllCategories() const;
 
-    // Generate formatted MATLAB-style help for a specific category (e.g. "help elmat")
+    // Generate formatted help for a specific category (e.g. "help elmat")
     keel::String formatCategory(keel::StringRef catName) const;
 
     // Generate formatted help for a specific function (e.g. "help sin")

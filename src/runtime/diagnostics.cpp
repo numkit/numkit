@@ -39,7 +39,7 @@ void error(keel::ArrayRef<Value> args)
 
     // error(id, msg, ...) — identifier contains ':'
     if (args.size() >= 2 && first.find(':') != keel::kInvalidIndex
-        && (args[1].isChar() || args[1].isString())) {
+        && args[1].isText()) {
         keel::String id = keel::move(first);
         keel::String second = args[1].toString();
         keel::String msg = (args.size() > 2)
@@ -63,7 +63,7 @@ void warning(Engine &engine, keel::ArrayRef<Value> args)
     keel::String msg;
     keel::String id;
     if (args.size() >= 2 && first.find(':') != keel::kInvalidIndex
-        && (args[1].isChar() || args[1].isString())) {
+        && args[1].isText()) {
         id = keel::move(first);
         keel::String second = args[1].toString();
         msg = (args.size() > 2) ? formatOnce(second, args, 2)
@@ -177,20 +177,20 @@ void restoreExceptionStack(const Value &me, CallContext &ctx)
         coreEngine(ctx).setLastErrorStack(keel::move(frames));
 }
 
-void error_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value>, CallContext &ctx)
+void rt_error(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value>, CallContext &ctx)
 {
     if (!args.empty() && args[0].isStruct())
         restoreExceptionStack(args[0], ctx);
     error(args);
 }
 
-void warning_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value>, CallContext &ctx)
+void rt_warning(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value>, CallContext &ctx)
 {
     warning(coreEngine(ctx), args);
 }
 
-void lastwarn_reg(keel::ArrayRef<Value> args, keel::usize nargout, keel::MutArrayRef<Value> outs,
-                  CallContext &ctx)
+void rt_lastwarn(keel::ArrayRef<Value> args, keel::usize nargout, keel::MutArrayRef<Value> outs,
+                 CallContext &ctx)
 {
     auto *mr = ctx.engine->allocator();
     // Two-output read form: [msg, id] = lastwarn();
@@ -200,28 +200,28 @@ void lastwarn_reg(keel::ArrayRef<Value> args, keel::usize nargout, keel::MutArra
         return;
     }
     // Set form: lastwarn(msg) or lastwarn(msg, id).
-    if (!args[0].isChar() && !args[0].isString())
+    if (!args[0].isText())
         throw Error("lastwarn: msg must be a char or string",
                      0, 0, "lastwarn", "", "numkit:lastwarn:badArg");
     keel::String msg = args[0].toString();
     keel::String id;
     if (args.size() >= 2) {
-        if (!args[1].isChar() && !args[1].isString())
+        if (!args[1].isText())
             throw Error("lastwarn: id must be a char or string",
                          0, 0, "lastwarn", "", "numkit:lastwarn:badId");
         id = args[1].toString();
     }
     coreEngine(ctx).setLastWarn(msg, id);
-    // MATLAB's set form returns nothing; we mirror that.
+    // The reference set form returns nothing; we mirror that.
     if (nargout > 0) outs[0] = Value::fromString("", mr);
 }
 
-void MException_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs, CallContext &ctx)
+void rt_MException(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs, CallContext &ctx)
 {
     outs[0] = mexception(args, ctx.engine->allocator());
 }
 
-void rethrow_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value>, CallContext &ctx)
+void rt_rethrow(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value>, CallContext &ctx)
 {
     if (args.empty())
         throw Error("rethrow requires an MException struct", 0, 0, "rethrow", "",
@@ -230,7 +230,7 @@ void rethrow_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Valu
     rethrowStruct(args[0]);
 }
 
-void throw_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value>, CallContext &ctx)
+void rt_throw(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value>, CallContext &ctx)
 {
     if (args.empty())
         throw Error("throw requires an MException struct", 0, 0, "throw", "",
@@ -239,18 +239,18 @@ void throw_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value>
     rethrowStruct(args[0]);
 }
 
-void assert_reg(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value>, CallContext &)
+void rt_assert(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value>, CallContext &)
 {
     assertCond(args);
 }
 
-void dbstack_reg(keel::ArrayRef<Value> args, keel::usize nargout, keel::MutArrayRef<Value> outs,
-                 CallContext &ctx)
+void rt_dbstack(keel::ArrayRef<Value> args, keel::usize nargout, keel::MutArrayRef<Value> outs,
+                CallContext &ctx)
 {
     keel::usize omit = 0;
     bool completeNames = false;
     for (const auto &a : args) {
-        if (a.isChar() || a.isString()) {
+        if (a.isText()) {
             keel::String s = a.toString();
             if (s == "-completenames") {
                 completeNames = true;
@@ -309,15 +309,15 @@ void dbstack_reg(keel::ArrayRef<Value> args, keel::usize nargout, keel::MutArray
         outs[1] = Value::scalar(count > 0 ? 1.0 : 0.0, mr);
 }
 
-void lasterror_reg(keel::ArrayRef<Value> args, keel::usize nargout, keel::MutArrayRef<Value> outs,
-                   CallContext &ctx)
+void rt_lasterror(keel::ArrayRef<Value> args, keel::usize nargout, keel::MutArrayRef<Value> outs,
+                  CallContext &ctx)
 {
     if (args.empty()) {
         if (nargout > 0 || !outs.empty())
             outs[0] = coreEngine(ctx).lastError();
         return;
     }
-    if (args[0].isChar() || args[0].isString()) {
+    if (args[0].isText()) {
         if (args[0].toString() == "reset") {
             coreEngine(ctx).resetLastError();
             if (nargout > 0)
@@ -341,15 +341,15 @@ void lasterror_reg(keel::ArrayRef<Value> args, keel::usize nargout, keel::MutArr
 
 void registerDiagnosticsRuntime(Engine &engine)
 {
-    engine.registerFunction("error",      &detail::error_reg);
-    engine.registerFunction("warning",    &detail::warning_reg);
-    engine.registerFunction("lastwarn",   &detail::lastwarn_reg);
-    engine.registerFunction("lasterror",  &detail::lasterror_reg);
-    engine.registerFunction("dbstack",    &detail::dbstack_reg);
-    engine.registerFunction("MException", &detail::MException_reg);
-    engine.registerFunction("rethrow",    &detail::rethrow_reg);
-    engine.registerFunction("throw",      &detail::throw_reg);
-    engine.registerFunction("assert",     &detail::assert_reg);
+    engine.registerFunction("error",      &detail::rt_error);
+    engine.registerFunction("warning",    &detail::rt_warning);
+    engine.registerFunction("lastwarn",   &detail::rt_lastwarn);
+    engine.registerFunction("lasterror",  &detail::rt_lasterror);
+    engine.registerFunction("dbstack",    &detail::rt_dbstack);
+    engine.registerFunction("MException", &detail::rt_MException);
+    engine.registerFunction("rethrow",    &detail::rt_rethrow);
+    engine.registerFunction("throw",      &detail::rt_throw);
+    engine.registerFunction("assert",     &detail::rt_assert);
 }
 
 } // namespace numkit::runtime

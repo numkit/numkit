@@ -30,7 +30,7 @@ keel::String getenv(keel::StringRef name)
 
 Value getenv(const Value &name, keel::Allocator *mr)
 {
-    if (!name.isChar() && !name.isString())
+    if (!name.isText())
         throw numkit::Error("getenv: argument must be a variable name");
     return Value::fromString(sys::envGet(name.toString(), mr), mr);
 }

@@ -45,7 +45,7 @@ struct KeelStringInserter {
 
 Value regexpFind(const Value &s, const Value &pat, keel::StringRef option, bool ignoreCase, keel::Allocator *mr)
 {
-    if ((!s.isChar() && !s.isString()) || (!pat.isChar() && !pat.isString()))
+    if (!s.isText() || !pat.isText())
         throw Error("regexp: s and pat must be strings",
                      0, 0, "regexp", "", "numkit:regexp:badArg");
     keel::ArenaTemp scratch = keel::get_scratch(mr);
@@ -56,7 +56,7 @@ Value regexpFind(const Value &s, const Value &pat, keel::StringRef option, bool 
     const char *tbeg = text.data();
     const char *tend = tbeg + text.size();
 
-    // Strip MATLAB named-group syntax to a std::regex-compatible pattern,
+    // Strip reference-engine named-group syntax to a std::regex-compatible pattern,
     // keeping the name → capture-group-index map for the 'names' option.
     const NamedGroups ng = extractNamedGroups(pat.toString(), salloc);
     const std::regex  re = compileRegex(ng.cleaned, ignoreCase);
@@ -69,7 +69,7 @@ Value regexpFind(const Value &s, const Value &pat, keel::StringRef option, bool 
             ++count;
 
         if (count == 0) {
-            // MATLAB returns a 0×0 struct that still carries the field names.
+            // The reference engine returns a 0×0 struct that still carries the field names.
             Value out = Value::structArray(0, 0, mr);
             for (const auto &nm : ng.names) out.setFieldAll(nm.first, Value::Empty);
             return out;
@@ -182,7 +182,7 @@ Value regexpFind(const Value &s, const Value &pat, keel::StringRef option, bool 
 }
 
 // regexp(..., 'once'): match only the FIRST occurrence and return the
-// "scalarised" form of the requested output (MATLAB R2025b):
+// "scalarised" form of the requested output (reference engine):
 //   'start'/'end'      -> scalar index (or [] when no match)
 //   'match'            -> char row     (or '' when no match)
 //   'tokens'           -> 1×k cell of capture-group chars (or {} no match)
@@ -194,7 +194,7 @@ Value regexpFind(const Value &s, const Value &pat, keel::StringRef option, bool 
 Value regexpFindOnce(const Value &s, const Value &pat, keel::StringRef option,
                      bool ignoreCase, keel::Allocator *mr)
 {
-    if ((!s.isChar() && !s.isString()) || (!pat.isChar() && !pat.isString()))
+    if (!s.isText() || !pat.isText())
         throw Error("regexp: s and pat must be strings",
                      0, 0, "regexp", "", "numkit:regexp:badArg");
     keel::ArenaTemp scratch = keel::get_scratch(mr);
@@ -280,7 +280,7 @@ Value regexpFindOnce(const Value &s, const Value &pat, keel::StringRef option,
 }
 
 // Apply ONE pattern/replacement to a single string. With `once`, only the
-// first match is replaced (MATLAB's 'once' option).
+// first match is replaced (reference-engine 'once' option).
 static keel::String regexrepOne(keel::StringRef text, keel::StringRef pat,
                                 const keel::String &rep, bool ignoreCase, bool once,
                                 keel::Allocator *alloc)
@@ -297,7 +297,7 @@ static keel::String regexrepOne(keel::StringRef text, keel::StringRef pat,
     return out;
 }
 
-// Apply a LIST of patterns to one string, in sequence (MATLAB regexprep with
+// Apply a LIST of patterns to one string, in sequence (reference-engine regexprep with
 // a cell pattern array applies each pattern/replacement in turn, feeding the
 // result of one into the next). A single replacement is recycled for every
 // pattern; otherwise the replacement count must equal the pattern count.
@@ -317,7 +317,7 @@ static keel::String regexrepSeq(keel::StringRef text0,
 
 Value regexprep(const Value &s, const Value &pat, const Value &rep, bool ignoreCase, bool once, keel::Allocator *mr)
 {
-    auto isStrLike = [](const Value &v) { return v.isChar() || v.isString() || v.isCell(); };
+    auto isStrLike = [](const Value &v) { return v.isText() || v.isCell(); };
     if (!isStrLike(s) || !isStrLike(pat) || !isStrLike(rep))
         throw Error("regexprep: s, pat, rep must be strings or cell arrays of strings",
                      0, 0, "regexprep", "", "numkit:regexprep:badArg");
@@ -364,7 +364,7 @@ Value regexprep(const Value &s, const Value &pat, const Value &rep, bool ignoreC
 Value regexptranslate(keel::StringRef op, keel::StringRef s, keel::Allocator *mr)
 {
     // Characters that carry special meaning in ECMAScript regex syntax —
-    // matches the set MATLAB's regexptranslate('escape', …) prepends `\`
+    // matches the set the reference engine's regexptranslate('escape', …) prepends `\`
     // to.
     auto isMeta = [](char c) {
         switch (c) {
@@ -389,7 +389,7 @@ Value regexptranslate(keel::StringRef op, keel::StringRef s, keel::Allocator *mr
         return Value::fromString(out, mr);
     }
     if (op == "wildcard") {
-        // MATLAB rules: `*` → `.*`, `?` → `.`, every other regex meta is
+        // Reference-engine rules: `*` → `.*`, `?` → `.`, every other regex meta is
         // escaped. Non-meta non-wildcard chars pass through.
         for (char c : s) {
             if (c == '*')      out.append(".*");

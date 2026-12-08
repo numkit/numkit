@@ -46,7 +46,7 @@ FsContext::OpenFile *requireReadFid(FsContext &fs, keel::ArrayRef<Value> args, c
 // Public API
 // ════════════════════════════════════════════════════════════════════════
 
-void fopen(FsContext &fs, keel::ArrayRef<Value> args, keel::usize nargout, keel::MutArrayRef<Value> outs, keel::Allocator *mr)
+void fopen(FsContext &fs, keel::ArrayRef<Value> args, keel::MutArrayRef<Value> outs, keel::Allocator *mr)
 {
     if (args.empty() || !args[0].isChar())
         throw Error("fopen: filename must be a char array");
@@ -56,14 +56,16 @@ void fopen(FsContext &fs, keel::ArrayRef<Value> args, keel::usize nargout, keel:
     // filename instead.
     if (args.size() == 1 && args[0].toString() == "all") {
         auto ids = fs.openFileIds();
-        if (ids.empty()) {
-            outs[0] = Value::matrix(1, 0, ValueType::DOUBLE, mr);
-        } else {
-            auto row = Value::matrix(1, ids.size(), ValueType::DOUBLE, mr);
-            keel::f64 *d = row.doubleDataMut();
-            for (keel::usize i = 0; i < ids.size(); ++i)
-                d[i] = keel::as<keel::f64>(ids[i]);
-            outs[0] = keel::move(row);
+        if (!outs.empty()) {
+            if (ids.empty()) {
+                outs[0] = Value::matrix(1, 0, ValueType::DOUBLE, mr);
+            } else {
+                auto row = Value::matrix(1, ids.size(), ValueType::DOUBLE, mr);
+                keel::f64 *d = row.doubleDataMut();
+                for (keel::usize i = 0; i < ids.size(); ++i)
+                    d[i] = keel::as<keel::f64>(ids[i]);
+                outs[0] = keel::move(row);
+            }
         }
         return;
     }
@@ -73,7 +75,7 @@ void fopen(FsContext &fs, keel::ArrayRef<Value> args, keel::usize nargout, keel:
                             ? args[1].toString()
                             : keel::String::from("r");
     bool be = false;
-    if (args.size() >= 3 && (args[2].isChar() || args[2].isString())) {
+    if (args.size() >= 3 && args[2].isText()) {
         be = numkit::ops::parseEndian(args[2].toString().as_ref(), "fopen");
     }
     keel::i32 fid = fs.openFile(path.as_ref(), mode.as_ref());
@@ -81,20 +83,22 @@ void fopen(FsContext &fs, keel::ArrayRef<Value> args, keel::usize nargout, keel:
         if (auto *f = fs.findFile(fid))
             f->mode.append(";be");
     }
-    outs[0] = Value::scalar(keel::as<keel::f64>(fid), mr);
+    if (!outs.empty())
+        outs[0] = Value::scalar(keel::as<keel::f64>(fid), mr);
     // [fid, errmsg] = fopen(...) — errmsg is '' on success.
-    if (nargout > 1)
+    if (outs.size() > 1)
         outs[1] = Value::fromString(fid < 0 ? fs.lastFopenError().as_ref() : keel::StringRef(""), mr);
 }
 
-void fclose(FsContext &fs, keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs, keel::Allocator *mr)
+void fclose(FsContext &fs, keel::ArrayRef<Value> args, keel::MutArrayRef<Value> outs, keel::Allocator *mr)
 {
     if (args.empty())
         throw Error("fclose: requires a file identifier or 'all'");
 
     if (args[0].isChar() && args[0].toString() == "all") {
         fs.closeAllFiles();
-        outs[0] = Value::scalar(0.0, mr);
+        if (!outs.empty())
+            outs[0] = Value::scalar(0.0, mr);
         return;
     }
 
@@ -102,38 +106,42 @@ void fclose(FsContext &fs, keel::ArrayRef<Value> args, keel::usize, keel::MutArr
         throw Error("fclose: argument must be a numeric fid or 'all'");
     keel::i32 fid = keel::as<keel::i32>(args[0].toScalar());
     bool ok = fs.closeFile(fid);
-    outs[0] = Value::scalar(ok ? 0.0 : -1.0, mr);
+    if (!outs.empty())
+        outs[0] = Value::scalar(ok ? 0.0 : -1.0, mr);
 }
 
-void fgetl(FsContext &fs, keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs, keel::Allocator *mr)
+void fgetl(FsContext &fs, keel::ArrayRef<Value> args, keel::MutArrayRef<Value> outs, keel::Allocator *mr)
 {
     auto *f = requireReadFid(fs, args, "fgetl");
 
     if (f->cursor >= f->buffer.size()) {
         f->lastError = keel::String::from("End of file reached.");
-        outs[0] = Value::scalar(-1.0, mr);
+        if (!outs.empty())
+            outs[0] = Value::scalar(-1.0, mr);
         return;
     }
     keel::usize start = f->cursor;
     keel::usize nl = f->buffer.find('\n', start);
     keel::usize end = (nl == keel::kInvalidIndex) ? f->buffer.size() : nl;
     // Strip trailing \r so CRLF files don't leak the carriage return —
-    // MATLAB does the same.
+    // the reference engine does the same.
     keel::usize trimEnd = end;
     if (trimEnd > start && f->buffer[trimEnd - 1] == '\r')
         --trimEnd;
     keel::StringRef line = f->buffer.substr(start, trimEnd - start);
     f->cursor = (nl == keel::kInvalidIndex) ? f->buffer.size() : nl + 1;
-    outs[0] = Value::fromString(line, mr);
+    if (!outs.empty())
+        outs[0] = Value::fromString(line, mr);
 }
 
-void fgets(FsContext &fs, keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs, keel::Allocator *mr)
+void fgets(FsContext &fs, keel::ArrayRef<Value> args, keel::MutArrayRef<Value> outs, keel::Allocator *mr)
 {
     auto *f = requireReadFid(fs, args, "fgets");
 
     if (f->cursor >= f->buffer.size()) {
         f->lastError = keel::String::from("End of file reached.");
-        outs[0] = Value::scalar(-1.0, mr);
+        if (!outs.empty())
+            outs[0] = Value::scalar(-1.0, mr);
         return;
     }
     keel::usize start = f->cursor;
@@ -149,10 +157,11 @@ void fgets(FsContext &fs, keel::ArrayRef<Value> args, keel::usize, keel::MutArra
         end = keel::min(start + nchar, f->buffer.size());
     keel::StringRef line = f->buffer.substr(start, end - start);
     f->cursor = end;
-    outs[0] = Value::fromString(line, mr);
+    if (!outs.empty())
+        outs[0] = Value::fromString(line, mr);
 }
 
-void feof(FsContext &fs, keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs, keel::Allocator *mr)
+void feof(FsContext &fs, keel::ArrayRef<Value> args, keel::MutArrayRef<Value> outs, keel::Allocator *mr)
 {
     if (args.empty() || !args[0].isScalar())
         throw Error("feof: file identifier required");
@@ -160,10 +169,11 @@ void feof(FsContext &fs, keel::ArrayRef<Value> args, keel::usize, keel::MutArray
     auto *f = fs.findFile(fid);
     if (!f)
         throw Error("feof: invalid file identifier");
-    outs[0] = Value::logicalScalar(f->cursor >= f->buffer.size(), mr);
+    if (!outs.empty())
+        outs[0] = Value::logicalScalar(f->cursor >= f->buffer.size(), mr);
 }
 
-void ferror(FsContext &fs, keel::ArrayRef<Value> args, keel::usize nargout, keel::MutArrayRef<Value> outs, keel::Allocator *mr)
+void ferror(FsContext &fs, keel::ArrayRef<Value> args, keel::MutArrayRef<Value> outs, keel::Allocator *mr)
 {
     if (args.empty() || !args[0].isScalar())
         throw Error("ferror: file identifier required");
@@ -177,29 +187,35 @@ void ferror(FsContext &fs, keel::ArrayRef<Value> args, keel::usize nargout, keel
     if (clear)
         f->lastError.clear();
 
-    outs[0] = Value::fromString(msg.as_ref(), mr);
-    if (nargout > 1)
+    if (!outs.empty())
+        outs[0] = Value::fromString(msg.as_ref(), mr);
+    if (outs.size() > 1)
         outs[1] = Value::scalar(msg.empty() ? 0.0 : -1.0, mr);
 }
 
-void ftell(FsContext &fs, keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs, keel::Allocator *mr)
+void ftell(FsContext &fs, keel::ArrayRef<Value> args, keel::MutArrayRef<Value> outs, keel::Allocator *mr)
 {
     if (args.empty() || !args[0].isScalar())
         throw Error("ftell: file identifier required");
     keel::i32 fid = keel::as<keel::i32>(args[0].toScalar());
     auto *f = fs.findFile(fid);
     if (!f) {
-        outs[0] = Value::scalar(-1.0, mr);
+        if (!outs.empty())
+            outs[0] = Value::scalar(-1.0, mr);
         return;
     }
     // Write-mode: report end-of-buffer (where next append lands).
     keel::usize pos = f->forWrite ? f->buffer.size() : f->cursor;
-    outs[0] = Value::scalar(keel::as<keel::f64>(pos), mr);
+    if (!outs.empty())
+        outs[0] = Value::scalar(keel::as<keel::f64>(pos), mr);
 }
 
-void fseek(FsContext &fs, keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs, keel::Allocator *mr)
+void fseek(FsContext &fs, keel::ArrayRef<Value> args, keel::MutArrayRef<Value> outs, keel::Allocator *mr)
 {
-    auto fail = [&]() { outs[0] = Value::scalar(-1.0, mr); };
+    auto fail = [&]() {
+        if (!outs.empty())
+            outs[0] = Value::scalar(-1.0, mr);
+    };
 
     if (args.size() < 2 || !args[0].isScalar() || !args[1].isScalar())
         return fail();
@@ -213,7 +229,7 @@ void fseek(FsContext &fs, keel::ArrayRef<Value> args, keel::usize, keel::MutArra
 
     // Origin: defaults to 'bof' when omitted. Accepts either a string
     // ('bof'/'cof'/'eof') or the int codes -1/0/1 used by some
-    // MATLAB-equivalent APIs.
+    // reference-engine-equivalent APIs.
     enum { BOF, COF, EOFO } origin = BOF;
     if (args.size() >= 3) {
         if (args[2].isChar()) {
@@ -243,10 +259,11 @@ void fseek(FsContext &fs, keel::ArrayRef<Value> args, keel::usize, keel::MutArra
         return fail();
 
     f->cursor = keel::as<keel::usize>(target);
-    outs[0] = Value::scalar(0.0, mr);
+    if (!outs.empty())
+        outs[0] = Value::scalar(0.0, mr);
 }
 
-void frewind(FsContext &fs, keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value>, keel::Allocator *mr)
+void frewind(FsContext &fs, keel::ArrayRef<Value> args, keel::MutArrayRef<Value>, keel::Allocator *mr)
 {
     (void)mr;
     if (args.empty() || !args[0].isScalar())
@@ -260,7 +277,7 @@ void frewind(FsContext &fs, keel::ArrayRef<Value> args, keel::usize, keel::MutAr
 
 // ── Binary I/O ──────────────────────────────────────────────────────────
 
-void fread(FsContext &fs, keel::ArrayRef<Value> args, keel::usize nargout, keel::MutArrayRef<Value> outs, keel::Allocator *mr)
+void fread(FsContext &fs, keel::ArrayRef<Value> args, keel::MutArrayRef<Value> outs, keel::Allocator *mr)
 {
     if (args.empty() || !args[0].isScalar())
         throw Error("fread: file identifier required");
@@ -291,7 +308,7 @@ void fread(FsContext &fs, keel::ArrayRef<Value> args, keel::usize nargout, keel:
     keel::usize skip = 0;
     bool be = (f->mode.find(";be") != keel::kInvalidIndex);
     if (args.size() >= 4) {
-        if (args[3].isChar() || args[3].isString()) {
+        if (args[3].isText()) {
             be = numkit::ops::parseEndian(args[3].toString().as_ref(), "fread");
         } else if (args[3].isScalar() || args[3].isEmpty()) {
             if (args[3].isScalar())
@@ -301,7 +318,7 @@ void fread(FsContext &fs, keel::ArrayRef<Value> args, keel::usize nargout, keel:
         }
     }
     if (args.size() >= 5) {
-        if (!args[4].isChar() && !args[4].isString())
+        if (!args[4].isText())
             throw Error("fread: machine format must be a char array");
         be = numkit::ops::parseEndian(args[4].toString().as_ref(), "fread");
     }
@@ -494,12 +511,13 @@ void fread(FsContext &fs, keel::ArrayRef<Value> args, keel::usize nargout, keel:
                                         : (((n - 1) / blockCount) * blockStride + ((n - 1) % blockCount) * bsize);
         f->cursor = keel::min(f->buffer.size(), f->cursor + lastOff + bsize);
     }
-    outs[0] = keel::move(out);
-    if (nargout > 1)
+    if (!outs.empty())
+        outs[0] = keel::move(out);
+    if (outs.size() > 1)
         outs[1] = Value::scalar(keel::as<keel::f64>(n), mr);
 }
 
-void fwrite(FsContext &fs, keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs, keel::Allocator *mr)
+void fwrite(FsContext &fs, keel::ArrayRef<Value> args, keel::MutArrayRef<Value> outs, keel::Allocator *mr)
 {
     if (args.size() < 2 || !args[0].isScalar())
         throw Error("fwrite: requires (fid, array [, precision [, machineformat]])");
@@ -522,7 +540,7 @@ void fwrite(FsContext &fs, keel::ArrayRef<Value> args, keel::usize, keel::MutArr
 
     bool be = (f->mode.find(";be") != keel::kInvalidIndex);
     if (args.size() >= 4) {
-        if (!args[3].isChar() && !args[3].isString())
+        if (!args[3].isText())
             throw Error("fwrite: machine format must be a char array");
         be = numkit::ops::parseEndian(args[3].toString().as_ref(), "fwrite");
     }
@@ -533,15 +551,16 @@ void fwrite(FsContext &fs, keel::ArrayRef<Value> args, keel::usize, keel::MutArr
                     0, 0, "fwrite", "", "numkit:fwrite:unsupportedClass");
     keel::usize numel = A.numel();
 
-    // Accept any numeric element type — `Value::elemAsDouble` handles
+    // Accept any numeric element type — `Value::viewDouble` handles
     // DOUBLE/SINGLE/LOGICAL/CHAR/INT*/UINT* uniformly. The on-disk
     // precision is governed by `precStr`, not by the input dtype, so
-    // MATLAB-style `fwrite(fid, uint8([...]), 'uint8')` works.
+    // reference-engine-style `fwrite(fid, uint8([...]), 'uint8')` works.
     keel::ArenaTemp scratch = keel::get_scratch(mr);
+    const keel::ArrayRef<keel::f64> vals = A.viewDouble(scratch);
     keel::Array<char> bytes(numel * bsize, '\0', scratch.allocator());
     char *dst = bytes.data();
     for (keel::usize i = 0; i < numel; ++i) {
-        keel::f64 v = A.elemAsDouble(i);
+        keel::f64 v = vals[i];
         if (kind == 0) {
             switch (bsize) {
             case 1: { keel::u8  x = keel::as<keel::u8>(v); keel::mem_copy(dst, &x, 1); break; }
@@ -573,7 +592,8 @@ void fwrite(FsContext &fs, keel::ArrayRef<Value> args, keel::usize, keel::MutArr
     if (!bytes.empty())
         keel::mem_copy(f->buffer.data() + writePos, bytes.data(), bytes.size());
     f->cursor = writePos + bytes.size();
-    outs[0] = Value::scalar(keel::as<keel::f64>(numel), mr);
+    if (!outs.empty())
+        outs[0] = Value::scalar(keel::as<keel::f64>(numel), mr);
 }
 
 

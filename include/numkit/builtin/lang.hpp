@@ -16,7 +16,7 @@ namespace numkit::builtin {
 /// @{
 
 
-/// @file
+/// @file lang.hpp
 /// @ingroup group_lang
 /// @brief Language keywords, variable name validation, process environment, and diagnostics.
 ///
@@ -49,11 +49,11 @@ keel::String getenv(keel::StringRef name);
 /// @param mr Memory resource for allocations (nullptr for default).
 /// @return Character array Value containing the variable value, or empty `''` if unset.
 /// @see setenv
-Value getenv(const Value &name, keel::Allocator *mr = nullptr);
+[[nodiscard]] Value getenv(const Value &name, keel::Allocator *mr = nullptr);
 
 // ── Keyword & Identifier Inspection ─────────────────────────────────────────
 
-/// @brief Tests whether a string is a reserved MATLAB language keyword (`iskeyword(s)`).
+/// @brief Tests whether a string is a reserved reference-language keyword (`iskeyword(s)`).
 ///
 /// Reserved keywords: `break`, `case`, `catch`, `classdef`, `continue`, `else`,
 /// `elseif`, `end`, `for`, `function`, `global`, `if`, `otherwise`, `parfor`,
@@ -64,13 +64,13 @@ Value getenv(const Value &name, keel::Allocator *mr = nullptr);
 /// @see isvarname, keywords
 bool iskeyword(keel::StringRef name);
 
-/// @brief Lists all reserved MATLAB keywords as a C++ array.
+/// @brief Lists all reserved language keywords as a C++ array.
 ///
 /// @return Array of keyword strings.
 /// @see iskeyword
 const keel::Array<keel::String> &keywords();
 
-/// @brief MATLAB-compatible overload for @ref iskeyword.
+/// @brief Reference-compatible overload for @ref iskeyword.
 ///
 /// If @p args is empty, returns a cell array of all keywords.
 /// If @p args has 1 argument, tests whether that name is a keyword.
@@ -79,9 +79,9 @@ const keel::Array<keel::String> &keywords();
 /// @param mr Memory resource for allocations (nullptr for default).
 /// @return LOGICAL scalar if query provided, or cell array of strings if called with no arguments.
 /// @see isvarname, keywords
-Value iskeyword(keel::ArrayRef<Value> args, keel::Allocator *mr = nullptr);
+[[nodiscard]] Value iskeyword(keel::ArrayRef<Value> args, keel::Allocator *mr = nullptr);
 
-/// @brief Tests whether a string is a valid MATLAB variable name (`isvarname(s)`).
+/// @brief Tests whether a string is a valid reference-language variable name (`isvarname(s)`).
 ///
 /// A valid variable name begins with a letter, contains only alphanumeric characters
 /// and underscores, and is not a reserved keyword.
@@ -91,7 +91,7 @@ Value iskeyword(keel::ArrayRef<Value> args, keel::Allocator *mr = nullptr);
 /// @see iskeyword
 bool isvarname(keel::StringRef name);
 
-/// @brief MATLAB-compatible overload for @ref isvarname.
+/// @brief Reference-compatible overload for @ref isvarname.
 ///
 /// Tests whether @p name (character array or string scalar) is a valid variable name.
 /// Non-text inputs safely return `false`.
@@ -100,15 +100,15 @@ bool isvarname(keel::StringRef name);
 /// @param mr Memory resource for allocations (nullptr for default).
 /// @return LOGICAL scalar `true` if valid, `false` otherwise.
 /// @see iskeyword
-Value isvarname(const Value &name, keel::Allocator *mr = nullptr);
+[[nodiscard]] Value isvarname(const Value &name, keel::Allocator *mr = nullptr);
 
-/// @brief Span-based MATLAB-compatible overload for @ref isvarname.
+/// @brief Span-based reference-compatible overload for @ref isvarname.
 ///
 /// @param args Span containing `(name)`.
 /// @param mr Memory resource for allocations.
 /// @return LOGICAL scalar Value.
 /// @throws std::runtime_error If @p args is empty.
-Value isvarname(keel::ArrayRef<Value> args, keel::Allocator *mr = nullptr);
+[[nodiscard]] Value isvarname(keel::ArrayRef<Value> args, keel::Allocator *mr = nullptr);
 
 
 /// @}

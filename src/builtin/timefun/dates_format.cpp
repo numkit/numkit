@@ -30,7 +30,7 @@ Value datestr(keel::ArrayRef<Value> args, keel::Allocator *mr) {
     keel::ArenaTemp scratch = keel::get_scratch(mr);
     keel::Allocator *salloc = scratch.allocator();
     keel::Array<Comp> dates(salloc);
-    if (din.isChar() || din.isString()) {
+    if (din.isText()) {
         static const char *MON3p[] = {
             "jan","feb","mar","apr","may","jun",
             "jul","aug","sep","oct","nov","dec"};
@@ -79,23 +79,24 @@ Value datestr(keel::ArrayRef<Value> args, keel::Allocator *mr) {
                 "datestr: could not parse date string (supported: ISO yyyy-mm-dd and dd-mmm-yyyy forms)");
         dates.push_back(c);
     } else {
+        const auto dv = din.viewDouble(scratch);
         const keel::usize Rr = din.dims().rows();
         const keel::usize Cc = din.dims().cols();
         if (Cc == 6 && !din.dims().is3D()) {
             dates.reserve(Rr);
             for (keel::usize r = 0; r < Rr; ++r)
                 dates.push_back(Comp{
-                    keel::as<keel::i32>(din.elemAsDouble(0 * Rr + r)),
-                    keel::as<keel::i32>(din.elemAsDouble(1 * Rr + r)),
-                    keel::as<keel::i32>(din.elemAsDouble(2 * Rr + r)),
-                    keel::as<keel::i32>(din.elemAsDouble(3 * Rr + r)),
-                    keel::as<keel::i32>(din.elemAsDouble(4 * Rr + r)),
-                    keel::as<keel::i32>(keel::round(din.elemAsDouble(5 * Rr + r)))});
+                    keel::as<keel::i32>(dv[0 * Rr + r]),
+                    keel::as<keel::i32>(dv[1 * Rr + r]),
+                    keel::as<keel::i32>(dv[2 * Rr + r]),
+                    keel::as<keel::i32>(dv[3 * Rr + r]),
+                    keel::as<keel::i32>(dv[4 * Rr + r]),
+                    keel::as<keel::i32>(keel::round(dv[5 * Rr + r]))});
         } else {
             const keel::usize n = din.numel();
             dates.reserve(n);
             for (keel::usize k = 0; k < n; ++k)
-                dates.push_back(serialToComp(din.elemAsDouble(k)));
+                dates.push_back(serialToComp(dv[k]));
         }
     }
     if (dates.empty())
@@ -108,7 +109,7 @@ Value datestr(keel::ArrayRef<Value> args, keel::Allocator *mr) {
     keel::StringRef fmt;
     if (args.size() >= 2) {
         const Value &f = args[1];
-        if (f.isChar() || f.isString()) {
+        if (f.isText()) {
             fmtOwned = f.toString();
             fmt = fmtOwned.as_ref();
         } else {
@@ -146,7 +147,8 @@ Value datestr(keel::ArrayRef<Value> args, keel::Allocator *mr) {
                 "yyyymmddTHHMMSS",      // 30
                 "yyyy-mm-dd HH:MM:SS",  // 31
             };
-            const keel::i32 code = keel::as<keel::i32>(keel::round(f.elemAsDouble(0)));
+            const keel::i32 code = keel::as<keel::i32>(keel::round(
+                f.isScalar() ? f.toScalar() : f.viewDouble(scratch)[0]));
             if (code < 0 || code > 31)
                 throw numkit::Error("datestr: unsupported numeric format code (expected 0-31)");
             fmt = DATEFORM[code];
@@ -240,7 +242,7 @@ Value datestr(keel::ArrayRef<Value> args, keel::Allocator *mr) {
 Value datevec(keel::ArrayRef<Value> args, keel::Allocator *mr) {
     if (args.empty())
         throw numkit::Error("datevec requires at least one argument");
-    if (args[0].isChar() || args[0].isString()) {
+    if (args[0].isText()) {
         const keel::String sOwned = args[0].toString();
         const keel::StringRef s = sOwned.as_ref();
         static const char *MON3s[] = {
@@ -293,7 +295,7 @@ Value datevec(keel::ArrayRef<Value> args, keel::Allocator *mr) {
         };
         keel::f64 Y = 0.0, Mo = 0.0, D = 0.0, H = 0.0, MI = 0.0, S = 0.0;
         bool ok = false;
-        if (args.size() >= 2 && (args[1].isChar() || args[1].isString())) {
+        if (args.size() >= 2 && args[1].isText()) {
             ok = tryFmt(args[1].toString(), Y, Mo, D, H, MI, S);
         } else {
             static const char *cands[] = {
@@ -314,11 +316,13 @@ Value datevec(keel::ArrayRef<Value> args, keel::Allocator *mr) {
 
     const Value &Din = args[0];
     const keel::usize N = Din.numel();
+    keel::ArenaTemp scratch = keel::get_scratch(mr);
+    const auto dv = Din.viewDouble(scratch);
     auto out = Value::matrix(N, 6, ValueType::DOUBLE, mr);
     keel::f64 *o = out.doubleDataMut();
     keel::f64 tmp[6];
     for (keel::usize i = 0; i < N; ++i) {
-        serialToCivil(Din.elemAsDouble(i), tmp[0], tmp[1], tmp[2], tmp[3], tmp[4], tmp[5]);
+        serialToCivil(dv[i], tmp[0], tmp[1], tmp[2], tmp[3], tmp[4], tmp[5]);
         for (keel::i32 c = 0; c < 6; ++c)
             o[i + c * N] = tmp[c];
     }
@@ -328,7 +332,7 @@ Value datevec(keel::ArrayRef<Value> args, keel::Allocator *mr) {
 Value yyyymmdd(keel::ArrayRef<Value> args, keel::Allocator *mr) {
     if (args.empty())
         throw numkit::Error("yyyymmdd requires one argument");
-    if (args[0].isChar() || args[0].isString())
+    if (args[0].isText())
         throw numkit::Error("yyyymmdd: string parsing not supported");
 
     auto packOne = [&](keel::f64 dval) {
@@ -345,10 +349,12 @@ Value yyyymmdd(keel::ArrayRef<Value> args, keel::Allocator *mr) {
     if (N == 1) {
         return Value::scalar(packOne(Din.toScalar()), mr);
     }
+    keel::ArenaTemp scratch = keel::get_scratch(mr);
+    const auto dv = Din.viewDouble(scratch);
     auto out = Value::matrix(Din.dims().rows(), Din.dims().cols(), ValueType::DOUBLE, mr);
     keel::f64 *o = out.doubleDataMut();
     for (keel::usize i = 0; i < N; ++i)
-        o[i] = packOne(Din.elemAsDouble(i));
+        o[i] = packOne(dv[i]);
     return out;
 }
 

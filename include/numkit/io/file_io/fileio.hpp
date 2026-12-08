@@ -5,99 +5,90 @@
 #include <keel/memory.h>
 #include <keel/ref.h>
 #include <numkit/value/value.hpp>
-
-
 #include <numkit/sys/fs_context.hpp>
 
 namespace numkit::io {
 
-/// @file
+/// @addtogroup group_iofun
+/// @{
+
+/// @file fileio.hpp
+/// @ingroup group_iofun
 /// @brief File I/O builtins — thin C++ API over the FsContext file-handle table
 /// (fopen/findFile).
 ///
-/// Each function takes the FsContext (VFS + fid table; moved out of Engine)
-/// and the argument span; results are written into
-/// `outs`. `nargout` is forwarded because several of these populate
-/// optional second returns (`[fid, errmsg]` from `fopen`,
-/// `[msg, code]` from `ferror`, …).
-///
-/// The inherently variadic call surface makes a `Span`-based
-/// signature the natural C++ API — typed wrappers would just re-parse
-/// the same args.
+/// Each function takes the FsContext (VFS + fid table) and argument span; results
+/// are written into `outs`. Callers slice `outs` to the requested output count
+/// (`1` or `2` for `[fid, errmsg]` in `fopen`, `[msg, code]` in `ferror`, etc.).
 
 /// @brief Open a file (`[fid, errmsg] = fopen(filename, permission, machineformat)`).
 ///
 /// Resolves `filename` through the engine VFS, creates a new fid in
-/// the engine's fid table, and returns it. On failure `fid = -1`
-/// and `errmsg` is populated.
+/// the fid table, and returns it. On failure `fid = -1` and `errmsg` is populated.
 ///
 /// @param fs       FsContext (VFS + fid table).
-/// @param args     Args: `(filename [, permission
-///                 [, machineformat]])`.
-/// @param nargout  Number of requested outputs (1 = fid only, 2 =
-///                 `[fid, errmsg]`).
-/// @param outs     Output slot(s).
+/// @param args     Args: `(filename [, permission [, machineformat]])`.
+/// @param outs     Output slot(s) (`1` = fid only, `2` = `[fid, errmsg]`).
+/// @param mr       Memory resource (nullptr -> process default).
 /// @see fclose, fread, fwrite
-void fopen(FsContext &fs, keel::ArrayRef<Value> args, keel::usize nargout, keel::MutArrayRef<Value> outs, keel::Allocator *mr = nullptr);
+void fopen(FsContext &fs, keel::ArrayRef<Value> args, keel::MutArrayRef<Value> outs, keel::Allocator *mr = nullptr);
 
 /// @brief Close a file (`status = fclose(fid)` or `fclose('all')`).
 ///
-/// Releases the fid back to the engine's fid table.
+/// Releases the fid back to the fid table.
 ///
 /// @param fs       FsContext.
 /// @param args     `(fid)` or `('all')`.
-/// @param nargout  Number of requested outputs.
 /// @param outs     Output slot for the status code.
+/// @param mr       Memory resource (nullptr -> process default).
 /// @see fopen
-void fclose(FsContext &fs, keel::ArrayRef<Value> args, keel::usize nargout, keel::MutArrayRef<Value> outs, keel::Allocator *mr = nullptr);
+void fclose(FsContext &fs, keel::ArrayRef<Value> args, keel::MutArrayRef<Value> outs, keel::Allocator *mr = nullptr);
 
-/// @brief Read one line, **without** the trailing newline
-/// (`line = fgetl(fid)`).
+/// @brief Read one line, **without** the trailing newline (`line = fgetl(fid)`).
 ///
 /// @param fs       FsContext.
 /// @param args     `(fid)`.
-/// @param nargout  Number of requested outputs.
 /// @param outs     Output slot for the line string (or -1 on EOF).
+/// @param mr       Memory resource (nullptr -> process default).
 /// @see fgets, feof
-void fgetl(FsContext &fs, keel::ArrayRef<Value> args, keel::usize nargout, keel::MutArrayRef<Value> outs, keel::Allocator *mr = nullptr);
+void fgetl(FsContext &fs, keel::ArrayRef<Value> args, keel::MutArrayRef<Value> outs, keel::Allocator *mr = nullptr);
 
-/// @brief Read one line, **including** the trailing newline
-/// (`line = fgets(fid [, nchar])`).
+/// @brief Read one line, **including** the trailing newline (`line = fgets(fid [, nchar])`).
 ///
 /// Optional second argument caps the number of characters read.
 ///
 /// @param fs       FsContext.
 /// @param args     `(fid [, nchar])`.
-/// @param nargout  Number of requested outputs.
 /// @param outs     Output slot for the line string (or -1 on EOF).
+/// @param mr       Memory resource (nullptr -> process default).
 /// @see fgetl, feof
-void fgets(FsContext &fs, keel::ArrayRef<Value> args, keel::usize nargout, keel::MutArrayRef<Value> outs, keel::Allocator *mr = nullptr);
+void fgets(FsContext &fs, keel::ArrayRef<Value> args, keel::MutArrayRef<Value> outs, keel::Allocator *mr = nullptr);
 
 /// @brief End-of-file test (`tf = feof(fid)`).
 ///
 /// @param fs       FsContext.
 /// @param args     `(fid)`.
-/// @param nargout  Number of requested outputs.
 /// @param outs     Output slot for the boolean status.
+/// @param mr       Memory resource (nullptr -> process default).
 /// @see fgetl, fgets
-void feof(FsContext &fs, keel::ArrayRef<Value> args, keel::usize nargout, keel::MutArrayRef<Value> outs, keel::Allocator *mr = nullptr);
+void feof(FsContext &fs, keel::ArrayRef<Value> args, keel::MutArrayRef<Value> outs, keel::Allocator *mr = nullptr);
 
 /// @brief Last I/O error for a fid (`[msg, code] = ferror(fid [, 'clear'])`).
 ///
 /// @param fs       FsContext.
 /// @param args     `(fid [, 'clear'])`.
-/// @param nargout  Number of requested outputs (1 = msg, 2 = `[msg, code]`).
-/// @param outs     Output slots.
-void ferror(FsContext &fs, keel::ArrayRef<Value> args, keel::usize nargout, keel::MutArrayRef<Value> outs, keel::Allocator *mr = nullptr);
+/// @param outs     Output slots (`1` = msg, `2` = `[msg, code]`).
+/// @param mr       Memory resource (nullptr -> process default).
+void ferror(FsContext &fs, keel::ArrayRef<Value> args, keel::MutArrayRef<Value> outs, keel::Allocator *mr = nullptr);
 
 /// @brief Current byte position in a file (`pos = ftell(fid)`).
 ///
 /// @param fs       FsContext.
 /// @param args     `(fid)`.
-/// @param nargout  Number of requested outputs.
 /// @param outs     Output slot for the byte offset.
+/// @param mr       Memory resource (nullptr -> process default).
 /// @see fseek, frewind
-void ftell(FsContext &fs, keel::ArrayRef<Value> args, keel::usize nargout, keel::MutArrayRef<Value> outs, keel::Allocator *mr = nullptr);
+void ftell(FsContext &fs, keel::ArrayRef<Value> args, keel::MutArrayRef<Value> outs, keel::Allocator *mr = nullptr);
 
 /// @brief Reposition a file pointer (`status = fseek(fid, offset, origin)`).
 ///
@@ -106,10 +97,10 @@ void ftell(FsContext &fs, keel::ArrayRef<Value> args, keel::usize nargout, keel:
 ///
 /// @param fs       FsContext.
 /// @param args     `(fid, offset, origin)`.
-/// @param nargout  Number of requested outputs.
 /// @param outs     Output slot for the status code.
+/// @param mr       Memory resource (nullptr -> process default).
 /// @see ftell, frewind
-void fseek(FsContext &fs, keel::ArrayRef<Value> args, keel::usize nargout, keel::MutArrayRef<Value> outs, keel::Allocator *mr = nullptr);
+void fseek(FsContext &fs, keel::ArrayRef<Value> args, keel::MutArrayRef<Value> outs, keel::Allocator *mr = nullptr);
 
 /// @brief Rewind a file pointer to the beginning (`frewind(fid)`).
 ///
@@ -117,15 +108,14 @@ void fseek(FsContext &fs, keel::ArrayRef<Value> args, keel::usize nargout, keel:
 ///
 /// @param fs       FsContext.
 /// @param args     `(fid)`.
-/// @param nargout  Number of requested outputs (always 0).
 /// @param outs     Unused output slot.
+/// @param mr       Memory resource (nullptr -> process default).
 /// @see fseek
-void frewind(FsContext &fs, keel::ArrayRef<Value> args, keel::usize nargout, keel::MutArrayRef<Value> outs, keel::Allocator *mr = nullptr);
+void frewind(FsContext &fs, keel::ArrayRef<Value> args, keel::MutArrayRef<Value> outs, keel::Allocator *mr = nullptr);
 
 // ── Binary I/O ───────────────────────────────────────────────────────
 
-/// @brief Read raw binary data
-/// (`A = fread(fid, size, precision, machineformat)`).
+/// @brief Read raw binary data (`A = fread(fid, size, precision, machineformat)`).
 ///
 /// `size` may be `Inf` (read all remaining) or `[m n]` (matrix-shaped
 /// output). `precision` selects the raw binary format;
@@ -133,21 +123,21 @@ void frewind(FsContext &fs, keel::ArrayRef<Value> args, keel::usize nargout, kee
 ///
 /// @param fs       FsContext.
 /// @param args     `(fid [, size [, precision [, machineformat]]])`.
-/// @param nargout  Number of requested outputs.
-/// @param outs     Output slot for the read array.
+/// @param outs     Output slot(s) (`1` = array, `2` = `[array, count]`).
+/// @param mr       Memory resource (nullptr -> process default).
 /// @see fwrite
-void fread(FsContext &fs, keel::ArrayRef<Value> args, keel::usize nargout, keel::MutArrayRef<Value> outs, keel::Allocator *mr = nullptr);
+void fread(FsContext &fs, keel::ArrayRef<Value> args, keel::MutArrayRef<Value> outs, keel::Allocator *mr = nullptr);
 
-/// @brief Write raw binary data
-/// (`count = fwrite(fid, array, precision, machineformat)`).
+/// @brief Write raw binary data (`count = fwrite(fid, array, precision, machineformat)`).
 ///
 /// Writes a `Value` as a packed binary stream into the fid's buffer.
 ///
 /// @param fs       FsContext.
 /// @param args     `(fid, array [, precision [, machineformat]])`.
-/// @param nargout  Number of requested outputs.
 /// @param outs     Output slot for the count of items written.
+/// @param mr       Memory resource (nullptr -> process default).
 /// @see fread
-void fwrite(FsContext &fs, keel::ArrayRef<Value> args, keel::usize nargout, keel::MutArrayRef<Value> outs, keel::Allocator *mr = nullptr);
+void fwrite(FsContext &fs, keel::ArrayRef<Value> args, keel::MutArrayRef<Value> outs, keel::Allocator *mr = nullptr);
 
+/// @}
 } // namespace numkit::io

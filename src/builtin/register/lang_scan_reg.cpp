@@ -20,27 +20,33 @@ using namespace numkit::builtin;
 
 namespace detail {
 
+inline keel::MutArrayRef<Value> sliceRequestedOuts(keel::MutArrayRef<Value> outs, keel::usize nargout) noexcept
+{
+    const keel::usize want = (nargout == 0u) ? 1u : nargout;
+    return keel::MutArrayRef<Value>(outs.data(), want < outs.size() ? want : outs.size());
+}
+
 void fscanf_reg(keel::ArrayRef<Value> args, keel::usize nargout, keel::MutArrayRef<Value> outs, CallContext &ctx)
 {
     argcheck::checkNargin(args.size(), 1, 3, "fscanf");
-    ::numkit::runtime::fscanf(coreEngine(ctx), args, nargout, outs);
+    ::numkit::runtime::fscanf(coreEngine(ctx), args, sliceRequestedOuts(outs, nargout));
 }
 
 void sscanf_reg(keel::ArrayRef<Value> args, keel::usize nargout, keel::MutArrayRef<Value> outs, CallContext &ctx)
 {
     argcheck::checkNargin(args.size(), 1, 3, "sscanf");
-    sscanf(args, nargout, outs, ctx.engine->allocator());
+    sscanf(args, sliceRequestedOuts(outs, nargout), ctx.engine->allocator());
 }
 
 void textscan_reg(keel::ArrayRef<Value> args, keel::usize nargout, keel::MutArrayRef<Value> outs, CallContext &ctx)
 {
-    ::numkit::runtime::textscan(coreEngine(ctx), args, nargout, outs);
+    ::numkit::runtime::textscan(coreEngine(ctx), args, sliceRequestedOuts(outs, nargout));
 }
 
 void textread_reg(keel::ArrayRef<Value> args, keel::usize nargout, keel::MutArrayRef<Value> outs, CallContext &ctx)
 {
     argcheck::checkNargin(args.size(), 1, "textread");
-    ::numkit::runtime::textread(coreEngine(ctx), args, nargout, outs);
+    ::numkit::runtime::textread(coreEngine(ctx), args, sliceRequestedOuts(outs, nargout));
 }
 
 } // namespace detail

@@ -1,5 +1,5 @@
 // toolboxes/.../strings_detail.hpp — private compute/register substrate (anon-in-
-// header, internal linkage per TU) shared by strings.cpp + strings_reg.cpp.
+// header, internal linkage per TU) shared by strfun sources.
 // Phase 2b compute/register split — see project_layering_refactor memory.
 #pragma once
 
@@ -25,13 +25,13 @@
 namespace numkit::builtin {
 
 namespace {
-// Format a SCALAR complex value as "re±|im|i" (MATLAB num2str). A common
+// Format a SCALAR complex value as "re±|im|i" (reference-engine num2str). A common
 // precision is used for both parts, derived from max(|re|,|im|) with the same
 // magnitude-aware rule as the real default: prec = max(floor(log10 M),0)+5.
 // precOverride >= 1 forces that precision (the num2str(z,N) form). An element
 // with exactly-zero imaginary part prints as a bare real (num2str(complex(5,0))
-// = "5"). The DEFAULT-precision/N forms for complex ARRAYS use MATLAB's
-// column-aligned layout and remain a deferred gap (see num2str_reg).
+// = "5"). The DEFAULT-precision/N forms for complex ARRAYS use the reference engine's
+// column-aligned layout and remain a deferred gap (see num2str).
 keel::String num2strComplexScalar(keel::c64 z, keel::i32 precOverride,
                                   keel::Allocator *alloc = keel::default_allocator())
 {
@@ -77,9 +77,9 @@ inline keel::String num2strComplexArray(const Value &x, keel::i32 precOverride,
     if (rows * cols == 0) return keel::String(alloc);
     const keel::c64 *d = x.complexData();
 
-    // Split into two probed regimes (MATLAB R2025b):
+    // Split into two probed regimes (reference engine):
     // 1) ALL imaginary parts == 0 (complex-typed storage of real data):
-    //    MATLAB formats EXACTLY like the real path — all-integer arrays
+    //    the reference engine formats EXACTLY like the real path — all-integer arrays
     //    use "%<maxchars+2>" left-justified fields; fractional arrays use
     //    "%<P+7>.<P>g" right-aligned fields; common blank columns stripped.
     // 2) Any nonzero imaginary part: EVERY element prints in a+bi form
@@ -174,14 +174,14 @@ inline keel::String num2strComplexArray(const Value &x, keel::i32 precOverride,
     return out;
 }
 
-// MATLAB's default num2str column format for a REAL, non-scalar array.
+// The reference engine's default num2str column format for a REAL, non-scalar array.
 // N >= 1 forces the precision (the num2str(X,N) form); N <= 0 selects the
 // default (auto): an all-integer array uses a fixed "%<W>.0f" field where
 // W = (max element character count incl sign) + 2; otherwise a magnitude-
 // aware "%<W>.<P>g" where P = max(floor(log10(maxabs)),0)+5 and W = P + 7.
 // The returned format is applied cyclically per row; the caller routes it
-// through the FMT overload, which performs MATLAB's common-blank-column
-// stripping and NaN/Inf spelling. Matches MATLAB R2025b across integer,
+// through the FMT overload, which performs the reference engine's common-blank-column
+// stripping and NaN/Inf spelling. Matches the reference engine across integer,
 // fractional, negative, and large/small-magnitude probes.
 [[maybe_unused]] keel::String num2strArrayFormat(const Value &x, keel::i32 N)
 {
@@ -195,14 +195,16 @@ inline keel::String num2strComplexArray(const Value &x, keel::i32 precOverride,
     keel::f64 maxabs = 0.0;
     bool allInt = true;
     keel::i32 maxChars = 1;
+    keel::ArenaTemp scratch = keel::get_scratch(nullptr);
+    const auto dv = x.viewDouble(scratch);
     for (keel::usize i = 0; i < n; ++i) {
-        const keel::f64 v = x.elemAsDouble(i);
+        const keel::f64 v = dv[i];
         if (!keel::is_finite(v)) { allInt = false; continue; }
         const keel::f64 a = keel::abs(v);
         if (a > maxabs) maxabs = a;
         if (v != keel::floor(v)) allInt = false;
         // Column width is driven by the DIGIT count of |v| (sign excluded):
-        // MATLAB's integer field is max-abs-digits + 2, and a minus sign is
+        // the reference engine's integer field is max-abs-digits + 2, and a minus sign is
         // absorbed into the field rather than widening it — num2str([-1 10
         // -100])='-1   10 -100' (width 5), not width 6. Measuring "%.0f" of v
         // (which includes '-') over-counted by one for negatives.
@@ -226,7 +228,7 @@ inline keel::String num2strComplexArray(const Value &x, keel::i32 precOverride,
 } // namespace
 namespace {
 
-// Element-wise string comparison with MATLAB cell-array broadcasting:
+// Element-wise string comparison with reference-engine cell-array broadcasting:
 //   char/string vs char/string -> scalar logical (whole-string compare)
 //   cell vs char/string-scalar  -> logical array shaped like the cell
 //   cell vs cell                -> element-wise; sizes must match, or one
@@ -242,7 +244,7 @@ Value strCmpElementwise(const Value &a, const Value &b, Pred cmp,
         return v.isCell() || (v.isString() && !v.isScalar());
     };
     auto isText = [](const Value &v) {
-        return v.isChar() || v.isString();
+        return v.isText();
     };
     auto elemIsText = [&](const Value &v, keel::usize idx) -> bool {
         return v.isCell() ? isText(v.cellAt(idx)) : v.isString();
@@ -298,7 +300,7 @@ Value strCmpElementwise(const Value &a, const Value &b, Pred cmp,
 }
 
 // strncmp/strncmpi predicate: if BOTH strings are at least n chars, compare
-// the first n; otherwise require full equality (MATLAB: strncmp('ab','ab',5)
+// the first n; otherwise require full equality (reference engine: strncmp('ab','ab',5)
 // is true, strncmp('ab','abc',5) is false).
 inline bool strnEq(keel::StringRef sa, keel::StringRef sb, keel::usize n)
 {
@@ -361,7 +363,7 @@ Value strsplitImpl(keel::StringRef s,
     return c;
 }
 
-// Append the MATLAB default whitespace delimiter set to `delims`.
+// Append the reference-engine default whitespace delimiter set to `delims`.
 void appendDefaultWhitespace(keel::Array<keel::String> &delims)
 {
     const char ws[] = {' ', '\t', '\n', '\r', '\f', '\v'};
@@ -381,7 +383,7 @@ void appendDelims(const Value &delim, keel::Array<keel::String> &delims)
 
 } // namespace
 namespace {
-// All 1-based indices of `pp` in `ss` (overlapping, like MATLAB) as a 1×k
+// All 1-based indices of `pp` in `ss` (overlapping, like the reference engine) as a 1×k
 // DOUBLE row vector; [] (0×0) if no match or `pp` is empty.
 [[maybe_unused]] Value strfindOne(keel::StringRef ss, keel::StringRef pp,
                  keel::Allocator *mr)
@@ -396,7 +398,7 @@ namespace {
         if (rel == keel::kInvalidIndex) break;
         const keel::usize hit = pos + rel;
         hits.push_back(hit + 1);  // 1-based
-        pos = hit + 1;            // overlapping matches like MATLAB
+        pos = hit + 1;            // overlapping matches like reference engine
     }
     if (hits.empty())
         return Value::matrix(0, 0, ValueType::DOUBLE, mr);
@@ -435,7 +437,7 @@ namespace {
 inline keel::String readSide(const Value &side, const char *def)
 {
     if (side.isEmpty()) return keel::String::from(def);
-    if (!side.isChar() && !side.isString())
+    if (!side.isText())
         throw numkit::Error("string-side argument must be a string");
     keel::String s = side.toString();
     s.to_ascii_lower_in_place();
@@ -463,7 +465,7 @@ Value applyCharPred(const Value &s, PredFn pred, keel::Allocator *mr)
         return r;
     }
     if (s.isString()) {
-        // For string array, MATLAB returns a cell array of logical
+        // For string array, the reference engine returns a cell array of logical
         // arrays (one per element). For now support scalar strings.
         if (s.numel() == 1) {
             const keel::StringRef str = s.asStringRef();
@@ -487,7 +489,7 @@ struct PosRange { keel::usize begin; keel::usize end; bool found; };
 // character" anchor). For a string pattern, [pos, pos+len).
 PosRange resolvePos(keel::StringRef s, const Value &p)
 {
-    if (p.isChar() || p.isString()) {
+    if (p.isText()) {
         const keel::StringRef pat = p.asStringRef();
         if (pat.empty()) return {0, 0, false};
         const keel::usize pos = s.find(pat);
@@ -526,8 +528,8 @@ findAllBetweenPairs(keel::StringRef ss, const Value &start, const Value &end,
                     keel::Allocator *alloc = keel::default_allocator())
 {
     keel::Array<BetweenMatch> matches(alloc);
-    const bool startIsPattern = (start.isChar() || start.isString());
-    const bool endIsPattern   = (end.isChar()   || end.isString());
+    const bool startIsPattern = start.isText();
+    const bool endIsPattern   = end.isText();
 
     if (!startIsPattern || !endIsPattern) {
         // Numeric-anchor form: at most one match.
@@ -621,9 +623,10 @@ keel::String toBaseString(keel::u64 v, keel::i32 base, keel::i32 minWidth,
     auto *salloc = scratch.allocator();
     auto rows = keel::Array<keel::String>(salloc);
     rows.reserve(n);
+    const auto dv = d.viewDouble(scratch);
     keel::i32 maxW = minWidth;
     for (keel::usize i = 0; i < n; ++i) {
-        const keel::f64 v = d.elemAsDouble(i);
+        const keel::f64 v = dv[i];
         if (v < 0) throw Error("dec2*: value must be non-negative",
                                 0, 0, "dec2", "", "numkit:dec2:negative");
         rows.push_back(toBaseString(keel::as<keel::u64>(v), base, 0, salloc));
@@ -645,7 +648,7 @@ keel::String toBaseString(keel::u64 v, keel::i32 base, keel::i32 minWidth,
 namespace {
 // Interpret a hex string as the raw IEEE-754 bit pattern of a double.
 // Whitespace is skipped (a char matrix pads short rows with spaces); the
-// digits are right-padded with '0' to 16 (MATLAB: hex2num('4') == 2).
+// digits are right-padded with '0' to 16 (reference engine: hex2num('4') == 2).
 [[maybe_unused]] keel::f64 hexBitsToDouble(keel::StringRef raw)
 {
     char h[16];
@@ -671,7 +674,7 @@ namespace {
 } // anon
 namespace {
 // Parse a base-`base` (2..36) digit string: 0-9 then A-Z / a-z. Whitespace
-// is skipped (MATLAB pads short rows of a char matrix with spaces).
+// is skipped (the reference engine pads short rows of a char matrix with spaces).
 [[maybe_unused]] keel::u64 parseBaseN(keel::StringRef s, keel::i32 base)
 {
     keel::u64 v = 0;
@@ -693,10 +696,10 @@ namespace {
 } // anon
 namespace {
 
-// MATLAB's rat() uses the **regularized** continued-fraction expansion:
+// The reference engine's rat() uses the **regularized** continued-fraction expansion:
 // at each step it picks `a = round(r)` (nearest integer, half-away-from-
 // zero), not floor(r). This produces signed coefficients (e.g. 0.5 →
-// `[1, -2]`, recovering 1 + 1/-2 = 0.5) and matches MATLAB's display
+// `[1, -2]`, recovering 1 + 1/-2 = 0.5) and matches the reference engine's display
 // `'1 + 1/(-2)'` exactly. The standard CF recurrence h_n = a_n·h_{n-1}
 // + h_{n-2}, k_n = a_n·k_{n-1} + k_{n-2} works unchanged for signed a_n.
 //
@@ -747,7 +750,7 @@ RatExpansion ratExpansion(keel::f64 x, keel::f64 tol)
     return r;
 }
 
-// Build MATLAB's nested CF-string from the coefficient sequence:
+// Build the reference engine's nested CF-string from the coefficient sequence:
 //   1 coeff   →  "a0"
 //   2 coeffs  →  "a0 + 1/(a1)"
 //   3 coeffs  →  "a0 + 1/(a1 + 1/(a2))"
@@ -771,7 +774,7 @@ RatExpansion ratExpansion(keel::f64 x, keel::f64 tol)
     return s;
 }
 
-// Default tol per MATLAB docs: `1e-6 * norm(X(:),1)`. For a scalar
+// Default tol per reference-engine docs: `1e-6 * norm(X(:),1)`. For a scalar
 // input that's `1e-6 * |x|`, with a small floor at 1e-6 so x=0 still
 // terminates (the loop hits frac == 0 at i=0 anyway, but keep safe).
 inline keel::f64 defaultRatTol(keel::f64 x)
@@ -852,7 +855,7 @@ bool strMatchAny(keel::StringRef srcRef, keel::ArrayRef<keel::String> pats,
 
 // Shared driver for contains/startsWith/endsWith: a cell array or a non-scalar
 // string-array SOURCE maps element-wise to a LOGICAL array of the same shape
-// (MATLAB); a scalar char/string source returns a logical scalar. The pattern
+// (reference engine); a scalar char/string source returns a logical scalar. The pattern
 // argument may itself be a scalar or a cell/string array (any-match).
 [[maybe_unused]] Value strPredicate(const Value &s, const Value &pat, bool ignoreCase,
                    StrPred pred, keel::Allocator *mr)
@@ -885,10 +888,12 @@ namespace {
 [[maybe_unused]] Value elemScalar(const Value &x, keel::usize i, keel::Allocator *mr)
 {
     if (x.isNumeric()) {
-        return Value::scalar(x.elemAsDouble(i), mr);
+        if (x.type() == ValueType::DOUBLE) return Value::scalar(x.doubleData()[i], mr);
+        keel::ArenaTemp scratch = keel::get_scratch(mr);
+        return Value::scalar(x.viewDouble(scratch)[i], mr);
     }
     if (x.isLogical()) {
-        return Value::logicalScalar(x.elemAsDouble(i) != 0, mr);
+        return Value::logicalScalar(x.logicalData()[i] != 0, mr);
     }
     if (x.isString())  return Value::stringScalar(x.stringElemRef(i), mr);
     if (x.isCell())    return x.cellAt(i);  // cell-of-strings allowed
@@ -924,7 +929,7 @@ namespace {
     }
 }
 
-// Split `s` by `delim` keeping empty tokens (MATLAB `split` semantics).
+// Split `s` by `delim` keeping empty tokens (reference-engine `split` semantics).
 [[maybe_unused]] void splitKeepEmpty(keel::StringRef s, keel::StringRef delim,
                     keel::Array<keel::StringRef> &out)
 {

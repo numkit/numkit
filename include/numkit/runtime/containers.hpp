@@ -32,13 +32,13 @@ namespace containers {
 /// @param mr Memory resource for container state.
 /// @return Container Value object.
 /// @see dictionary
-Value map(keel::Allocator *mr = nullptr);
+[[nodiscard]] Value map(keel::Allocator *mr = nullptr);
 
 /// @brief Creates an empty `dictionary` (value semantics: copies are independent).
 /// @param mr Memory resource for container state.
 /// @return Dictionary Value object.
 /// @see map
-Value dictionary(keel::Allocator *mr = nullptr);
+[[nodiscard]] Value dictionary(keel::Allocator *mr = nullptr);
 
 // ── Operations (work on either container) ────────────────────
 
@@ -53,7 +53,7 @@ void set(Value &m, const Value &key, const Value &val);
 /// @param key Key Value to search.
 /// @return Value associated with key.
 /// @see isKey
-Value get(const Value &m, const Value &key);
+[[nodiscard]] Value get(const Value &m, const Value &key);
 
 /// @brief Checks whether specified key exists in container.
 /// @param m Container Value object.
@@ -77,14 +77,14 @@ keel::usize count(const Value &m);
 /// @param mr Memory resource for output allocation.
 /// @return Keys array (string, numeric, or cell).
 /// @see values
-Value keys(const Value &m, keel::Allocator *mr = nullptr);
+[[nodiscard]] Value keys(const Value &m, keel::Allocator *mr = nullptr);
 
 /// @brief Extracts all values from container as an array or cell array.
 /// @param m Container Value object.
 /// @param mr Memory resource for output allocation.
 /// @return Values array (homogeneous array or cell).
 /// @see keys
-Value values(const Value &m, keel::Allocator *mr = nullptr);
+[[nodiscard]] Value values(const Value &m, keel::Allocator *mr = nullptr);
 
 } // namespace containers
 } // namespace numkit::runtime

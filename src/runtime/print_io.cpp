@@ -39,7 +39,7 @@ keel::usize fprintf(Engine &engine, keel::ArrayRef<Value> args)
         return 0;
     keel::Allocator *mr = engine.allocator();
 
-    // First-arg-is-fid disambiguation: MATLAB allows both
+    // First-arg-is-fid disambiguation: allow both
     //   fprintf(format, …)  and  fprintf(fid, format, …)
     // We detect the latter via "leading numeric scalar followed by char".
     keel::i32 fid = 1;
@@ -60,7 +60,7 @@ keel::usize fprintf(Engine &engine, keel::ArrayRef<Value> args)
         auto *f = engine.findFile(fid);
         if (!f || !f->forWrite)
             throw Error("fprintf: invalid file identifier");
-        // For 'a'/'a+' (appendOnly) snap to end first — MATLAB's
+        // For 'a'/'a+' (appendOnly) snap to end first — matches reference
         // contract regardless of prior seek.
         keel::usize writePos = f->appendOnly ? f->buffer.size() : f->cursor;
         if (writePos + result.size() > f->buffer.size())

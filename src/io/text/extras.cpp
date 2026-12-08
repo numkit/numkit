@@ -138,7 +138,7 @@ keel::Array<keel::StringRef> splitRow(keel::StringRef line, keel::Allocator *all
 //
 // Mirrors csvreadFromString / csvwriteToString: a C++ embedder can turn a
 // delimited text blob into a numeric matrix (and back) with no Engine. The
-// MATLAB-facing readmatrix / writematrix add VFS read/write on top.
+// reference-engine-facing readmatrix / writematrix add VFS read/write on top.
 // ════════════════════════════════════════════════════════════════════════
 
 Value readmatrixFromString(keel::StringRef content, keel::Allocator *mr)
@@ -170,7 +170,7 @@ Value readmatrixFromString(keel::StringRef content, keel::Allocator *mr)
         row.reserve(toks.size());
         for (keel::StringRef t : toks) {
             keel::f64 v = 0.0;
-            tryParseDouble(trimWs(t), v);     // unparseable → 0 (MATLAB compat)
+            tryParseDouble(trimWs(t), v);     // unparseable → 0 (reference-engine compat)
             row.push_back(v);
         }
         if (row.size() > maxCols) maxCols = row.size();
@@ -200,11 +200,13 @@ keel::String writematrixToString(const Value &m)
                     0, 0, "writematrix", "", "numkit:writematrix:nd");
     const keel::usize R = d.rows(), C = d.cols();
 
+    keel::ArenaTemp scratch = keel::get_scratch();
+    const keel::ArrayRef<keel::f64> vals = m.viewDouble(scratch);
     keel::String out;
     for (keel::usize r = 0; r < R; ++r) {
         for (keel::usize c = 0; c < C; ++c) {
             if (c) out.push_back(',');
-            const keel::f64 v = m.elemAsDouble(c * R + r);
+            const keel::f64 v = vals[c * R + r];
             if (keel::is_finite(v) && keel::floor(v) == v && keel::abs(v) < 1e16) {
                 keel::format_into(out, "{}", keel::as<keel::i64>(v));
             } else {
@@ -249,21 +251,21 @@ void writelines(FsContext &fs, const Value &lines, keel::StringRef filename)
     };
 
     if (lines.isString() && lines.numel() != 1) {
-        // String ARRAY → one line per element (MATLAB writelines contract).
+        // String ARRAY → one line per element (reference-engine writelines contract).
         // Must precede the scalar branch: Value::toString() on a string array
-        // returns only element [0], so the old (isChar||isString) catch-all
+        // returns only element [0], so the old isText() catch-all
         // silently wrote just the first line. See bugs/io/writelines.md.
         const keel::usize n = lines.numel();
         for (keel::usize i = 0; i < n; ++i)
             append(lines.stringElemRef(i));
-    } else if (lines.isChar() || lines.isString()) {
+    } else if (lines.isText()) {
         // Single char row / scalar string → one line.
         append(lines.asStringRef());
     } else if (lines.isCell()) {
         const keel::usize n = lines.numel();
         for (keel::usize i = 0; i < n; ++i) {
             const Value &cell = lines.cellAt(i);
-            if (!cell.isChar() && !cell.isString())
+            if (!cell.isText())
                 throw Error("writelines: each cell element must be a string",
                             0, 0, "writelines", "", "numkit:writelines:badCell");
             append(cell.toString());

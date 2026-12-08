@@ -44,7 +44,7 @@ Value strjoin(const Value &c, keel::StringRef delim, keel::Allocator *mr)
 Value append(keel::ArrayRef<Value> parts, keel::Allocator *mr)
 {
     // Same shape as strcat but does NOT trim trailing whitespace from
-    // char-array operands (MATLAB's "append" is the literal-concatenate
+    // char-array operands (the reference engine's "append" is the literal-concatenate
     // variant that script users reach for).
     keel::String out;
     for (const auto &p : parts) {
@@ -56,7 +56,7 @@ Value append(keel::ArrayRef<Value> parts, keel::Allocator *mr)
 
 Value count(const Value &s, const Value &pat, keel::Allocator *mr)
 {
-    // pat may be a single pattern or a cell/string array of patterns; MATLAB
+    // pat may be a single pattern or a cell/string array of patterns; the reference engine
     // sums the non-overlapping occurrence counts across all listed patterns.
     // A cell str input is processed element-wise, returning a DOUBLE array the
     // same shape as the cell (counts per element).
@@ -72,7 +72,7 @@ Value count(const Value &s, const Value &pat, keel::Allocator *mr)
                 const keel::usize rel = ss.substr(pos, ss.size() - pos).find(pp.as_ref());
                 if (rel == keel::kInvalidIndex) break;
                 ++n;
-                pos += rel + pp.size();   // non-overlapping (matches MATLAB)
+                pos += rel + pp.size();   // non-overlapping (matches reference engine)
             }
         }
         return keel::as<keel::f64>(n);
@@ -103,7 +103,7 @@ Value count(const Value &s, const Value &pat, keel::Allocator *mr)
 
 Value erase(const Value &s, const Value &pat, keel::Allocator *mr)
 {
-    // pat may be a single pattern or a cell/string array; MATLAB removes every
+    // pat may be a single pattern or a cell/string array; the reference engine removes every
     // occurrence of each listed pattern, applied in order. A cell str input is
     // processed element-wise, returning a cell of char vectors (same shape).
     keel::ArenaTemp scratch = keel::get_scratch(mr);
@@ -137,7 +137,7 @@ Value erase(const Value &s, const Value &pat, keel::Allocator *mr)
 Value replace(const Value &s, const Value &oldPat, const Value &newPat, keel::Allocator *mr)
 {
     // oldPat/newPat may each be a single pattern OR a cell / string array.
-    // MATLAB scans the source once, left to right: at each position the FIRST
+    // The reference engine scans the source once, left to right: at each position the FIRST
     // old pattern (in list order) that matches there is replaced with its
     // corresponding new text, then the scan advances past the matched source
     // (no re-scanning, no chain-replacement). A single NEW applies to every
@@ -207,7 +207,7 @@ Value splitlines(const Value &s, keel::Allocator *mr)
             cur.push_back(c);
         }
     }
-    // Always push the final segment, even if empty (matches MATLAB:
+    // Always push the final segment, even if empty (matches reference engine:
     // splitlines("a\nb") returns 2 entries; splitlines("a\n") returns 2).
     parts.push_back(keel::move(cur));
     auto out = Value::cell(parts.size(), 1, mr);
@@ -217,7 +217,7 @@ Value splitlines(const Value &s, keel::Allocator *mr)
 }
 
 
-// Pad ONE string to width n on the given side with char ch. MATLAB 'both'
+// Pad ONE string to width n on the given side with char ch. Reference-engine 'both'
 // splits the extra padding floor(pad/2) left, ceil(pad/2) right.
 static keel::String padOne(keel::StringRef r, keel::usize n, keel::StringRef sd, char ch)
 {
@@ -248,7 +248,7 @@ Value pad(const Value &s, keel::usize n, const Value &side, const Value &padChar
         throw Error("pad: side must be 'left', 'right', or 'both'",
                      0, 0, "pad", "", "numkit:pad:badSide");
     char ch = ' ';
-    if (!padChar.isEmpty() && (padChar.isChar() || padChar.isString())) {
+    if (!padChar.isEmpty() && padChar.isText()) {
         const keel::StringRef p = padChar.asStringRef();
         if (!p.empty()) ch = p[0];
     }
@@ -264,7 +264,7 @@ Value strip(const Value &s, const Value &side, const Value &ch, keel::Allocator 
     const keel::StringRef sdRef = sd.as_ref();
     keel::StringRef csRef(" \t\r\n\f\v");
     bool noStrip = false;  // explicit empty strip-set => no-op
-    if (!ch.isEmpty() && (ch.isChar() || ch.isString())) {
+    if (!ch.isEmpty() && ch.isText()) {
         csRef = ch.asStringRef();
         if (csRef.empty()) noStrip = true;
     }
@@ -379,7 +379,7 @@ Value isstringscalar(const Value &x, keel::Allocator *mr)
 
 Value isstrprop(const Value &s, const Value &category, keel::Allocator *mr)
 {
-    if (!category.isChar() && !category.isString())
+    if (!category.isText())
         throw Error("isstrprop: category must be a string",
                      0, 0, "isstrprop", "", "numkit:isstrprop:cat");
     const keel::StringRef cat = category.asStringRef();
@@ -460,7 +460,7 @@ Value extractBetween(const Value &s, const Value &start, const Value &end, bool 
     const keel::StringRef ss = s.asStringRef();
     keel::ArenaTemp scratch = keel::get_scratch(mr);
     const auto matches = findAllBetweenPairs(ss, start, end, scratch.allocator());
-    // MATLAB returns an M-by-1 cell of inner strings — even for a
+    // The reference engine returns an M-by-1 cell of inner strings — even for a
     // single match. Empty result is a 0-by-1 cell. See BUGS.md #27.
     auto c = Value::cell(matches.size(), 1, mr);
     for (keel::usize i = 0; i < matches.size(); ++i) {

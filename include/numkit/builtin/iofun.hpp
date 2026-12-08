@@ -16,7 +16,7 @@ namespace numkit::builtin {
 /// @{
 
 
-/// @file
+/// @file iofun.hpp
 /// @ingroup group_iofun
 /// @brief Formatted text I/O and display builtins.
 ///
@@ -29,7 +29,7 @@ namespace numkit::builtin {
 /// @param mr Memory resource for allocations (nullptr for default).
 /// @return Formatted character array or string Value.
 /// @see fprintf, sscanf
-Value sprintf(const Value &fmt, keel::ArrayRef<Value> args, keel::Allocator *mr = nullptr);
+[[nodiscard]] Value sprintf(const Value &fmt, keel::ArrayRef<Value> args, keel::Allocator *mr = nullptr);
 
 /// @brief Formats data into a C++ string according to format string `fmt`.
 /// @param fmt Format string.
@@ -64,14 +64,13 @@ keel::i32 fprintf(std::FILE *stream, keel::StringRef fmt, keel::ArrayRef<Value> 
 /// @param mr Memory resource.
 /// @return Scanned values array.
 /// @see textscan, sprintf
-Value sscanf(keel::StringRef str, keel::StringRef fmt, keel::Allocator *mr = nullptr);
+[[nodiscard]] Value sscanf(keel::StringRef str, keel::StringRef fmt, keel::Allocator *mr = nullptr);
 
 /// @brief Reads formatted data from a string with multi-output support (`[A, count, errmsg, nextindex] = sscanf(...)`).
 /// @param args Input arguments span `[str, fmt, size]`.
-/// @param nargout Number of requested outputs.
-/// @param outs Output spans to fill with results.
+/// @param outs Output spans sized to the requested output count.
 /// @param mr Memory resource.
-void sscanf(keel::ArrayRef<Value> args, keel::usize nargout, keel::MutArrayRef<Value> outs, keel::Allocator *mr = nullptr);
+void sscanf(keel::ArrayRef<Value> args, keel::MutArrayRef<Value> outs, keel::Allocator *mr = nullptr);
 
 
 /// @}

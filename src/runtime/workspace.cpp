@@ -31,12 +31,12 @@
 namespace numkit::runtime {
 
 // save / load (workspace persistence) — impl + matio v5 .mat backend live
-// in workspace/saveload.cpp (+ saveload_mat.cpp). Their reg adapters are
+// in workspace/saveload.cpp (+ saveload_mat.cpp). Their runtime adapters are
 // defined there; declared here so registerWorkspaceRuntime can register
-// them bare (MATLAB save/load are base builtins).
+// them bare (save/load are base builtins).
 namespace detail {
-void save_reg(keel::ArrayRef<Value>, keel::usize, keel::MutArrayRef<Value>, CallContext &);
-void load_reg(keel::ArrayRef<Value>, keel::usize, keel::MutArrayRef<Value>, CallContext &);
+void rt_save(keel::ArrayRef<Value>, keel::usize, keel::MutArrayRef<Value>, CallContext &);
+void rt_load(keel::ArrayRef<Value>, keel::usize, keel::MutArrayRef<Value>, CallContext &);
 } // namespace detail
 
 namespace {
@@ -57,7 +57,7 @@ keel::StringRef extractStem(keel::StringRef fname)
     return stem;
 }
 
-void clear_reg(keel::ArrayRef<Value> args, keel::usize,
+void rt_clear(keel::ArrayRef<Value> args, keel::usize,
                keel::MutArrayRef<Value> outs, CallContext &ctx)
 {
     auto *env = ctx.env;
@@ -75,14 +75,14 @@ void clear_reg(keel::ArrayRef<Value> args, keel::usize,
         return;
     }
 
-    keel::String first = (args[0].isChar() || args[0].isString())
+    keel::String first = args[0].isText()
                              ? args[0].toString()
                              : keel::String();
 
     if (first == "-regexp") {
         keel::Array<keel::String> pats;
         for (keel::usize i = 1; i < args.size(); ++i) {
-            if (!args[i].isChar() && !args[i].isString()) continue;
+            if (!args[i].isText()) continue;
             keel::String patStr = args[i].toString();
             try {
                 builtin::regexValidate(patStr);
@@ -123,7 +123,7 @@ void clear_reg(keel::ArrayRef<Value> args, keel::usize,
             if (!insideFunc) coreEngine(ctx).markClearAll();
         } else {
             for (keel::usize i = 1; i < args.size(); ++i) {
-                if (args[i].isChar() || args[i].isString()) {
+                if (args[i].isText()) {
                     keel::String gname = args[i].toString();
                     if (gs) gs->remove(gname);
                     env->remove(gname);
@@ -174,7 +174,7 @@ void clear_reg(keel::ArrayRef<Value> args, keel::usize,
         }
     } else {
         for (auto &a : args) {
-            if (a.isChar() || a.isString()) {
+            if (a.isText()) {
                 keel::String vname = a.toString();
                 env->remove(vname);
                 if (!insideFunc)
@@ -187,14 +187,14 @@ void clear_reg(keel::ArrayRef<Value> args, keel::usize,
     outs[0] = Value();
 }
 
-void import_reg(keel::ArrayRef<Value> args, keel::usize,
-                keel::MutArrayRef<Value> outs, CallContext &ctx)
+void rt_import(keel::ArrayRef<Value> args, keel::usize,
+               keel::MutArrayRef<Value> outs, CallContext &ctx)
 {
     auto fail = [](keel::StringRef msg) {
         throw numkit::Error(keel::format("import: {}", msg).c_str());
     };
     auto asString = [&](const Value &v, keel::usize i) -> keel::String {
-        if (!v.isChar() && !v.isString())
+        if (!v.isText())
             fail(keel::format("argument {} must be a string", i + 1));
         return v.toString();
     };
@@ -223,7 +223,7 @@ void import_reg(keel::ArrayRef<Value> args, keel::usize,
 
     if (args.empty()) fail("requires at least one argument");
 
-    if (args.size() == 3 && (args[1].isChar() || args[1].isString())
+    if (args.size() == 3 && args[1].isText()
         && args[1].toString() == "as") {
         Import imp;
         keel::String s0 = asString(args[0], 0);
@@ -253,7 +253,7 @@ void import_reg(keel::ArrayRef<Value> args, keel::usize,
     outs[0] = Value();
 }
 
-void assignin_reg(keel::ArrayRef<Value> args, keel::usize,
+void rt_assignin(keel::ArrayRef<Value> args, keel::usize,
                   keel::MutArrayRef<Value> outs, CallContext &ctx)
 {
     if (args.size() != 3)
@@ -280,7 +280,7 @@ void assignin_reg(keel::ArrayRef<Value> args, keel::usize,
     outs[0] = Value();
 }
 
-void inputname_reg(keel::ArrayRef<Value> args, keel::usize,
+void rt_inputname(keel::ArrayRef<Value> args, keel::usize,
                    keel::MutArrayRef<Value> outs, CallContext &ctx)
 {
     if (args.size() != 1)
@@ -313,7 +313,7 @@ void collectWorkspaceNames(Environment *env, keel::ArrayRef<Value> args,
             if (!isPseudo(p) && env->get(p)) uniqNames.insert(p.clone(alloc));
     } else {
         for (auto &a : args) {
-            if (a.isChar() || a.isString()) {
+            if (a.isText()) {
                 keel::String varName = a.toString();
                 if (!isPseudo(varName)
                     && (env->getLocal(varName)
@@ -330,7 +330,7 @@ void collectWorkspaceNames(Environment *env, keel::ArrayRef<Value> args,
     keel::sort(outNames);
 }
 
-void who_reg(keel::ArrayRef<Value> args, keel::usize nargout,
+void rt_who(keel::ArrayRef<Value> args, keel::usize nargout,
              keel::MutArrayRef<Value> outs, CallContext &ctx)
 {
     auto *env = ctx.env;
@@ -376,7 +376,7 @@ void who_reg(keel::ArrayRef<Value> args, keel::usize nargout,
     outs[0] = Value();
 }
 
-void whos_reg(keel::ArrayRef<Value> args, keel::usize nargout,
+void rt_whos(keel::ArrayRef<Value> args, keel::usize nargout,
               keel::MutArrayRef<Value> outs, CallContext &ctx)
 {
     auto *env = ctx.env;
@@ -487,8 +487,8 @@ void whos_reg(keel::ArrayRef<Value> args, keel::usize nargout,
     outs[0] = Value();
 }
 
-void exist_reg(keel::ArrayRef<Value> args, keel::usize,
-               keel::MutArrayRef<Value> outs, CallContext &ctx)
+void rt_exist(keel::ArrayRef<Value> args, keel::usize,
+              keel::MutArrayRef<Value> outs, CallContext &ctx)
 {
     if (args.empty())
         throw numkit::Error("exist requires a name argument");
@@ -497,7 +497,7 @@ void exist_reg(keel::ArrayRef<Value> args, keel::usize,
     coreEngine(ctx).syncFrameToEnv(env);
 
     keel::String typeFilter;
-    if (args.size() >= 2 && (args[1].isChar() || args[1].isString()))
+    if (args.size() >= 2 && args[1].isText())
         typeFilter = args[1].toString();
 
     if (typeFilter == "class") {
@@ -570,7 +570,7 @@ void exist_reg(keel::ArrayRef<Value> args, keel::usize,
     outs[0] = Value::scalar(code, ctx.engine->allocator());
 }
 
-void clearvars_reg(keel::ArrayRef<Value> args, keel::usize,
+void rt_clearvars(keel::ArrayRef<Value> args, keel::usize,
                    keel::MutArrayRef<Value> outs, CallContext &ctx)
 {
     auto *env = ctx.env;
@@ -591,7 +591,7 @@ void clearvars_reg(keel::ArrayRef<Value> args, keel::usize,
     bool exceptMode = false;
     keel::Array<keel::String> names;
     for (keel::usize i = 0; i < args.size(); ++i) {
-        if (!args[i].isChar() && !args[i].isString()) continue;
+        if (!args[i].isText()) continue;
         keel::String s = args[i].toString();
         if (s == "-except") { exceptMode = true; continue; }
         names.push_back(keel::move(s));
@@ -621,16 +621,16 @@ void clearvars_reg(keel::ArrayRef<Value> args, keel::usize,
 
 void registerWorkspaceRuntime(Engine &engine)
 {
-    engine.registerFunction("clear",     &clear_reg);
-    engine.registerFunction("import",    &import_reg);
-    engine.registerFunction("assignin",  &assignin_reg);
-    engine.registerFunction("inputname", &inputname_reg);
-    engine.registerFunction("who",       &who_reg);
-    engine.registerFunction("whos",      &whos_reg);
-    engine.registerFunction("exist",     &exist_reg);
-    engine.registerFunction("clearvars", &clearvars_reg);
-    engine.registerFunction("save",      &detail::save_reg);
-    engine.registerFunction("load",      &detail::load_reg);
+    engine.registerFunction("clear",     &rt_clear);
+    engine.registerFunction("import",    &rt_import);
+    engine.registerFunction("assignin",  &rt_assignin);
+    engine.registerFunction("inputname", &rt_inputname);
+    engine.registerFunction("who",       &rt_who);
+    engine.registerFunction("whos",      &rt_whos);
+    engine.registerFunction("exist",     &rt_exist);
+    engine.registerFunction("clearvars", &rt_clearvars);
+    engine.registerFunction("save",      &detail::rt_save);
+    engine.registerFunction("load",      &detail::rt_load);
 }
 
 } // namespace numkit::runtime

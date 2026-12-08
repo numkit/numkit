@@ -508,16 +508,15 @@ keel::UniquePtr<ASTNode> Engine::parseCode_(keel::StringRef code)
 void Engine::reinstallConstants()
 {
     constantsEnv_->set("pi", Value::scalar(keel::kPi, mr_));
-    // `nan` / `NaN` / `inf` / `Inf` are MATLAB built-in functions, not
-    // constants. Bare `nan` calls nan() → scalar NaN; `nan(M, N)` calls
-    // nan(M, N) → MxN matrix of NaN; `nan(M, N, 'single')` returns
-    // single-precision. Registration lives in toolboxes/builtin/src/library.cpp
-    // via nan_reg / inf_reg. Same pattern as true/false (BUGS.md #30).
-    // `true` and `false` are MATLAB built-in functions, not constants.
-    // Bare `true` calls true() → scalar logical 1; `true(M, N)` calls
-    // true(M, N) → MxN logical array. Registration lives in
-    // toolboxes/builtin/src/library.cpp via true_reg / false_reg. See
-    // BUGS.md #30.
+    // `nan` / `NaN` / `inf` / `Inf` are built-in functions in the reference
+    // engine, not constants. Bare `nan` calls nan() → scalar NaN; `nan(M, N)`
+    // calls nan(M, N) → MxN matrix of NaN; `nan(M, N, 'single')` returns
+    // single-precision. Registration lives in the builtin library (`nan` /
+    // `inf`). Same pattern as true/false (BUGS.md #30).
+    // `true` and `false` are built-in functions in the reference engine, not
+    // constants. Bare `true` calls true() → scalar logical 1; `true(M, N)`
+    // calls true(M, N) → MxN logical array. Registration lives in the
+    // builtin library (`true` / `false`). See BUGS.md #30.
     constantsEnv_->set("i", Value::complexScalar(0.0, 1.0, mr_));
     constantsEnv_->set("j", Value::complexScalar(0.0, 1.0, mr_));
 
@@ -904,7 +903,7 @@ Value Engine::runOneChunk(const ASTNode *ast, keel::Arc<const keel::String> src)
     // membership (workspaceEnv_->globals_, the single source of truth) so the
     // next chunk's compile can see them and reads/writes route through
     // globalsEnv_. A freshly declared global with no value yet IS [] (matches
-    // TreeWalker::execGlobalPersistent and MATLAB: visible to who/exist, reads
+    // TreeWalker::execGlobalPersistent and the reference engine: visible to who/exist, reads
     // as an empty matrix). Idempotent.
     auto updateTopLevelGlobals = [&]() {
         for (auto &g : chunk.ownGlobalDecls) {
@@ -931,7 +930,7 @@ Value Engine::runOneChunk(const ASTNode *ast, keel::Arc<const keel::String> src)
 }
 
 // When the eval-builtin's caller captures the result (`r = eval(...)`),
-// MATLAB suppresses any "ans = ..." or lhs-display the inner code would
+// the reference engine suppresses any "ans = ..." or lhs-display the inner code would
 // otherwise emit. We honour that by flipping `suppressOutput=true` on
 // each top-level statement before TW/VM gets to it — both backends
 // already gate their DISPLAY emission on that flag, so this single hook
@@ -958,7 +957,7 @@ static void markTopLevelSuppressed(ASTNode *ast)
     }
 }
 
-// MATLAB (probed R2025b): a statement like `N-1` / `x -1` / `a/2` —
+// Reference engine (probed R2025b): a statement like `N-1` / `x -1` / `a/2` —
 // IDENT, glued - or /, operand — lexes as a COMMAND_CALL (the `which -all`
 // idiom), but when the head names a WORKSPACE VARIABLE the statement is the
 // binary subtraction/division (x=5; x -1 -> 4). The parser cannot see
@@ -1382,7 +1381,7 @@ keel::Array<keel::String> Engine::workspaceVarNames() const
     // `localNames()` only returns variables that were written into the base
     // workspace — built-in constants live in `constantsEnv_` (a parent env)
     // and don't appear here unless the user has explicitly shadowed them,
-    // which matches MATLAB's `who`/`whos` behaviour.
+    // which matches the reference engine's `who`/`whos` behaviour.
     auto names = workspaceEnv_->localNames();
     keel::sort(names.begin(), names.end());
     return names;
@@ -1478,7 +1477,7 @@ Engine::ResolvedPath Engine::resolvePath(keel::StringRef userPath) const
 }
 
 // ============================================================
-// File descriptor table — MATLAB fopen/fclose/fprintf plumbing
+// File descriptor table — reference-engine fopen/fclose/fprintf plumbing
 // ============================================================
 
 

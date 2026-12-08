@@ -848,7 +848,7 @@ void Engine::adoptBuiltinClassSource_(keel::StringRef src)
     }
 }
 
-// MATLAB reloads cleared functions/classes from disk on the next call;
+// The reference engine reloads cleared functions/classes from disk on the next call;
 // engine-startup registrations have no disk backing, so after
 // clearUserFunctions()/clearClassDefs() wipe them, re-register from the
 // retained texts. Parser/registry work only — no VM run — safe to call
@@ -1038,7 +1038,7 @@ const UserFunction *Engine::resolveMFile_(keel::StringRef name)
     // Decompose dotted name. "pkg.sub.foo" → +pkg/+sub/foo.m. The leaf
     // (last segment) is the function name and what we cache under; the
     // earlier segments become +<seg>/ directory components per
-    // MATLAB's package-folder convention.
+    // the reference engine's package-folder convention.
     keel::String leafName = keel::String::from(name);
     keel::String nsPrefix;            // "+pkg/+sub/" form, empty for unqualified
     {
@@ -1128,7 +1128,7 @@ const UserFunction *Engine::resolveMFile_(keel::StringRef name)
         // so a read/lex/parse failure is a real error in the matched m-file —
         // surface it (with the path) instead of silently skipping to the next
         // search dir, which would mask a syntax error as "undefined function".
-        // MATLAB likewise reports the first path-matched file's error.
+        // The reference engine likewise reports the first path-matched file's error.
         auto loadError = [&](const std::exception &e) -> Error {
             return Error(keel::format("error loading '{}': {}", userPath, e.what()),
                          0, 0, "", "", "numkit:mfile:loadError");

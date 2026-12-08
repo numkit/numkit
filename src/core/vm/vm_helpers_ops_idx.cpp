@@ -58,7 +58,7 @@ struct RegDestContinuation : VmContinuation
 // Extracted dispatch helpers
 // ============================================================
 
-// Opcode → MATLAB operator token (the form Engine's operator tables key on).
+// Opcode → reference-engine operator token (the form Engine's operator tables key on).
 // Shared by the slow paths and the object-operator frame-push helpers so the
 // mapping has a single source of truth.
 static const char *binaryOpString(OpCode op)
