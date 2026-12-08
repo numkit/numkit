@@ -11,7 +11,9 @@
 #include <keel/arena.h>
 #include <keel/array.h>
 #include <keel/format.h>
+#include <keel/hash.h>
 #include <keel/hash_map.h>
+#include <keel/hash_set.h>
 #include <keel/string.h>
 #include <keel/utf8.h>
 #include <numkit/core/engine.hpp>
@@ -486,7 +488,7 @@ ismemberRows(const Value &A, const Value &B, bool wantLoc, keel::Allocator *mr)
 
     const keel::f64 *ad = A.doubleData();
     keel::ArenaTemp scratch = keel::get_scratch(mr);
-    keel::HashMap<RowKey, keel::f64, RowKeyHash, RowKeyEq> bmap(scratch.allocator());
+    keel::HashMap<RowKey, keel::f64> bmap(scratch.allocator());
     if (br > 0) {
         const keel::f64 *bd = B.doubleData();
         for (keel::usize r = 0; r < br; ++r)
@@ -545,7 +547,7 @@ void builtin_ismember(keel::ArrayRef<Value> args, keel::usize nargout, keel::Mut
     if (nargout > 1) {
         const Value &a = A, &b = B;
         keel::ArenaTemp scratch = keel::get_scratch(mr);
-        keel::HashMap<keel::f64, keel::f64, DoubleHashEq0> idxB(scratch.allocator());
+        keel::HashMap<keel::f64, keel::f64> idxB(scratch.allocator());
         idxB.reserve(b.numel());
         const keel::f64 *pb = b.doubleData();
         for (keel::usize i = 0; i < b.numel(); ++i)
@@ -582,7 +584,7 @@ bool wantsStable(keel::ArrayRef<Value> args, keel::usize start)
 enum class SetOpKind { Intersect, Setdiff, Union };
 
 void buildFirstIndexMap(keel::ArrayRef<keel::f64> xv,
-                        keel::HashMap<keel::f64, keel::usize, DoubleHashEq0> &m)
+                        keel::HashMap<keel::f64, keel::usize> &m)
 {
     const keel::usize n = xv.size();
     for (keel::usize i = 0; i < n; ++i) {
@@ -593,7 +595,7 @@ void buildFirstIndexMap(keel::ArrayRef<keel::f64> xv,
 
 // 1-based index of value v in xv (finite via map, NaN via linear scan); 0 if absent.
 keel::usize setopFirstIndex(keel::ArrayRef<keel::f64> xv,
-                       const keel::HashMap<keel::f64, keel::usize, DoubleHashEq0> &m,
+                       const keel::HashMap<keel::f64, keel::usize> &m,
                        keel::f64 v)
 {
     if (keel::is_nan(v)) {
@@ -622,12 +624,12 @@ void emitSetopIndices(SetOpKind kind, const Value &A, const Value &B,
     keel::ArenaTemp scratch = keel::get_scratch(mr);
     const keel::ArrayRef<keel::f64> av = A.viewDouble(scratch);
     const keel::ArrayRef<keel::f64> rv = result.viewDouble(scratch);
-    keel::HashMap<keel::f64, keel::usize, DoubleHashEq0> mapA(scratch.allocator());
+    keel::HashMap<keel::f64, keel::usize> mapA(scratch.allocator());
     buildFirstIndexMap(av, mapA);
 
     if (kind == SetOpKind::Union) {
         const keel::ArrayRef<keel::f64> bv = B.viewDouble(scratch);
-        keel::HashMap<keel::f64, keel::usize, DoubleHashEq0> mapB(scratch.allocator());
+        keel::HashMap<keel::f64, keel::usize> mapB(scratch.allocator());
         buildFirstIndexMap(bv, mapB);
         auto iaVec = keel::Array<keel::f64>(scratch.allocator());
         auto ibVec = keel::Array<keel::f64>(scratch.allocator());
@@ -657,7 +659,7 @@ void emitSetopIndices(SetOpKind kind, const Value &A, const Value &B,
 
     if (kind == SetOpKind::Intersect && nargout >= 3) {
         const keel::ArrayRef<keel::f64> bv = B.viewDouble(scratch);
-        keel::HashMap<keel::f64, keel::usize, DoubleHashEq0> mapB(scratch.allocator());
+        keel::HashMap<keel::f64, keel::usize> mapB(scratch.allocator());
         buildFirstIndexMap(bv, mapB);
         Value ib = Value::matrix(k, 1, ValueType::DOUBLE, mr);
         for (keel::usize i = 0; i < k; ++i)
@@ -745,12 +747,12 @@ Value setOpRows(const Value &A, const Value &B, SetOpKind kind,
     const keel::f64 *bd = (br > 0) ? B.doubleData() : nullptr;
 
     keel::ArenaTemp scratch = keel::get_scratch(mr);
-    keel::HashMap<RowKey, keel::usize, RowKeyHash, RowKeyEq> bset(scratch.allocator());
+    keel::HashMap<RowKey, keel::usize> bset(scratch.allocator());
     for (keel::usize r = 0; r < br; ++r)
         if (!rowHasNan(bd, bc, br, r))
             bset.try_insert(extractRow(bd, bc, br, r, scratch.allocator()), r + 1);
 
-    keel::HashMap<RowKey, char, RowKeyHash, RowKeyEq> seen(scratch.allocator());
+    keel::HashSet<RowKey> seen(scratch.allocator());
     auto nonNan = keel::Array<keel::usize>(scratch.allocator());
     auto nanIdx = keel::Array<keel::usize>(scratch.allocator());
     for (keel::usize r = 0; r < ar; ++r) {
@@ -760,7 +762,7 @@ Value setOpRows(const Value &A, const Value &B, SetOpKind kind,
         }
         RowKey key = extractRow(ad, ac, ar, r, scratch.allocator());
         if (bset.contains(key) != wantInB) continue;
-        if (seen.try_insert(keel::move(key), char{1}).inserted) nonNan.push_back(r);
+        if (seen.insert(keel::move(key))) nonNan.push_back(r);
     }
     keel::sort(nonNan.begin(), nonNan.end(),
               [ad, ac, ar](keel::usize a, keel::usize b) { return rowLexCmp(ad, ac, ar, a, b) < 0; });
@@ -821,15 +823,15 @@ Value setxorRows(const Value &A, const Value &B, const char *fn,
     const keel::f64 *cdp = combined.doubleData();
 
     keel::ArenaTemp scratch = keel::get_scratch(mr);
-    keel::HashMap<RowKey, char, RowKeyHash, RowKeyEq> aset(scratch.allocator()), bset(scratch.allocator());
+    keel::HashSet<RowKey> aset(scratch.allocator()), bset(scratch.allocator());
     for (keel::usize r = 0; r < ar; ++r)
         if (!rowHasNan(cdp, cols, nr, r))
-            aset.try_insert(extractRow(cdp, cols, nr, r, scratch.allocator()), char{1});
+            aset.insert(extractRow(cdp, cols, nr, r, scratch.allocator()));
     for (keel::usize r = 0; r < br; ++r)
         if (!rowHasNan(cdp, cols, nr, ar + r))
-            bset.try_insert(extractRow(cdp, cols, nr, ar + r, scratch.allocator()), char{1});
+            bset.insert(extractRow(cdp, cols, nr, ar + r, scratch.allocator()));
 
-    keel::HashMap<RowKey, char, RowKeyHash, RowKeyEq> seen(scratch.allocator());
+    keel::HashSet<RowKey> seen(scratch.allocator());
     auto nonNan = keel::Array<keel::usize>(scratch.allocator());
     auto nanIdx = keel::Array<keel::usize>(scratch.allocator());
     for (keel::usize ci = 0; ci < nr; ++ci) {
@@ -838,7 +840,7 @@ Value setxorRows(const Value &A, const Value &B, const char *fn,
         RowKey key = extractRow(cdp, cols, nr, ci, scratch.allocator());
         const auto &other = fromA ? bset : aset;
         if (other.contains(key)) continue;
-        if (seen.try_insert(keel::move(key), char{1}).inserted) nonNan.push_back(ci);
+        if (seen.insert(keel::move(key))) nonNan.push_back(ci);
     }
     keel::sort(nonNan.begin(), nonNan.end(),
               [cdp, cols, nr](keel::usize a, keel::usize b) { return rowLexCmp(cdp, cols, nr, a, b) < 0; });

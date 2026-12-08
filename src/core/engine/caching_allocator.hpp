@@ -69,16 +69,11 @@ private:
     struct BlockKey {
         keel::usize bytes;
         keel::usize align;
-        constexpr bool operator==(const BlockKey &o) const noexcept
+        constexpr bool operator==(const BlockKey &o) const noexcept = default;
+        template <typename H>
+        friend constexpr void keel_hash(H &h, const BlockKey &k) noexcept
         {
-            return bytes == o.bytes && align == o.align;
-        }
-    };
-
-    struct BlockKeyHash {
-        constexpr keel::u64 operator()(const BlockKey &k) const noexcept
-        {
-            return keel::hash_combine(keel::hash_u64(k.bytes), k.align);
+            h.add(k.bytes, k.align);
         }
     };
 
@@ -167,7 +162,7 @@ private:
     keel::usize                                                minCache_;
     keel::usize                                                maxCached_;
     keel::Mutex                                                mu_;
-    keel::HashMap<BlockKey, keel::Array<void *>, BlockKeyHash> free_;
+    keel::HashMap<BlockKey, keel::Array<void *>> free_;
     keel::usize                                                cachedBytes_ = 0;
 };
 
