@@ -20,7 +20,6 @@
 #include <numkit/value/error.hpp>
 #include <numkit/value/value.hpp>
 #include <numkit/ops/helpers.hpp>
-#include <numkit/builtin/detail/polyfun/interp_detail.hpp>
 
 
 namespace numkit::builtin {
@@ -32,36 +31,31 @@ void builtin_interp1(keel::ArrayRef<Value> args, keel::usize /*nargout*/, keel::
 {
     argcheck::checkNargin(args.size(), 1, 5, "interp1");
     argcheck::checkNargin(args.size(), 3, 5, "interp1");
-    // Method may be a char ('linear') OR a string ("linear") — MATLAB
-    // accepts both. Previously only isChar() was honored, so a double-quoted
-    // method was silently ignored and fell back to linear.
+    // Method may be a char ('linear') OR a string ("linear") — the reference
+    // engine accepts both. Previously only isChar() was honored, so a
+    // double-quoted method was silently ignored and fell back to linear.
     keel::String method = keel::String::from("linear");
     if (args.size() >= 4 && args[3].isText())
         method = args[3].toString();
 
-    // 5th arg = extrapolation spec: the literal 'extrap'/"extrap"
-    // (extrapolate using the method) or a numeric extrapval (fill
-    // out-of-range with it).
-    Interp1Extrap mode = Interp1Extrap::Default;
-    keel::f64 fill = keel::kNaN;
+    auto *mr = ctx.engine->allocator();
     if (args.size() >= 5) {
         const Value &e = args[4];
         if (e.isText()) {
             keel::String es = e.toString();
             es.to_ascii_lower_in_place();
-            if (es == "extrap")
-                mode = Interp1Extrap::Method;
-            else
-                throw Error(keel::format("interp1: unknown extrapolation option '{}'", e.toString()),
-                             0, 0, "interp1", "", "numkit:interp1:badExtrap");
-        } else {
-            mode = Interp1Extrap::Const;
-            fill = e.toScalar();
+            if (es == "extrap") {
+                outs[0] = interp1Extrap(args[0], args[1], args[2], method, mr);
+                return;
+            }
+            throw Error(keel::format("interp1: unknown extrapolation option '{}'", e.toString()),
+                         0, 0, "interp1", "", "numkit:interp1:badExtrap");
         }
+        outs[0] = interp1Fill(args[0], args[1], args[2], method, e.toScalar(), mr);
+        return;
     }
 
-    outs[0] = interp1Dispatch(args[0], args[1], args[2], method, mode, fill,
-                              ctx.engine->allocator());
+    outs[0] = interp1(args[0], args[1], args[2], method, mr);
 }
 
 // 2-arg `spline(x, y)` returns a pp struct (piecewise polynomial form)
@@ -305,120 +299,15 @@ void builtin_interpn(keel::ArrayRef<Value> args, keel::usize nargout, keel::MutA
         method = args[L].toString();
         method.to_ascii_lower_in_place();
     }
-    const bool isNearest = (method == "nearest");
-    if (!isNearest && method != "linear") {
-        throw Error(keel::format("interpn: unsupported method '{}' for 4+-D inputs", method),
-                     0, 0, "interpn", "", "numkit:interpn:badMethod");
-    }
 
+    const keel::ArrayRef<Value> queryArgs(args.data() + qStart, keel::as<keel::usize>(N));
     auto *mr = ctx.engine->allocator();
-    keel::ArenaTemp scratch = keel::get_scratch(mr);
-    auto *sa = scratch.allocator();
-
-    keel::Array<keel::usize> vShape(N, sa);
-    keel::Array<keel::usize> vStrides(N, keel::usize(1), sa);
-    keel::usize strideAcc = 1;
-    for (keel::i32 d = 0; d < N; ++d) {
-        const keel::usize sd = (d < V.dims().ndim()) ? keel::as<keel::usize>(V.dims().dim(d)) : 1;
-        if (sd < 2)
-            throw Error("interpn: each dimension of V must have length >= 2",
-                         0, 0, "interpn", "", "numkit:interpn:smallDim");
-        vShape[keel::as<keel::usize>(d)] = sd;
-        vStrides[keel::as<keel::usize>(d)] = strideAcc;
-        strideAcc *= sd;
+    if (hasGrids) {
+        const InterpnGrids gridArgs{keel::ArrayRef<Value>(args.data(), keel::as<keel::usize>(N))};
+        outs[0] = interpn(gridArgs, V, method, queryArgs, mr);
+    } else {
+        outs[0] = interpn(V, method, queryArgs, mr);
     }
-
-    // Extract 1-D grid coordinate vectors along each axis d = 0..N-1.
-    keel::Array<keel::Array<keel::f64>> grids(sa);
-    grids.reserve(N);
-    for (keel::i32 d = 0; d < N; ++d) {
-        const keel::usize sd = vShape[keel::as<keel::usize>(d)];
-        keel::Array<keel::f64> gdVec(sd, sa);
-        if (!hasGrids) {
-            for (keel::usize k = 0; k < sd; ++k)
-                gdVec[k] = keel::as<keel::f64>(k + 1);
-        } else {
-            const Value &Gd = args[keel::as<keel::usize>(d)];
-            const keel::ArrayRef<keel::f64> gdv = Gd.viewDouble(scratch);
-            if (Gd.numel() == sd) {
-                for (keel::usize k = 0; k < sd; ++k)
-                    gdVec[k] = gdv[k];
-            } else {
-                // Full ndgrid tensor: step along axis d using vStrides[d].
-                const keel::usize st = vStrides[keel::as<keel::usize>(d)];
-                for (keel::usize k = 0; k < sd; ++k)
-                    gdVec[k] = gdv[k * st];
-            }
-        }
-        grids.push_back(keel::move(gdVec));
-    }
-
-    const Value &Xq0 = args[qStart];
-    const keel::usize nQuery = Xq0.numel();
-    keel::Array<keel::usize> outShape(Xq0.dims().ndim(), sa);
-    for (keel::i32 k = 0; k < Xq0.dims().ndim(); ++k)
-        outShape[keel::as<keel::usize>(k)] = keel::as<keel::usize>(Xq0.dims().dim(k));
-    Value out = Value::matrixND(outShape.data(), Xq0.dims().ndim(), ValueType::DOUBLE,
-                                mr);
-    keel::f64 *od = out.doubleDataMut();
-
-    const keel::ArrayRef<keel::f64> vv = V.viewDouble(scratch);
-    keel::Array<keel::ArrayRef<keel::f64>> xqViews(sa);
-    xqViews.reserve(N);
-    for (keel::i32 d = 0; d < N; ++d)
-        xqViews.push_back(args[qStart + keel::as<keel::usize>(d)].viewDouble(scratch));
-
-    keel::Array<keel::usize> idx0(N, sa);
-    keel::Array<keel::f64> frac(N, sa);
-    const keel::usize nCorners = keel::as<keel::usize>(1) << N;
-
-    for (keel::usize q = 0; q < nQuery; ++q) {
-        bool outOfBounds = false;
-        for (keel::i32 d = 0; d < N; ++d) {
-            const keel::ArrayRef<keel::f64> xqvd = xqViews[keel::as<keel::usize>(d)];
-            const keel::f64 xq = xqvd[xqvd.size() == 1 ? 0 : q];
-            const auto &g = grids[keel::as<keel::usize>(d)];
-            if (keel::is_nan(xq) || xq < g[0] || xq > g[g.size() - 1]) {
-                outOfBounds = true;
-                break;
-            }
-            auto it = keel::upper_bound(g.begin(), g.end(), xq);
-            keel::usize i0 = (it == g.begin()) ? 0 : keel::as<keel::usize>((it - g.begin()) - 1);
-            if (i0 >= g.size() - 1) i0 = g.size() - 2;
-            const keel::f64 denom = g[i0 + 1] - g[i0];
-            idx0[keel::as<keel::usize>(d)] = i0;
-            frac[keel::as<keel::usize>(d)] = (denom != 0.0) ? (xq - g[i0]) / denom : 0.0;
-        }
-        if (outOfBounds) {
-            od[q] = keel::kNaN;
-            continue;
-        }
-        if (isNearest) {
-            keel::usize lin = 0;
-            for (keel::i32 d = 0; d < N; ++d) {
-                const keel::usize pick = idx0[keel::as<keel::usize>(d)]
-                                  + (frac[keel::as<keel::usize>(d)] >= 0.5 ? 1 : 0);
-                lin += pick * vStrides[keel::as<keel::usize>(d)];
-            }
-            od[q] = vv[lin];
-        } else {
-            keel::f64 acc = 0.0;
-            for (keel::usize mask = 0; mask < nCorners; ++mask) {
-                keel::f64 w = 1.0;
-                keel::usize lin = 0;
-                for (keel::i32 d = 0; d < N; ++d) {
-                    const bool hi = ((mask >> d) & 1u) != 0;
-                    const keel::f64 fd = frac[keel::as<keel::usize>(d)];
-                    w *= hi ? fd : (1.0 - fd);
-                    lin += (idx0[keel::as<keel::usize>(d)] + (hi ? 1 : 0))
-                         * vStrides[keel::as<keel::usize>(d)];
-                }
-                acc += w * vv[lin];
-            }
-            od[q] = acc;
-        }
-    }
-    outs[0] = keel::move(out);
 }
 
 // builtin_polyfit / builtin_polyval → math/elementary/polynomials.cpp

@@ -13,8 +13,8 @@
 #include <keel/format.h>
 #include <keel/string.h>
 #include <keel/utf8.h>
+#include <stem/quad.h>
 #include <numkit/builtin/polyfun.hpp>
-#include <numkit/builtin/detail/polyfun/integration_detail.hpp>
 #include <numkit/core/engine.hpp>
 #include <numkit/core/types.hpp>
 #include <numkit/ops/coercions.hpp>
@@ -28,21 +28,14 @@ namespace numkit::builtin {
 // ── Engine adapters ──────────────────────────────────────────────────
 namespace detail {
 // Bring polyfun compute (numkit::builtin, integration.cpp)
-// into adapter scope so the bodies below stay verbatim.
-using ::numkit::builtin::gradient;     using ::numkit::builtin::gradient2;
-using ::numkit::builtin::del2;         using ::numkit::builtin::cumtrapz;
+// into adapter scope so the bodies below stay clean.
+using ::numkit::builtin::gradient;       using ::numkit::builtin::gradient2;
+using ::numkit::builtin::gradientCoords;
+using ::numkit::builtin::del2;           using ::numkit::builtin::cumtrapz;
 using ::numkit::builtin::cumtrapzDim;
-using ::numkit::builtin::integral;     using ::numkit::builtin::trapz;
-using ::numkit::builtin::integral2;    using ::numkit::builtin::integral3;
-using ::numkit::builtin::detail::gradientND;
-using ::numkit::builtin::detail::cumtrapzMatrixRows;
-using ::numkit::builtin::detail::cumtrapzMatrixRowsC;
-using ::numkit::builtin::detail::cumtrapzMatrixCols;
-using ::numkit::builtin::detail::cumtrapzMatrixColsC;
-using ::numkit::builtin::detail::trapzImpl;
-using ::numkit::builtin::detail::kKronrodX;
-using ::numkit::builtin::detail::kKronrodW;
-using ::numkit::builtin::detail::kGaussW;
+using ::numkit::builtin::integral;       using ::numkit::builtin::trapz;
+using ::numkit::builtin::trapzDim;
+using ::numkit::builtin::integral2;      using ::numkit::builtin::integral3;
 
 void builtin_gradient(keel::ArrayRef<Value> args, keel::usize nargout, keel::MutArrayRef<Value> outs, CallContext &ctx)
 {
@@ -55,22 +48,7 @@ void builtin_gradient(keel::ArrayRef<Value> args, keel::usize nargout, keel::Mut
         if (args.size() >= 2 && !args[1].isScalar() &&
             (shape.rows() == 1 || shape.cols() == 1) &&
             args[0].numel() == args[1].numel() && args[0].numel() >= 1) {
-            const keel::usize n = args[0].numel();
-            Value f = ops::toDoubleArray(args[0], mr);
-            Value x = ops::toDoubleArray(args[1], mr);
-            Value res = Value::matrix(shape.rows(), shape.cols(), ValueType::DOUBLE, mr);
-            const keel::f64 *fp = f.doubleData();
-            const keel::f64 *xp = x.doubleData();
-            keel::f64 *rp = res.doubleDataMut();
-            if (n == 1) {
-                rp[0] = 0.0;
-            } else {
-                rp[0] = (fp[1] - fp[0]) / (xp[1] - xp[0]);
-                for (keel::usize i = 1; i + 1 < n; ++i)
-                    rp[i] = (fp[i + 1] - fp[i - 1]) / (xp[i + 1] - xp[i - 1]);
-                rp[n - 1] = (fp[n - 1] - fp[n - 2]) / (xp[n - 1] - xp[n - 2]);
-            }
-            outs[0] = keel::move(res);
+            outs[0] = gradientCoords(args[0], args[1], mr);
             return;
         }
         // Vector / 2-D matrix — unchanged fast paths.
@@ -102,9 +80,8 @@ void builtin_gradient(keel::ArrayRef<Value> args, keel::usize nargout, keel::Mut
         for (keel::usize i = 1; i < args.size(); ++i) hs.push_back(args[i].toScalar());
         while (hs.size() < nout) hs.push_back(1.0);
     }
-    auto results = gradientND(args[0], hs.data(), hs.size(), nout, mr);
-    for (keel::usize o = 0; o < nout && o < outs.size(); ++o)
-        outs[o] = keel::move(results[o]);
+    const keel::usize outCount = (nout < outs.size()) ? nout : outs.size();
+    gradient(args[0], hs.as_ref(), keel::MutArrayRef<Value>(outs.data(), outCount), mr);
 }
 
 void builtin_del2(keel::ArrayRef<Value> args, keel::usize /*nargout*/, keel::MutArrayRef<Value> outs, CallContext &ctx)
@@ -145,42 +122,8 @@ void builtin_cumtrapz(keel::ArrayRef<Value> args, keel::usize /*nargout*/, keel:
         outs[0] = cumtrapz(args[0], args[1], mr);
         return;
     }
-    // cumtrapz(X, Y, dim): X is a coordinate vector of length size(Y,dim)
-    // (MATLAB), broadcast across the other dimension. nk also accepts
-    // an X matrix the same size as Y (per-element spacing — extension).
     const keel::i32 dim = argcheck::dimArg(args[2], "cumtrapz");
-    const Value &x = args[0], &y = args[1];
-    if (x.type() == ValueType::COMPLEX)
-        throw Error("cumtrapz: the X coordinate must be real",
-                     0, 0, "cumtrapz", "", "numkit:cumtrapz:complexX");
-    const bool yIsC = (y.type() == ValueType::COMPLEX);
-    const keel::usize rows = y.dims().rows(), cols = y.dims().cols();
-    Value ys;
-    if (!yIsC) ys = ops::toDoubleArray(y, mr);
-    auto xs = ops::toDoubleArray(x, mr);
-    const keel::f64 *xsrc = xs.doubleData();
-
-    auto xMat = Value::matrix(rows, cols, ValueType::DOUBLE, mr);
-    keel::f64 *dx = xMat.doubleDataMut();
-    const bool xIsVec = x.dims().isVector() || x.isScalar();
-    if (x.dims().rows() == rows && x.dims().cols() == cols) {
-        keel::copy_n(xsrc, rows * cols, dx);   // per-element
-    } else if (xIsVec && dim == 2 && x.numel() == cols) {
-        for (keel::usize c = 0; c < cols; ++c)
-            for (keel::usize r = 0; r < rows; ++r) dx[c * rows + r] = xsrc[c];
-    } else if (xIsVec && dim != 2 && x.numel() == rows) {
-        for (keel::usize c = 0; c < cols; ++c)
-            for (keel::usize r = 0; r < rows; ++r) dx[c * rows + r] = xsrc[r];
-    } else {
-        throw Error("cumtrapz: X must be a vector of length size(Y,dim)",
-                     0, 0, "cumtrapz", "", "numkit:cumtrapz:shapeMismatch");
-    }
-    if (dim == 2)
-        outs[0] = yIsC ? cumtrapzMatrixRowsC(y.complexData(), dx, rows, cols, mr)
-                       : cumtrapzMatrixRows(ys.doubleData(), dx, rows, cols, mr);
-    else
-        outs[0] = yIsC ? cumtrapzMatrixColsC(y.complexData(), dx, rows, cols, mr)
-                       : cumtrapzMatrixCols(ys.doubleData(), dx, rows, cols, mr);
+    outs[0] = cumtrapz(args[0], args[1], dim, mr);
 }
 
 // C++ primitive for the embedded-.m integral: returns the Gauss-Kronrod-15
@@ -194,12 +137,12 @@ void builtin_gk15_nodes(keel::ArrayRef<Value> /*args*/, keel::usize /*nargout*/,
     Value xk = Value::matrix(1, 15, ValueType::DOUBLE, mr);
     Value wk = Value::matrix(1, 15, ValueType::DOUBLE, mr);
     Value wg = Value::matrix(1, 7, ValueType::DOUBLE, mr);
-    for (keel::i32 i = 0; i < 15; ++i) {
-        xk.doubleDataMut()[i] = kKronrodX[i];
-        wk.doubleDataMut()[i] = kKronrodW[i];
+    for (keel::usize i = 0; i < 15u; ++i) {
+        xk.doubleDataMut()[i] = stem::quad::kKronrodX[i];
+        wk.doubleDataMut()[i] = stem::quad::kKronrodW[i];
     }
-    for (keel::i32 i = 0; i < 7; ++i)
-        wg.doubleDataMut()[i] = kGaussW[i];
+    for (keel::usize i = 0; i < 7u; ++i)
+        wg.doubleDataMut()[i] = stem::quad::kGaussW[i];
     if (outs.size() >= 1) outs[0] = keel::move(xk);
     if (outs.size() >= 2) outs[1] = keel::move(wk);
     if (outs.size() >= 3) outs[2] = keel::move(wg);
@@ -341,11 +284,11 @@ void builtin_trapz(keel::ArrayRef<Value> args, keel::usize /*nargout*/, keel::Mu
 {
     argcheck::checkNargin(args.size(), 1, 3, "trapz");
     auto *mr = ctx.engine->allocator();
-    // MATLAB promotes a logical X and/or Y to double (trapz(logical([1 0 1 1]))
-    // = 2, class double — bugs/builtin/trapz-logical.md). Only logical is
-    // coerced; the doubleData() paths below still throw for char / other
-    // non-numeric, which matches MATLAB ("numeric or logical" only). The
-    // sibling cumtrapz already handles this via its toDoubleCopy reader.
+    // Reference engine promotes a logical X and/or Y to double
+    // (trapz(logical([1 0 1 1])) = 2, class double — bugs/builtin/trapz-logical.md).
+    // Only logical is coerced; the doubleData() paths below still throw for char
+    // / other non-numeric ("numeric or logical" only).
+    // The sibling cumtrapz already handles this via its toDoubleCopy reader.
     Value a0 = args[0].isLogical() ? ops::toDoubleArray(args[0], mr) : args[0];
     if (args.size() == 1) {
         outs[0] = trapz(a0, mr);
@@ -355,19 +298,14 @@ void builtin_trapz(keel::ArrayRef<Value> args, keel::usize /*nargout*/, keel::Mu
     if (args.size() == 2) {
         // trapz(Y, dim) when the 2nd arg is a scalar; trapz(X, Y) otherwise.
         if (!a1.isText() && a1.numel() == 1)
-            outs[0] = trapzImpl(a0, argcheck::dimArg(a1, "trapz"),
-                                nullptr, mr);
+            outs[0] = trapzDim(a0, argcheck::dimArg(a1, "trapz"), mr);
         else
             outs[0] = trapz(a0, a1, mr);
         return;
     }
     // trapz(X, Y, dim): integrate Y along dim with X spacing.
     const keel::i32 dim = argcheck::dimArg(args[2], "trapz");
-    const keel::usize along = (dim != 2) ? a1.dims().rows() : a1.dims().cols();
-    if (a0.numel() != along)
-        throw Error("trapz: numel(x) must match size(y, dim)",
-                     0, 0, "trapz", "", "numkit:trapz:lengthMismatch");
-    outs[0] = trapzImpl(a1, dim, a0.doubleData(), mr);
+    outs[0] = trapz(a0, a1, dim, mr);
 }
 
 } // namespace detail
