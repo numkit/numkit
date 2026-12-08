@@ -346,12 +346,12 @@ void builtin_trapz(keel::ArrayRef<Value> args, keel::usize /*nargout*/, keel::Mu
     // coerced; the doubleData() paths below still throw for char / other
     // non-numeric, which matches MATLAB ("numeric or logical" only). The
     // sibling cumtrapz already handles this via its toDoubleCopy reader.
-    Value a0 = args[0].isLogical() ? toDoubleValue(args[0], mr) : args[0];
+    Value a0 = args[0].isLogical() ? ops::toDoubleArray(args[0], mr) : args[0];
     if (args.size() == 1) {
         outs[0] = trapz(a0, mr);
         return;
     }
-    Value a1 = args[1].isLogical() ? toDoubleValue(args[1], mr) : args[1];
+    Value a1 = args[1].isLogical() ? ops::toDoubleArray(args[1], mr) : args[1];
     if (args.size() == 2) {
         // trapz(Y, dim) when the 2nd arg is a scalar; trapz(X, Y) otherwise.
         if (!a1.isText() && a1.numel() == 1)

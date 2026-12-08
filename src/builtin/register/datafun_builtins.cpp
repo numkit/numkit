@@ -15,6 +15,7 @@
 #include <numkit/value/value.hpp>
 #include <numkit/value/value_type.hpp>
 #include <numkit/value/error.hpp>
+#include <numkit/ops/coercions.hpp>
 #include <numkit/ops/helpers.hpp>
 #include <numkit/dsp.hpp>
 
@@ -298,7 +299,7 @@ void builtin_accumarray(keel::ArrayRef<Value> args, keel::usize /*nargout*/,
     const bool valsInt = !valsArg.isComplex() && isIntegerType(valsArg.type());
     const bool valsProm = valsInt || valsArg.isLogical();
     Value valsHold;
-    if (valsProm) valsHold = toDoubleValue(valsArg, mr);
+    if (valsProm) valsHold = ops::toDoubleArray(valsArg, mr);
     const Value &vals = valsProm ? valsHold : valsArg;
 
     keel::ArrayRef<keel::usize> shapeSpan(shape.data(), shape.size());
@@ -307,7 +308,7 @@ void builtin_accumarray(keel::ArrayRef<Value> args, keel::usize /*nargout*/,
     } else {
         Value res = accumarray(args[0], vals, shapeSpan, op, fillVal, mr);
         if (valsInt && (op == AccumReducer::Max || op == AccumReducer::Min))
-            res = doubleToIntegerExact(res, valsArg.type(), mr);
+            res = Value::convertSaturateRound(res, valsArg.type(), mr);
         outs[0] = keel::move(res);
     }
 }

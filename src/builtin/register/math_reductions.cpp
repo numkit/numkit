@@ -23,6 +23,7 @@
 #include <numkit/value/value.hpp>
 #include <numkit/builtin/detail/elfun/_unary_hint.hpp>  // 3-arg sin/cos/exp/log/abs hint overloads
 #include <numkit/ops/vecdim.hpp>
+#include <numkit/ops/coercions.hpp>
 #include <numkit/ops/helpers.hpp>
 #include <numkit/ops/reductions.hpp>
 
@@ -1095,11 +1096,11 @@ void builtin_max(keel::ArrayRef<Value> args, keel::usize nargout, keel::MutArray
     // keep char). Promote char operands to double up front so every form
     // (reduction / 'all' / dim / binary / 2nd-output index) yields a double
     // result. bugs/builtin/maxmin-char-double.md.
-    const Value a0 = args[0].isChar() ? toDoubleValue(args[0], mr) : args[0];
+    const Value a0 = args[0].isChar() ? ops::toDoubleArray(args[0], mr) : args[0];
     if (n >= 2 && !args[1].isEmpty()) {
         // Elementwise max(A, B) — single-return form. NaN-aware variant
         // when 'omitnan' was passed.
-        const Value a1 = args[1].isChar() ? toDoubleValue(args[1], mr) : args[1];
+        const Value a1 = args[1].isChar() ? ops::toDoubleArray(args[1], mr) : args[1];
         outs[0] = omitNan ? maxOmitNanBinary(a0, a1, mr) : binaryIncludeNanReal<true>(a0, a1, mr);
         return;
     }
@@ -1161,9 +1162,9 @@ void builtin_min(keel::ArrayRef<Value> args, keel::usize nargout, keel::MutArray
     auto *mr = ctx.engine->allocator();
     // MATLAB returns DOUBLE (code points) for min of a CHAR array — see builtin_max
     // + bugs/builtin/maxmin-char-double.md.
-    const Value a0 = args[0].isChar() ? toDoubleValue(args[0], mr) : args[0];
+    const Value a0 = args[0].isChar() ? ops::toDoubleArray(args[0], mr) : args[0];
     if (n >= 2 && !args[1].isEmpty()) {
-        const Value a1 = args[1].isChar() ? toDoubleValue(args[1], mr) : args[1];
+        const Value a1 = args[1].isChar() ? ops::toDoubleArray(args[1], mr) : args[1];
         outs[0] = omitNan ? minOmitNanBinary(a0, a1, mr) : binaryIncludeNanReal<false>(a0, a1, mr);
         return;
     }
