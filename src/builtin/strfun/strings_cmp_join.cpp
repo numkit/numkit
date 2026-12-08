@@ -25,12 +25,116 @@
 
 #include <numkit/ops/helpers.hpp>
 
-#include <keel/number.h>
-
-#include <numkit/builtin/detail/strfun/strings_detail.hpp>
+#include "builtin/strfun/strings_internal.hpp"
 #include <numkit/builtin/datatypes.hpp>
 
 namespace numkit::builtin {
+
+using namespace detail::strfun;
+
+namespace {
+
+// Element-wise string comparison with reference-engine cell-array broadcasting:
+//   char/string vs char/string -> scalar logical (whole-string compare)
+//   cell vs char/string-scalar  -> logical array shaped like the cell
+//   cell vs cell                -> element-wise; sizes must match, or one
+//                                  is a scalar (1x1) cell that broadcasts
+// `cmp(sa, sb)` is the per-pair predicate (captures n for strncmp).
+template <class Pred>
+Value strCmpElementwise(const Value &a, const Value &b, Pred cmp,
+                        const char *fn, keel::Allocator *mr)
+{
+    auto isArr = [](const Value &v) {
+        return v.isCell() || (v.isString() && !v.isScalar());
+    };
+    auto isText = [](const Value &v) {
+        return v.isText();
+    };
+    auto elemIsText = [&](const Value &v, keel::usize idx) -> bool {
+        return v.isCell() ? isText(v.cellAt(idx)) : v.isString();
+    };
+    const bool ac = isArr(a), bc = isArr(b);
+    if (!ac && !bc) {
+        if (!isText(a) || !isText(b))
+            return Value::logicalScalar(false, mr);
+        return Value::logicalScalar(cmp(a.asStringRef(), b.asStringRef()), mr);
+    }
+
+    const keel::usize na = ac ? a.numel() : 1;
+    const keel::usize nb = bc ? b.numel() : 1;
+    keel::usize n = 1, rr = 1, cc = 1;
+    auto shapeOf = [](const Value &v, keel::usize &r, keel::usize &c) {
+        r = keel::as<keel::usize>(v.dims().rows());
+        c = keel::as<keel::usize>(v.dims().cols());
+    };
+    if (ac && bc) {
+        if (na == nb)      { n = na; shapeOf(a, rr, cc); }
+        else if (na == 1)  { n = nb; shapeOf(b, rr, cc); }
+        else if (nb == 1)  { n = na; shapeOf(a, rr, cc); }
+        else
+            throw Error(keel::format("{}: cell array sizes must match", fn),
+                        0, 0, fn, "", keel::format("numkit:{}:cellSize", fn));
+    } else if (ac) { n = na; shapeOf(a, rr, cc); }
+    else           { n = nb; shapeOf(b, rr, cc); }
+
+    auto out = Value::matrixUninit(rr, cc, ValueType::LOGICAL, mr);
+    auto *od = out.logicalDataMut();
+    if ((!ac && !isText(a)) || (!bc && !isText(b))) {
+        if (n > 0) keel::mem_zero(od, n);
+        return out;
+    }
+    const keel::StringRef scalA = ac ? keel::StringRef{} : a.asStringRef();
+    const keel::StringRef scalB = bc ? keel::StringRef{} : b.asStringRef();
+    for (keel::usize i = 0; i < n; ++i) {
+        const keel::usize ia = (na == 1 ? 0 : i);
+        const keel::usize ib = (nb == 1 ? 0 : i);
+        if ((ac && !elemIsText(a, ia)) || (bc && !elemIsText(b, ib))) {
+            od[i] = 0;
+            continue;
+        }
+        const keel::StringRef sa = !ac ? scalA
+            : (a.isCell() ? a.cellAt(ia).asStringRef()
+                          : a.stringElemRef(ia));
+        const keel::StringRef sb = !bc ? scalB
+            : (b.isCell() ? b.cellAt(ib).asStringRef()
+                          : b.stringElemRef(ib));
+        od[i] = cmp(sa, sb) ? 1 : 0;
+    }
+    return out;
+}
+
+// strncmp/strncmpi predicate: if BOTH strings are at least n chars, compare
+// the first n; otherwise require full equality (reference engine: strncmp('ab','ab',5)
+// is true, strncmp('ab','abc',5) is false).
+bool strnEq(keel::StringRef sa, keel::StringRef sb, keel::usize n)
+{
+    if (sa.size() >= n && sb.size() >= n)
+        return sa.substr(0, n) == sb.substr(0, n);
+    return sa == sb;
+}
+
+// All 1-based indices of `pp` in `ss` (overlapping, like the reference engine) as a 1×k
+// DOUBLE row vector; [] (0×0) if no match or `pp` is empty.
+Value strfindOne(keel::StringRef ss, keel::StringRef pp, keel::Allocator *mr)
+{
+    if (pp.empty())
+        return Value::Empty;  // strfind(s,'') -> []
+    keel::ArenaTemp scratch = keel::get_scratch(mr);
+    keel::Array<keel::usize> hits(scratch.allocator());
+    keel::usize pos = 0;
+    while (pos <= ss.size()) {
+        const keel::usize rel = ss.substr(pos).find(pp);
+        if (rel == keel::kInvalidIndex) break;
+        const keel::usize hit = pos + rel;
+        hits.push_back(hit);       // 0-based; fromIndices0Based adds 1
+        pos = hit + 1;             // overlapping matches like reference engine
+    }
+    if (hits.empty())
+        return Value::Empty;
+    return Value::fromIndices0Based(hits.as_ref(), true, mr);
+}
+
+} // namespace
 
 // ════════════════════════════════════════════════════════════════════════
 // ── Comparisons ─────────────────────────────────────────────────────────

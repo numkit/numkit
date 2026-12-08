@@ -349,14 +349,14 @@ void builtin_h5info(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<V
         loc = requireScalarText(args[1], "h5info", "location");
     } else if (args.size() == 3u) {
         const keel::String optKey = requireScalarText(args[1], "h5info", "option");
-        if (!eqIgnoreCase(optKey.as_ref(), "TextEncoding")) {
+        if (!optKey.equals_ignore_ascii_case("TextEncoding")) {
             throwH5Error("h5info", keel::format("unknown parameter '{}'", optKey.as_ref()), "unknownOption");
         }
         (void)requireScalarText(args[2], "h5info", "TextEncoding");
     }
     if (args.size() == 4u) {
         const keel::String optKey = requireScalarText(args[2], "h5info", "option");
-        if (!eqIgnoreCase(optKey.as_ref(), "TextEncoding")) {
+        if (!optKey.equals_ignore_ascii_case("TextEncoding")) {
             throwH5Error("h5info", keel::format("unknown parameter '{}'", optKey.as_ref()), "unknownOption");
         }
         (void)requireScalarText(args[3], "h5info", "TextEncoding");
@@ -633,20 +633,20 @@ void builtin_h5disp(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<V
     keel::usize idx = 1u;
     if (idx < args.size()) {
         keel::String s1 = requireScalarText(args[idx], "h5disp", "argument");
-        if (!eqIgnoreCase(s1.as_ref(), "TextEncoding")) {
-            if (eqIgnoreCase(s1.as_ref(), "min") || eqIgnoreCase(s1.as_ref(), "simple")) {
-                minMode = eqIgnoreCase(s1.as_ref(), "min");
+        if (!s1.equals_ignore_ascii_case("TextEncoding")) {
+            if (s1.is_one_of_ignore_ascii_case({"min", "simple"})) {
+                minMode = s1.equals_ignore_ascii_case("min");
                 ++idx;
             } else {
                 loc = keel::move(s1);
                 ++idx;
                 if (idx < args.size()) {
                     const keel::String s2 = requireScalarText(args[idx], "h5disp", "mode");
-                    if (!eqIgnoreCase(s2.as_ref(), "TextEncoding")) {
-                        if (!eqIgnoreCase(s2.as_ref(), "min") && !eqIgnoreCase(s2.as_ref(), "simple")) {
+                    if (!s2.equals_ignore_ascii_case("TextEncoding")) {
+                        if (!s2.is_one_of_ignore_ascii_case({"min", "simple"})) {
                             throwH5Error("h5disp", "mode must be 'simple' or 'min'", "badMode");
                         }
-                        minMode = eqIgnoreCase(s2.as_ref(), "min");
+                        minMode = s2.equals_ignore_ascii_case("min");
                         ++idx;
                     }
                 }
@@ -656,7 +656,7 @@ void builtin_h5disp(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<V
     while (idx < args.size()) {
         if (idx + 1u >= args.size()) throwH5Error("h5disp", "missing parameter value", "badOption");
         const keel::String opt = requireScalarText(args[idx], "h5disp", "option");
-        if (!eqIgnoreCase(opt.as_ref(), "TextEncoding")) {
+        if (!opt.equals_ignore_ascii_case("TextEncoding")) {
             throwH5Error("h5disp", keel::format("unknown parameter '{}'", opt.as_ref()), "unknownOption");
         }
         (void)requireScalarText(args[idx + 1u], "h5disp", "TextEncoding");

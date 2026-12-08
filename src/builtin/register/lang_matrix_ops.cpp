@@ -25,17 +25,29 @@
 #include <numkit/value/argcheck.hpp>
 #include <numkit/value/value.hpp>
 #include <numkit/ops/helpers.hpp>
-#include <numkit/builtin/detail/datafun/cumsum.hpp>
 #include <numkit/builtin/detail/elmat/matrix_detail.hpp>
+#include <numkit/ops/coercions.hpp>
 #include <numkit/ops/reductions.hpp>
 #include <numkit/ops/rows_helpers.hpp>
-#include <numkit/value/error.hpp>
 
 
 namespace numkit::builtin {
 using namespace numkit::builtin;  // C4c localized (umbrella removed)
 
 namespace detail {
+
+namespace {
+Value charizeSortResult(const Value &d, keel::Allocator *mr)
+{
+    Value r = createLike(d, ValueType::CHAR, mr);
+    char *dst = r.charDataMut();
+    const keel::f64 *src = d.doubleData();
+    const keel::usize n = d.numel();
+    for (keel::usize i = 0; i < n; ++i)
+        dst[i] = keel::as<char>(keel::as<keel::i32>(src[i]));
+    return r;
+}
+} // namespace
 
 namespace {
 keel::Array<keel::usize> parseReshapeDims(const Value &x, keel::ArrayRef<Value> sizeArgs,
@@ -282,7 +294,7 @@ void builtin_sort(keel::ArrayRef<Value> args, keel::usize nargout, keel::MutArra
     // identical) then cast the sorted values back to the integer class.
     if (isIntegerType(args[0].type())) {
         const ValueType vt = args[0].type();
-        Value xd = copyToDouble(args[0], mr);
+        Value xd = ops::toDoubleArray(args[0], mr);
         auto [sortedD, idxD] = sort(xd, dim, descend, nanPlace, mr);
         outs[0] = doubleToIntegerExact(sortedD, vt, mr);
         if (nargout > 1)
@@ -295,7 +307,7 @@ void builtin_sort(keel::ArrayRef<Value> args, keel::usize nargout, keel::MutArra
     // (Only logical is handled here; sorting a CHAR array is a separate
     // still-unsupported case — see bugs/builtin/sort-logical.md "Related".)
     if (args[0].isLogical()) {
-        Value xd = copyToDouble(args[0], mr);
+        Value xd = ops::toDoubleArray(args[0], mr);
         auto [sortedD, idxD] = sort(xd, dim, descend, nanPlace, mr);
         outs[0] = logicalizeCumResult(sortedD, mr);
         if (nargout > 1)
@@ -307,7 +319,7 @@ void builtin_sort(keel::ArrayRef<Value> args, keel::usize nargout, keel::MutArra
     // Gated on isChar(); string arrays sort through a different path and are
     // left untouched. bugs/builtin/sort-char.md.
     if (args[0].isChar()) {
-        Value xd = copyToDouble(args[0], mr);
+        Value xd = ops::toDoubleArray(args[0], mr);
         auto [sortedD, idxD] = sort(xd, dim, descend, nanPlace, mr);
         outs[0] = charizeSortResult(sortedD, mr);
         if (nargout > 1)

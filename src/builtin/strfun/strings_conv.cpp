@@ -25,12 +25,193 @@
 
 #include <numkit/ops/helpers.hpp>
 
-#include <keel/number.h>
-
-#include <numkit/builtin/detail/strfun/strings_detail.hpp>
 #include <numkit/builtin/datatypes.hpp>
 
+#include <cstdio>
+
 namespace numkit::builtin {
+
+namespace {
+
+// Format a SCALAR complex value as "re±|im|i" (reference-engine num2str). A common
+// precision is used for both parts, derived from max(|re|,|im|) with the same
+// magnitude-aware rule as the real default: prec = max(floor(log10 M),0)+5.
+// precOverride >= 1 forces that precision (the num2str(z,N) form). An element
+// with exactly-zero imaginary part prints as a bare real (num2str(complex(5,0))
+// = "5"). The DEFAULT-precision/N forms for complex ARRAYS use the reference engine's
+// column-aligned layout and remain a deferred gap (see num2str).
+keel::String num2strComplexScalar(keel::c64 z, keel::i32 precOverride,
+                                  keel::Allocator *alloc = keel::default_allocator())
+{
+    const keel::f64 re = z.real(), im = z.imag();
+    keel::i32 prec = precOverride;
+    if (prec < 1) {
+        const keel::f64 M = keel::max(keel::abs(re), keel::abs(im));
+        prec = 5;
+        if (M != 0.0) {
+            const keel::i32 e = keel::as<keel::i32>(keel::floor(keel::log10(M)));
+            prec = (e > 0 ? e : 0) + 5;
+        }
+    }
+    if (prec > 99) prec = 99;
+    char bufRe[64];
+    const keel::f64 rv = (re == 0.0) ? 0.0 : re;   // normalise -0 -> 0
+    std::snprintf(bufRe, sizeof(bufRe), "%.*g", prec, rv);
+    if (im == 0.0) return keel::String::from(bufRe, alloc);
+
+    char bufIm[64];
+    keel::f64 iv = keel::abs(im);
+    if (iv == 0.0) iv = 0.0;
+    std::snprintf(bufIm, sizeof(bufIm), "%.*g", prec, iv);
+
+    keel::String s(alloc);
+    s.append(bufRe);
+    s.push_back(im < 0.0 ? '-' : '+');
+    s.append(bufIm);
+    s.push_back('i');
+    return s;
+}
+
+// Column-aligned layout for a COMPLEX, non-scalar array: each element
+// formatted by num2strComplexScalar (imag==0 prints as plain real — the
+// common complex-typed-storage-of-real-data case), columns padded to the
+// max element width of the column, rows joined with '\n'.
+// (bugs/opened/lang/num2str-complex-array.md)
+keel::String num2strComplexArray(const Value &x, keel::i32 precOverride,
+                                 keel::Allocator *alloc = keel::default_allocator())
+{
+    const keel::usize rows = x.dims().rows();
+    const keel::usize cols = x.dims().cols();
+    if (rows * cols == 0) return keel::String(alloc);
+    const keel::c64 *d = x.complexData();
+
+    bool anyImag = false, allInt = true;
+    keel::f64 maxAbs = 0.0;
+    for (keel::usize i = 0; i < rows * cols; ++i) {
+        if (d[i].imag() != 0.0) anyImag = true;
+        if (d[i].real() != keel::floor(d[i].real())) allInt = false;
+        maxAbs = keel::max(maxAbs, keel::max(keel::abs(d[i].real()), keel::abs(d[i].imag())));
+    }
+    if (!anyImag) {
+        keel::ArenaTemp scratch = keel::get_scratch(alloc);
+        auto *salloc = scratch.allocator();
+        keel::Array<keel::String> cells(salloc);
+        cells.reserve(rows * cols);
+        keel::usize wmax = 0;
+        for (keel::usize i = 0; i < rows * cols; ++i) {
+            keel::String s = num2strComplexScalar(d[i], precOverride, salloc);
+            wmax = keel::max(wmax, s.size());
+            cells.push_back(keel::move(s));
+        }
+        const keel::usize W = allInt ? wmax + 2
+                                     : (keel::as<keel::usize>(keel::max(0, keel::as<keel::i32>(keel::floor(keel::log10(maxAbs > 0 ? maxAbs : 1.0))))) + 5 + 7);
+        keel::String out(salloc);
+        for (keel::usize r = 0; r < rows; ++r) {
+            if (r) out.push_back('\n');
+            for (keel::usize c = 0; c < cols; ++c) {
+                const keel::String &s = cells[r + c * rows];
+                const keel::usize pad = W > s.size() ? W - s.size() : 0;
+                if (allInt) {
+                    out.append(s.as_ref());
+                    for (keel::usize p = 0; p < pad; ++p) out.push_back(' ');
+                } else {
+                    for (keel::usize p = 0; p < pad; ++p) out.push_back(' ');
+                    out.append(s.as_ref());
+                }
+            }
+        }
+        const keel::StringRef outRef = out.as_ref();
+        keel::Array<keel::StringRef> lines(salloc);
+        keel::usize pos = 0;
+        while (pos <= outRef.size()) {
+            const keel::StringRef rem = outRef.substr(pos, outRef.size() - pos);
+            const keel::usize nl = rem.find('\n');
+            if (nl == keel::kInvalidIndex) {
+                lines.push_back(rem);
+                break;
+            }
+            lines.push_back(rem.substr(0, nl));
+            pos += nl + 1;
+        }
+        keel::usize commonLead = lines.empty() ? 0 : lines[0].size();
+        keel::usize commonTrail = lines.empty() ? 0 : lines[0].size();
+        for (const auto &L : lines) {
+            keel::usize a = 0;
+            while (a < L.size() && L[a] == ' ') ++a;
+            commonLead = keel::min(commonLead, a);
+            keel::usize b = 0;
+            if (a < L.size()) {
+                while (b < L.size() && L[L.size() - 1 - b] == ' ') ++b;
+            }
+            commonTrail = keel::min(commonTrail, b);
+        }
+        keel::String stripped(alloc);
+        for (keel::usize i = 0; i < lines.size(); ++i) {
+            if (i) stripped.push_back('\n');
+            const keel::usize e = lines[i].size() > commonTrail ? lines[i].size() - commonTrail : 0;
+            stripped.append(lines[i].substr(commonLead, e > commonLead ? e - commonLead : 0));
+        }
+        return stripped;
+    }
+    // regime 2: any nonzero imag — a+bi for every element
+    keel::String out(alloc);
+    for (keel::usize r = 0; r < rows; ++r) {
+        if (r) out.push_back('\n');
+        for (keel::usize c = 0; c < cols; ++c) {
+            if (c) out.append("   ");
+            const keel::c64 z = d[r + c * rows];
+            char buf[64], buf2[64];
+            std::snprintf(buf, sizeof buf, "%g", z.real());
+            std::snprintf(buf2, sizeof buf2, "%g", keel::abs(z.imag()));
+            out.append(buf);
+            out.push_back((z.imag() < 0.0) ? '-' : '+');
+            out.append(buf2);
+            out.push_back('i');
+        }
+    }
+    return out;
+}
+
+// The reference engine's default num2str column format for a REAL, non-scalar array.
+keel::String num2strArrayFormat(const Value &x, keel::i32 N)
+{
+    const keel::usize n = x.numel();
+    char fmt[32];
+    if (N >= 1) {
+        keel::i32 p = N; if (p > 99) p = 99;
+        std::snprintf(fmt, sizeof(fmt), "%%%d.%dg", p + 7, p);
+        return keel::String::from(fmt);
+    }
+    keel::f64 maxabs = 0.0;
+    bool allInt = true;
+    keel::i32 maxChars = 1;
+    keel::ArenaTemp scratch = keel::get_scratch(nullptr);
+    const auto dv = x.viewDouble(scratch);
+    for (keel::usize i = 0; i < n; ++i) {
+        const keel::f64 v = dv[i];
+        if (!keel::is_finite(v)) { allInt = false; continue; }
+        const keel::f64 a = keel::abs(v);
+        if (a > maxabs) maxabs = a;
+        if (v != keel::floor(v)) allInt = false;
+        char b[64];
+        const keel::i32 len = std::snprintf(b, sizeof(b), "%.0f", a);
+        if (len > maxChars) maxChars = len;
+    }
+    if (allInt) {
+        std::snprintf(fmt, sizeof(fmt), "%%%d.0f", maxChars + 2);
+        return keel::String::from(fmt);
+    }
+    keel::i32 p = 5;
+    if (maxabs != 0.0) {
+        const keel::i32 e = keel::as<keel::i32>(keel::floor(keel::log10(maxabs)));
+        p = (e > 0 ? e : 0) + 5;
+    }
+    if (p > 99) p = 99;
+    std::snprintf(fmt, sizeof(fmt), "%%%d.%dg", p + 7, p);
+    return keel::String::from(fmt);
+}
+
+} // namespace
 
 // ════════════════════════════════════════════════════════════════════════
 // Public API

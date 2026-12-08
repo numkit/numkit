@@ -119,8 +119,7 @@ keel::Array<keel::Array<GridCell>> parseXlsBiff8Grid(
         if (etype == 5) {
             rootStart = sStart;
             rootSize = sSize;
-        } else if (etype == 2 && (iequalsTableOpt(name.as_ref(), "Workbook")
-                                  || iequalsTableOpt(name.as_ref(), "Book"))) {
+        } else if (etype == 2 && name.as_ref().is_one_of_ignore_ascii_case({"Workbook", "Book"})) {
             wbStart = sStart;
             wbSize = sSize;
         }

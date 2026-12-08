@@ -332,7 +332,9 @@ void builtin_isnat(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Va
         outs[0] = Value::logicalScalar(!p || !keel::is_finite(p->serialDay), mr);
         return;
     }
-    Value out = makeArrayFromDims(args[0].dims(), ValueType::LOGICAL, mr);
+    Value out = args[0].dims().isEmpty()
+                    ? Value::forDims(args[0].dims(), ValueType::LOGICAL, mr)
+                    : Value::forDimsUninit(args[0].dims(), ValueType::LOGICAL, mr);
     keel::u8 *dst = out.logicalDataMut();
     for (keel::usize i = 0; i < n; ++i) {
         const auto *p = dtElem(args[0], i);

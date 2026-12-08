@@ -86,7 +86,7 @@ Value Engine::isValidHandleObject(const Value &obj) const
         return Value::logicalScalar(false, mr_);
     const Dims &d = obj.dims();
     const keel::usize n = d.numel();
-    Value res = makeLogicalWithDims(d, mr_);
+    Value res = Value::forDims(d, ValueType::LOGICAL, mr_);
     keel::u8 *out = res.logicalDataMut();
     const keel::usize count = obj.objectCount();
     for (keel::usize i = 0; i < n; ++i) {

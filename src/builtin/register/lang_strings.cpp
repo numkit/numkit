@@ -11,20 +11,19 @@
 #include <keel/utf8.h>
 #include <numkit/core/engine.hpp>
 #include <numkit/builtin/strfun.hpp>
-#include <numkit/builtin/strfun.hpp>
-#include <numkit/core/engine.hpp>
 #include <numkit/value/argcheck.hpp>
 #include <numkit/value/error.hpp>
 #include <numkit/value/value.hpp>
 #include <numkit/ops/helpers.hpp>
-#include <numkit/builtin/detail/strfun/strings_detail.hpp>
-#include <numkit/value/error.hpp>
+#include "builtin/strfun/strings_internal.hpp"
 
 
 namespace numkit::builtin {
 using namespace numkit::builtin;  // C4c localized (umbrella removed)
 
 namespace detail {
+
+using namespace strfun;
 
 void builtin_num2str(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs, CallContext &ctx)
 {
@@ -204,7 +203,7 @@ void builtin_strsplit(keel::ArrayRef<Value> args, keel::usize nargout, keel::Mut
         // delimiters (1×(numel(tokens)-1) cell of strings).
         keel::Array<keel::String> matched(scratch.allocator());
         outs[0] = strsplitImpl(args[0].toString(), delims, collapse, mr, &matched);
-        auto mc = Value::cell(1, matched.size());
+        auto mc = Value::cell(1, matched.size(), mr);
         for (keel::usize k = 0; k < matched.size(); ++k)
             mc.cellAt(k) = Value::fromString(matched[k], mr);
         outs[1] = mc;

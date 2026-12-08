@@ -26,8 +26,8 @@ using namespace numkit::builtin;  // C4c localized (umbrella removed)
 namespace detail {
 
 // Numeric-constructor adapters need the zero-arg MATLAB form:
-// double(), int32(), etc. → scalar zero of that type.
-template <typename T, ValueType targetType>
+// double(), int32(), etc. -> scalar zero of that type.
+template <typename T, ValueType targetType, Value (*ConvertFn)(const Value &, keel::Allocator *)>
 void builtin_numericConstructor(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs,
                             CallContext &ctx)
 {
@@ -38,31 +38,31 @@ void builtin_numericConstructor(keel::ArrayRef<Value> args, keel::usize, keel::M
         outs[0] = keel::move(r);
         return;
     }
-    outs[0] = numericConstructor<T>(targetType, args[0], mr);
+    outs[0] = ConvertFn(args[0], mr);
 }
 
 void builtin_double(keel::ArrayRef<Value> args, keel::usize n, keel::MutArrayRef<Value> outs, CallContext &ctx)
-{ builtin_numericConstructor<keel::f64, ValueType::DOUBLE>(args, n, outs, ctx); }
+{ builtin_numericConstructor<keel::f64, ValueType::DOUBLE, toDouble>(args, n, outs, ctx); }
 
 void builtin_single(keel::ArrayRef<Value> args, keel::usize n, keel::MutArrayRef<Value> outs, CallContext &ctx)
-{ builtin_numericConstructor<keel::f32, ValueType::SINGLE>(args, n, outs, ctx); }
+{ builtin_numericConstructor<keel::f32, ValueType::SINGLE, single>(args, n, outs, ctx); }
 
 void builtin_int8(keel::ArrayRef<Value> args, keel::usize n, keel::MutArrayRef<Value> outs, CallContext &ctx)
-{ builtin_numericConstructor<keel::i8, ValueType::INT8>(args, n, outs, ctx); }
+{ builtin_numericConstructor<keel::i8, ValueType::INT8, int8>(args, n, outs, ctx); }
 void builtin_int16(keel::ArrayRef<Value> args, keel::usize n, keel::MutArrayRef<Value> outs, CallContext &ctx)
-{ builtin_numericConstructor<keel::i16, ValueType::INT16>(args, n, outs, ctx); }
+{ builtin_numericConstructor<keel::i16, ValueType::INT16, int16>(args, n, outs, ctx); }
 void builtin_int32(keel::ArrayRef<Value> args, keel::usize n, keel::MutArrayRef<Value> outs, CallContext &ctx)
-{ builtin_numericConstructor<keel::i32, ValueType::INT32>(args, n, outs, ctx); }
+{ builtin_numericConstructor<keel::i32, ValueType::INT32, int32>(args, n, outs, ctx); }
 void builtin_int64(keel::ArrayRef<Value> args, keel::usize n, keel::MutArrayRef<Value> outs, CallContext &ctx)
-{ builtin_numericConstructor<keel::i64, ValueType::INT64>(args, n, outs, ctx); }
+{ builtin_numericConstructor<keel::i64, ValueType::INT64, int64>(args, n, outs, ctx); }
 void builtin_uint8(keel::ArrayRef<Value> args, keel::usize n, keel::MutArrayRef<Value> outs, CallContext &ctx)
-{ builtin_numericConstructor<keel::u8, ValueType::UINT8>(args, n, outs, ctx); }
+{ builtin_numericConstructor<keel::u8, ValueType::UINT8, uint8>(args, n, outs, ctx); }
 void builtin_uint16(keel::ArrayRef<Value> args, keel::usize n, keel::MutArrayRef<Value> outs, CallContext &ctx)
-{ builtin_numericConstructor<keel::u16, ValueType::UINT16>(args, n, outs, ctx); }
+{ builtin_numericConstructor<keel::u16, ValueType::UINT16, uint16>(args, n, outs, ctx); }
 void builtin_uint32(keel::ArrayRef<Value> args, keel::usize n, keel::MutArrayRef<Value> outs, CallContext &ctx)
-{ builtin_numericConstructor<keel::u32, ValueType::UINT32>(args, n, outs, ctx); }
+{ builtin_numericConstructor<keel::u32, ValueType::UINT32, uint32>(args, n, outs, ctx); }
 void builtin_uint64(keel::ArrayRef<Value> args, keel::usize n, keel::MutArrayRef<Value> outs, CallContext &ctx)
-{ builtin_numericConstructor<keel::u64, ValueType::UINT64>(args, n, outs, ctx); }
+{ builtin_numericConstructor<keel::u64, ValueType::UINT64, uint64>(args, n, outs, ctx); }
 
 void builtin_logical(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs, CallContext &ctx)
 {

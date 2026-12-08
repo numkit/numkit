@@ -19,7 +19,6 @@
 #include <numkit/value/error.hpp>
 #include <numkit/value/value.hpp>
 #include <numkit/ops/helpers.hpp>
-#include <numkit/ops/poly_helpers.hpp>
 #include <numkit/builtin/detail/polyfun/polynomials_detail.hpp>
 
 
@@ -56,7 +55,7 @@ void builtin_polyder(keel::ArrayRef<Value> args, keel::usize nargout, keel::MutA
         auto prod = polyConv(av.data(), av.size(), bv.data(), bv.size(), scratch.allocator());
         auto deriv = polyderRaw(prod.data(), prod.size(), scratch.allocator());
         trimLeadingZeros(deriv);
-        outs[0] = rowFromVec(deriv.data(), deriv.size(), mr);
+        outs[0] = Value::fromRow(deriv.as_ref(), mr);
         return;
     }
     auto [num, den] = polyder(args[0], args[1], mr);

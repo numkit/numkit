@@ -38,31 +38,9 @@ enum class BuiltinFn {
     ClassName,
 };
 
-inline bool builtinReturnsLogical(BuiltinFn f)
-{
-    switch (f) {
-    case BuiltinFn::IsEmpty:
-    case BuiltinFn::IsNumeric: case BuiltinFn::IsChar:
-    case BuiltinFn::IsLogical: case BuiltinFn::IsCell:
-    case BuiltinFn::IsStruct:  case BuiltinFn::IsReal:
-    case BuiltinFn::IsNan: case BuiltinFn::IsInf: case BuiltinFn::IsFinite:
-        return true;
-    default:
-        return false;
-    }
-}
-
 inline bool builtinReturnsString(BuiltinFn f)
 {
     return f == BuiltinFn::ClassName;
-}
-
-inline keel::String lowerName(keel::StringRef s)
-{
-    keel::String r = keel::String::from(s);
-    for (keel::usize i = 0; i < r.size(); ++i)
-        r[i] = keel::to_ascii_lower(r[i]);
-    return r;
 }
 
 // Returns true with `out` set if the handle is a recognised built-in.
@@ -95,29 +73,13 @@ inline bool tryParseBuiltinHandle(const Value &h, BuiltinFn &out, const char *fn
     return false;
 }
 
-inline const char *classNameOf(const Value &v)
+inline keel::StringRef classNameOf(const Value &v)
 {
-    switch (v.type()) {
-    case ValueType::DOUBLE:      return "double";
-    case ValueType::SINGLE:      return "single";
-    case ValueType::COMPLEX:     return "double";  // complex numbers are class 'double'
-    case ValueType::LOGICAL:     return "logical";
-    case ValueType::CHAR:        return "char";
-    case ValueType::CELL:        return "cell";
-    case ValueType::STRUCT:      return "struct";
-    case ValueType::FUNC_HANDLE: return "function_handle";
-    case ValueType::STRING:      return "string";
-    case ValueType::INT8:        return "int8";
-    case ValueType::INT16:       return "int16";
-    case ValueType::INT32:       return "int32";
-    case ValueType::INT64:       return "int64";
-    case ValueType::UINT8:       return "uint8";
-    case ValueType::UINT16:      return "uint16";
-    case ValueType::UINT32:      return "uint32";
-    case ValueType::UINT64:      return "uint64";
-    case ValueType::EMPTY:       return "double";  // empty default class
-    default:                     return "unknown";
-    }
+    if (v.isObject())
+        return v.objectClassNameRef();
+    if (v.type() == ValueType::EMPTY)
+        return "double";
+    return mtypeName(v.type());
 }
 
 inline Value applyBuiltin(keel::Allocator *mr, BuiltinFn f, const Value &v,
@@ -132,16 +94,8 @@ inline Value applyBuiltin(keel::Allocator *mr, BuiltinFn f, const Value &v,
         return ::numkit::builtin::ndims(v, mr);
     case BuiltinFn::IsEmpty:
         return Value::logicalScalar(v.isEmpty() || v.numel() == 0, mr);
-    case BuiltinFn::IsNumeric: {
-        const auto t = v.type();
-        const bool num = (t == ValueType::DOUBLE || t == ValueType::SINGLE
-                       || t == ValueType::COMPLEX || t == ValueType::INT8
-                       || t == ValueType::INT16 || t == ValueType::INT32
-                       || t == ValueType::INT64 || t == ValueType::UINT8
-                       || t == ValueType::UINT16 || t == ValueType::UINT32
-                       || t == ValueType::UINT64);
-        return Value::logicalScalar(num, mr);
-    }
+    case BuiltinFn::IsNumeric:
+        return Value::logicalScalar(v.isNumeric(), mr);
     case BuiltinFn::IsChar:
         return Value::logicalScalar(v.isChar(), mr);
     case BuiltinFn::IsLogical:
@@ -173,57 +127,11 @@ inline Value applyBuiltin(keel::Allocator *mr, BuiltinFn f, const Value &v,
     case BuiltinFn::Sum:  return ::numkit::builtin::sum (v, mr);
     case BuiltinFn::Prod: return ::numkit::builtin::prod(v, mr);
     case BuiltinFn::Mean: return ::numkit::builtin::mean(v, mr);
-    case BuiltinFn::ClassName: {
-        const char *name = classNameOf(v);
-        return Value::fromString(name, mr);
-    }
+    case BuiltinFn::ClassName:
+        return Value::fromString(classNameOf(v), mr);
     }
     throw Error(keel::format("{}: internal: unhandled builtin", fn),
                  0, 0, fn, "", keel::format("numkit:{}:internal", fn));
-}
-
-inline Value applyHandle(keel::Allocator *mr, const Value &handle,
-                          BuiltinFn builtinTag, bool isBuiltin,
-                          const Value &v, Engine *engine, const char *fn)
-{
-    if (isBuiltin)
-        return applyBuiltin(mr, builtinTag, v, fn);
-    if (engine == nullptr)
-        throw Error(keel::format("{}: custom function handles need an "
-                     "Engine — use the engine-aware adapter (callback API).", fn),
-                     0, 0, fn, "", keel::format("numkit:{}:fnUnsupported", fn));
-    Value arg = v;
-    keel::ArrayRef<Value> args(&arg, 1);
-    return engine->callFunctionHandle(handle, args);
-}
-
-inline Value packUniform(keel::Allocator *mr, BuiltinFn f,
-                          const Value *results, keel::usize n,
-                          const Dims &outDims, const char *fn)
-{
-    const bool wantLogical = builtinReturnsLogical(f);
-    if (builtinReturnsString(f))
-        throw Error(keel::format("{}: @class output must use UniformOutput=false", fn),
-                     0, 0, fn, "", keel::format("numkit:{}:nonUniform", fn));
-
-    const ValueType outT = wantLogical ? ValueType::LOGICAL : ValueType::DOUBLE;
-    const keel::usize r = outDims.rows();
-    const keel::usize c = outDims.cols();
-    const keel::usize p = outDims.is3D() ? outDims.pages() : 0;
-    auto out = (p > 0) ? Value::matrix3d(r, c, p, outT, mr)
-                       : Value::matrix(r, c, outT, mr);
-
-    for (keel::usize i = 0; i < n; ++i) {
-        const Value &v = results[i];
-        if (!v.isScalar())
-            throw Error(keel::format("{}: fn returned a non-scalar; pass 'UniformOutput', false", fn),
-                         0, 0, fn, "", keel::format("numkit:{}:notScalar", fn));
-        if (wantLogical)
-            out.logicalDataMut()[i] = v.toBool() ? 1 : 0;
-        else
-            out.doubleDataMut()[i]  = v.toScalar();
-    }
-    return out;
 }
 
 inline bool parseUniformOutputFlag(keel::ArrayRef<Value> args, keel::usize dataArgCount,
@@ -234,8 +142,8 @@ inline bool parseUniformOutputFlag(keel::ArrayRef<Value> args, keel::usize dataA
         if (!args[i].isText())
             throw Error(keel::format("{}: expected option name (string)", fn),
                          0, 0, fn, "", keel::format("numkit:{}:badFlag", fn));
-        const keel::String key = lowerName(args[i].toString());
-        if (key == "uniformoutput") {
+        const keel::String key = args[i].toString();
+        if (key.equals_ignore_ascii_case("uniformoutput")) {
             uniform = args[i + 1].toBool();
         } else {
             throw Error(keel::format("{}: unsupported option '{}'", fn, key),

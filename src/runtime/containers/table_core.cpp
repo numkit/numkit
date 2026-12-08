@@ -25,17 +25,9 @@
 
 namespace numkit::runtime::containers_detail {
 
-bool iequalsTableOpt(keel::StringRef a, const char *b)
-{
-    keel::usize n = keel::StringRef(b).size();
-    if (a.size() != n)
-        return false;
-    for (keel::usize i = 0; i < n; ++i)
-        if (keel::to_ascii_lower(a.data()[i])
-            != keel::to_ascii_lower(b[i]))
-            return false;
-    return true;
-}
+namespace {
+
+inline TablePayload *tableMut(Value &v) { return tablePayloadMut(v); }
 
 bool isKnownTableOption(const Value &v)
 {
@@ -44,12 +36,12 @@ bool isKnownTableOption(const Value &v)
     if (v.isString() && v.numel() != 1)
         return false;
     keel::String s = v.toString();
-    return iequalsTableOpt(s, "VariableNames")
-        || iequalsTableOpt(s, "RowNames")
-        || iequalsTableOpt(s, "DimensionNames")
-        || iequalsTableOpt(s, "VariableUnits")
-        || iequalsTableOpt(s, "VariableDescriptions");
+    return s.is_one_of_ignore_ascii_case({
+        "VariableNames", "RowNames", "DimensionNames",
+        "VariableUnits", "VariableDescriptions"});
 }
+
+} // namespace
 
 Value sliceColumnRows(const Value &col,
                       keel::ArrayRef<keel::usize> rIdx,
@@ -247,6 +239,8 @@ keel::String formatTableCell(const Value &col, keel::usize row)
     return keel::format("<{}>", mtypeName(col.type()));
 }
 
+namespace {
+
 keel::i32 compareColumnRows(const Value &col, keel::usize r1, keel::usize r2)
 {
     if (col.isNumeric() || col.isLogical()) {
@@ -297,6 +291,8 @@ keel::i32 compareColumnRows(const Value &col, keel::usize r1, keel::usize r2)
     return sa < sb ? -1 : (sa > sb ? 1 : 0);
 }
 
+} // namespace
+
 
 
 void registerTableClasses(Engine &engine)
@@ -314,7 +310,7 @@ void registerTableClasses(Engine &engine)
 
             // Form 1: table('Size', [r, c], 'VariableTypes', {...}, ...)
             if (args.size() >= 4 && args[0].isText()
-                && iequalsTableOpt(args[0].toString(), "Size")) {
+                && args[0].toString().equals_ignore_ascii_case("Size")) {
                 const Value &szVal = args[1];
                 if (!szVal.isNumeric() || szVal.numel() != 2)
                     throw Error("table: 'Size' must be a 2-element numeric vector [numRows, numVars]",
@@ -330,13 +326,13 @@ void registerTableClasses(Engine &engine)
                 keel::Array<keel::String> dnames(alloc);
                 for (keel::usize i = 2; i + 1 < args.size(); i += 2) {
                     keel::String key = args[i].toString();
-                    if (iequalsTableOpt(key, "VariableTypes"))
+                    if (key.equals_ignore_ascii_case("VariableTypes"))
                         vtypes = TablePayload::extractNames(args[i + 1], "table", "VariableTypes", alloc);
-                    else if (iequalsTableOpt(key, "VariableNames"))
+                    else if (key.equals_ignore_ascii_case("VariableNames"))
                         vnames = TablePayload::extractNames(args[i + 1], "table", "VariableNames", alloc);
-                    else if (iequalsTableOpt(key, "RowNames"))
+                    else if (key.equals_ignore_ascii_case("RowNames"))
                         rnames = TablePayload::extractNames(args[i + 1], "table", "RowNames", alloc);
-                    else if (iequalsTableOpt(key, "DimensionNames"))
+                    else if (key.equals_ignore_ascii_case("DimensionNames"))
                         dnames = TablePayload::extractNames(args[i + 1], "table", "DimensionNames", alloc);
                     else
                         throw Error(keel::format("table: unrecognized parameter name '{}'", key),
@@ -347,19 +343,19 @@ void registerTableClasses(Engine &engine)
                                 0, 0, "table", "", "numkit:table:invalidVariableTypes");
                 for (keel::usize j = 0; j < nc; ++j) {
                     const keel::String &vt = vtypes[j];
-                    if (iequalsTableOpt(vt, "double") || iequalsTableOpt(vt, "doublenan")) {
+                    if (vt.is_one_of_ignore_ascii_case({"double", "doublenan"})) {
                         Value col = Value::matrix(nr, 1, ValueType::DOUBLE, mr);
-                        if (iequalsTableOpt(vt, "doublenan"))
+                        if (vt.equals_ignore_ascii_case("doublenan"))
                             keel::fill_n(col.doubleDataMut(), nr, keel::Limits<keel::f64>::quiet_nan());
                         p->cols.push_back(keel::move(col));
-                    } else if (iequalsTableOpt(vt, "logical")) {
+                    } else if (vt.equals_ignore_ascii_case("logical")) {
                         p->cols.push_back(Value::matrix(nr, 1, ValueType::LOGICAL, mr));
-                    } else if (iequalsTableOpt(vt, "string")) {
+                    } else if (vt.equals_ignore_ascii_case("string")) {
                         p->cols.push_back(Value::stringArray(nr, 1, mr));
-                    } else if (iequalsTableOpt(vt, "cell") || iequalsTableOpt(vt, "cellstr")) {
+                    } else if (vt.is_one_of_ignore_ascii_case({"cell", "cellstr"})) {
                         Value col = Value::cell(nr, 1, mr);
                         for (keel::usize r = 0; r < nr; ++r)
-                            col.cellAt(r) = iequalsTableOpt(vt, "cellstr")
+                            col.cellAt(r) = vt.equals_ignore_ascii_case("cellstr")
                                 ? Value::fromString("", mr)
                                 : Value::matrix(0, 0, ValueType::DOUBLE, mr);
                         p->cols.push_back(keel::move(col));
@@ -426,11 +422,11 @@ void registerTableClasses(Engine &engine)
             for (keel::usize i = dataEnd; i + 1 < args.size(); i += 2) {
                 keel::String key = args[i].toString();
                 const Value &val = args[i + 1];
-                if (iequalsTableOpt(key, "VariableNames")) {
+                if (key.equals_ignore_ascii_case("VariableNames")) {
                     auto vn = TablePayload::extractNames(val, "table", "VariableNames", alloc);
                     TablePayload::validateUniqueNames(vn, p->cols.size(), "table", "VariableNames");
                     p->varNames = keel::move(vn);
-                } else if (iequalsTableOpt(key, "RowNames")) {
+                } else if (key.equals_ignore_ascii_case("RowNames")) {
                     if (val.isEmpty()) {
                         p->rowNames.clear();
                     } else {
@@ -438,13 +434,13 @@ void registerTableClasses(Engine &engine)
                         TablePayload::validateUniqueNames(rn, p->nrows, "table", "RowNames");
                         p->rowNames = keel::move(rn);
                     }
-                } else if (iequalsTableOpt(key, "DimensionNames")) {
+                } else if (key.equals_ignore_ascii_case("DimensionNames")) {
                     auto dn = TablePayload::extractNames(val, "table", "DimensionNames", alloc);
                     TablePayload::validateUniqueNames(dn, 2, "table", "DimensionNames");
                     p->dimNames = keel::move(dn);
-                } else if (iequalsTableOpt(key, "VariableUnits")) {
+                } else if (key.equals_ignore_ascii_case("VariableUnits")) {
                     p->varUnits = TablePayload::extractNames(val, "table", "VariableUnits", alloc);
-                } else if (iequalsTableOpt(key, "VariableDescriptions")) {
+                } else if (key.equals_ignore_ascii_case("VariableDescriptions")) {
                     p->varDescriptions = TablePayload::extractNames(val, "table", "VariableDescriptions", alloc);
                 }
             }
@@ -963,7 +959,7 @@ void registerTableClasses(Engine &engine)
                 sortCols.resize(p->width());
                 keel::iota(sortCols.begin(), sortCols.end(), keel::usize{0});
             } else if (args[0].isText()
-                       && iequalsTableOpt(args[0].toString(), "RowNames")) {
+                       && args[0].toString().equals_ignore_ascii_case("RowNames")) {
                 // Sort by rowNames
                 sortCols.clear();
             } else {
@@ -974,11 +970,11 @@ void registerTableClasses(Engine &engine)
                 const Value &dirVal = args[1];
                 if (dirVal.isChar() || (dirVal.isString() && dirVal.numel() == 1)) {
                     keel::String d = dirVal.toString();
-                    defaultDesc = iequalsTableOpt(d, "descend");
+                    defaultDesc = d.equals_ignore_ascii_case("descend");
                 } else if (dirVal.isCell() || dirVal.isString()) {
                     auto dirs = TablePayload::extractNames(dirVal, "sortrows", "direction", alloc);
                     for (const auto &d : dirs)
-                        descend.push_back(iequalsTableOpt(d, "descend") ? 1u : 0u);
+                        descend.push_back(d.equals_ignore_ascii_case("descend") ? 1u : 0u);
                 }
             }
             while (descend.size() < sortCols.size())
@@ -1043,12 +1039,12 @@ void registerTableClasses(Engine &engine)
                 bool isDirOnly = false;
                 if (args[i].isChar() || (args[i].isString() && args[i].numel() == 1)) {
                     keel::String s = args[i].toString();
-                    if (iequalsTableOpt(s, "ascend") || iequalsTableOpt(s, "descend"))
+                    if (s.is_one_of_ignore_ascii_case({"ascend", "descend"}))
                         isDirOnly = true;
                 }
                 if (!isDirOnly) {
                     if (args[i].isText()
-                        && iequalsTableOpt(args[i].toString(), "RowNames")) {
+                        && args[i].toString().equals_ignore_ascii_case("RowNames")) {
                         sortCols.clear();
                     } else {
                         sortCols = resolveTableSubscript(args[i], p->width(), p->varNames, true, "topkrows");
@@ -1058,7 +1054,7 @@ void registerTableClasses(Engine &engine)
             }
             if (sortCols.empty() && (args.size() < 2
                 || !(args[1].isText()
-                     && iequalsTableOpt(args[1].toString(), "RowNames")))) {
+                     && args[1].toString().equals_ignore_ascii_case("RowNames")))) {
                 sortCols.resize(p->width());
                 keel::iota(sortCols.begin(), sortCols.end(), keel::usize{0});
             }
@@ -1066,12 +1062,12 @@ void registerTableClasses(Engine &engine)
                 const Value &dirVal = args[i];
                 if (dirVal.isChar() || (dirVal.isString() && dirVal.numel() == 1)) {
                     keel::String d = dirVal.toString();
-                    if (!iequalsTableOpt(d, "ComparisonMethod"))
-                        defaultDesc = iequalsTableOpt(d, "descend");
+                    if (!d.equals_ignore_ascii_case("ComparisonMethod"))
+                        defaultDesc = d.equals_ignore_ascii_case("descend");
                 } else if (dirVal.isCell() || dirVal.isString()) {
                     auto dirs = TablePayload::extractNames(dirVal, "topkrows", "direction", alloc);
                     for (const auto &d : dirs)
-                        descend.push_back(iequalsTableOpt(d, "descend") ? 1u : 0u);
+                        descend.push_back(d.equals_ignore_ascii_case("descend") ? 1u : 0u);
                 }
             }
             while (descend.size() < sortCols.size())
@@ -1127,9 +1123,9 @@ void registerTableClasses(Engine &engine)
                 if (!args[i].isText())
                     continue;
                 keel::String key = args[i].toString();
-                if (iequalsTableOpt(key, "DataVariables")) {
+                if (key.equals_ignore_ascii_case("DataVariables")) {
                     checkCols = resolveTableSubscript(args[i + 1], p->width(), p->varNames, true, "rmmissing");
-                } else if (iequalsTableOpt(key, "MinNumMissing")) {
+                } else if (key.equals_ignore_ascii_case("MinNumMissing")) {
                     minNumMissing = keel::as<keel::usize>(keel::max(1.0, args[i + 1].toScalar()));
                 }
             }
@@ -1307,35 +1303,35 @@ void registerTableClasses(Engine &engine)
                             }
                         }
                         keel::f64 val = keel::Limits<keel::f64>::quiet_nan();
-                        if (iequalsTableOpt(m, "sum")) {
+                        if (m.equals_ignore_ascii_case("sum")) {
                             val = 0.0;
                             for (keel::f64 v : vals) val += v;
-                        } else if (iequalsTableOpt(m, "nnz")) {
+                        } else if (m.equals_ignore_ascii_case("nnz")) {
                             val = 0.0;
                             for (keel::f64 v : vals) if (v != 0.0) val += 1.0;
-                        } else if (iequalsTableOpt(m, "nummissing")) {
+                        } else if (m.equals_ignore_ascii_case("nummissing")) {
                             val = keel::as<keel::f64>(rows.size() - vals.size());
                         } else if (!vals.empty()) {
-                            if (iequalsTableOpt(m, "mean")) {
+                            if (m.equals_ignore_ascii_case("mean")) {
                                 keel::f64 s = 0.0;
                                 for (keel::f64 v : vals) s += v;
                                 val = s / keel::as<keel::f64>(vals.size());
-                            } else if (iequalsTableOpt(m, "min")) {
+                            } else if (m.equals_ignore_ascii_case("min")) {
                                 val = *keel::min_element(vals.begin(), vals.end());
-                            } else if (iequalsTableOpt(m, "max")) {
+                            } else if (m.equals_ignore_ascii_case("max")) {
                                 val = *keel::max_element(vals.begin(), vals.end());
-                            } else if (iequalsTableOpt(m, "median")) {
+                            } else if (m.equals_ignore_ascii_case("median")) {
                                 keel::sort(vals.begin(), vals.end());
                                 keel::usize n = vals.size();
                                 val = (n % 2 == 1) ? vals[n / 2] : 0.5 * (vals[n / 2 - 1] + vals[n / 2]);
-                            } else if (iequalsTableOpt(m, "std") || iequalsTableOpt(m, "var")) {
+                            } else if (m.is_one_of_ignore_ascii_case({"std", "var"})) {
                                 keel::f64 s = 0.0;
                                 for (keel::f64 v : vals) s += v;
                                 keel::f64 mu = s / keel::as<keel::f64>(vals.size());
                                 keel::f64 ss = 0.0;
                                 for (keel::f64 v : vals) ss += (v - mu) * (v - mu);
                                 keel::f64 vstat = (vals.size() > 1) ? ss / keel::as<keel::f64>(vals.size() - 1) : 0.0;
-                                val = iequalsTableOpt(m, "std") ? keel::sqrt(vstat) : vstat;
+                                val = m.equals_ignore_ascii_case("std") ? keel::sqrt(vstat) : vstat;
                             }
                         }
                         dst[g] = val;
@@ -1592,7 +1588,8 @@ void registerTableClasses(Engine &engine)
                 return makeTableValue(keel::move(p), mr);
             keel::usize dataEnd = args.size();
             while (dataEnd >= 2 && args[dataEnd - 2].isText()
-                   && (isKnownTableOption(args[dataEnd - 2]) || iequalsTableOpt(args[dataEnd - 2].toString(), "RowTimes"))) {
+                   && (isKnownTableOption(args[dataEnd - 2])
+                       || args[dataEnd - 2].toString().equals_ignore_ascii_case("RowTimes"))) {
                 dataEnd -= 2;
             }
             keel::usize startCol = 0;
@@ -1615,12 +1612,12 @@ void registerTableClasses(Engine &engine)
             for (keel::usize i = dataEnd; i + 1 < args.size(); i += 2) {
                 keel::String key = args[i].toString();
                 const Value &val = args[i + 1];
-                if (iequalsTableOpt(key, "VariableNames")) {
+                if (key.equals_ignore_ascii_case("VariableNames")) {
                     p->varNames = TablePayload::extractNames(val, "timetable", "VariableNames", alloc);
-                } else if (iequalsTableOpt(key, "RowTimes")) {
+                } else if (key.equals_ignore_ascii_case("RowTimes")) {
                     p->rowTimes = val;
                     p->nrows = val.numel();
-                } else if (iequalsTableOpt(key, "DimensionNames")) {
+                } else if (key.equals_ignore_ascii_case("DimensionNames")) {
                     p->dimNames = TablePayload::extractNames(val, "timetable", "DimensionNames", alloc);
                     if (!p->dimNames.empty())
                         p->rowTimesName = p->dimNames[0].clone(alloc);

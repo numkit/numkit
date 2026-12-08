@@ -17,6 +17,7 @@
 #include <numkit/builtin/detail/polyfun/integration_detail.hpp>
 #include <numkit/core/engine.hpp>
 #include <numkit/core/types.hpp>
+#include <numkit/ops/coercions.hpp>
 #include <numkit/ops/helpers.hpp>
 #include <numkit/value/argcheck.hpp>
 #include <numkit/value/error.hpp>
@@ -34,7 +35,6 @@ using ::numkit::builtin::cumtrapzDim;
 using ::numkit::builtin::integral;     using ::numkit::builtin::trapz;
 using ::numkit::builtin::integral2;    using ::numkit::builtin::integral3;
 using ::numkit::builtin::detail::gradientND;
-using ::numkit::builtin::detail::toDoubleCopy;
 using ::numkit::builtin::detail::cumtrapzMatrixRows;
 using ::numkit::builtin::detail::cumtrapzMatrixRowsC;
 using ::numkit::builtin::detail::cumtrapzMatrixCols;
@@ -56,8 +56,8 @@ void builtin_gradient(keel::ArrayRef<Value> args, keel::usize nargout, keel::Mut
             (shape.rows() == 1 || shape.cols() == 1) &&
             args[0].numel() == args[1].numel() && args[0].numel() >= 1) {
             const keel::usize n = args[0].numel();
-            Value f = toDoubleCopy(args[0], mr);
-            Value x = toDoubleCopy(args[1], mr);
+            Value f = ops::toDoubleArray(args[0], mr);
+            Value x = ops::toDoubleArray(args[1], mr);
             Value res = Value::matrix(shape.rows(), shape.cols(), ValueType::DOUBLE, mr);
             const keel::f64 *fp = f.doubleData();
             const keel::f64 *xp = x.doubleData();
@@ -156,8 +156,8 @@ void builtin_cumtrapz(keel::ArrayRef<Value> args, keel::usize /*nargout*/, keel:
     const bool yIsC = (y.type() == ValueType::COMPLEX);
     const keel::usize rows = y.dims().rows(), cols = y.dims().cols();
     Value ys;
-    if (!yIsC) ys = toDoubleCopy(y, mr);
-    auto xs = toDoubleCopy(x, mr);
+    if (!yIsC) ys = ops::toDoubleArray(y, mr);
+    auto xs = ops::toDoubleArray(x, mr);
     const keel::f64 *xsrc = xs.doubleData();
 
     auto xMat = Value::matrix(rows, cols, ValueType::DOUBLE, mr);

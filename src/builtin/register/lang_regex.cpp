@@ -11,11 +11,8 @@
 #include <numkit/core/engine.hpp>
 #include <numkit/value/argcheck.hpp>
 #include <numkit/builtin/strfun.hpp>
-#include <numkit/core/engine.hpp>
 #include <numkit/value/error.hpp>
 #include <numkit/value/value.hpp>
-#include <numkit/builtin/detail/strfun/regex_detail.hpp>
-#include <numkit/value/error.hpp>
 
 
 namespace numkit::builtin {
@@ -37,18 +34,15 @@ inline void regexpDispatch(keel::ArrayRef<Value> args, keel::usize nargout,
     // return the scalarised form); the first non-'once' string selects the
     // output (as before). Additional output selectors are ignored, matching
     // the pre-existing single-option behaviour.
-    keel::String opt(mr);
+    keel::StringRef opt;
     bool once = false;
     for (keel::usize i = 2; i < args.size(); ++i) {
         if (!args[i].isText())
             throw Error(keel::format("{}: option must be a string", fn),
                          0, 0, fn, "", keel::format("numkit:{}:badOption", fn));
-        keel::String o = args[i].toString();
-        keel::String lo = o.clone();
-        for (keel::usize j = 0; j < lo.size(); ++j)
-            lo[j] = keel::to_ascii_lower(lo[j]);
-        if (lo == "once") { once = true; continue; }
-        if (opt.empty()) opt = keel::move(o);
+        const keel::StringRef o = args[i].asStringRef();
+        if (o.equals_ignore_ascii_case("once")) { once = true; continue; }
+        if (opt.empty()) opt = o;
     }
     if (once) {
         // 'once' forces a single scalarised output (opt may be "" → 'start').
@@ -86,11 +80,9 @@ void builtin_regexprep(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRe
     bool once = false;
     for (keel::usize i = 3; i < args.size(); ++i) {
         if (args[i].isText()) {
-            keel::String o = args[i].toString();
-            for (keel::usize j = 0; j < o.size(); ++j)
-                o[j] = keel::to_ascii_lower(o[j]);
-            if      (o == "ignorecase") ignoreCase = true;
-            else if (o == "once")       once = true;
+            const keel::StringRef o = args[i].asStringRef();
+            if      (o.equals_ignore_ascii_case("ignorecase")) ignoreCase = true;
+            else if (o.equals_ignore_ascii_case("once"))       once = true;
         }
     }
     outs[0] = regexprep(args[0], args[1], args[2], ignoreCase, once, ctx.engine->allocator());

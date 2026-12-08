@@ -1,6 +1,7 @@
 #include "fused_rules_shared.hpp"
 
 namespace numkit {
+using namespace fusion_detail;
 namespace {
 // ---- Stage 3: sum(A.*B, dim), sum((A.^2).*B, dim), ratio-clamp-scale,
 //               2D broadcast blend, and direct uint8 / uint16 narrowing ------

@@ -1131,10 +1131,9 @@ inline void stripTrailingTextEncoding(keel::ArrayRef<Value> &args, keel::usize m
         const Value &kVal = args[args.size() - 2u];
         if ((kVal.isChar() || (kVal.isString() && kVal.numel() == 1u)) && tryGetH5Id(kVal) == nullptr) {
             const keel::String k = hdf5_detail::requireScalarText(kVal, fnName, "option");
-            if (hdf5_detail::eqIgnoreCase(k.as_ref(), "TextEncoding")) {
+            if (k.equals_ignore_ascii_case("TextEncoding")) {
                 const keel::String enc = hdf5_detail::requireScalarText(args[args.size() - 1u], fnName, "TextEncoding");
-                if (!hdf5_detail::eqIgnoreCase(enc.as_ref(), "UTF-8") &&
-                    !hdf5_detail::eqIgnoreCase(enc.as_ref(), "system")) {
+                if (!enc.is_one_of_ignore_ascii_case({"UTF-8", "system"})) {
                     hdf5_detail::throwH5Error(fnName, "TextEncoding must be 'UTF-8' or 'system'", "badTextEncoding");
                 }
                 args = keel::ArrayRef<Value>(args.data(), args.size() - 2u);

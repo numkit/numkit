@@ -336,17 +336,6 @@ inline bool isDeletedHandleAllowedMethod(keel::StringRef name) noexcept
            || name == "disp" || name == "display" || name == "class" || name == "isa";
 }
 
-inline Value makeLogicalWithDims(const Dims &d, keel::Allocator *mr)
-{
-    if (d.ndim() <= 2)
-        return Value::matrix(d.rows(), d.cols(), ValueType::LOGICAL, mr);
-    keel::usize buf[Dims::kMaxRank];
-    const keel::i32 nd = keel::min<keel::i32>(d.ndim(), Dims::kMaxRank);
-    for (keel::i32 i = 0; i < nd; ++i)
-        buf[i] = d.dim(i);
-    return Value::matrixND(buf, nd, ValueType::LOGICAL, mr);
-}
-
 inline void ensureValidHandleObject(const Value &obj)
 {
     if (!obj.isObject() || !obj.objectIsHandle())

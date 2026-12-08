@@ -5,29 +5,153 @@
 // (6c.8.4b / 6c.8.5) because they need the shared precision / size
 // helpers.
 
+#include <keel/algo.h>
 #include <keel/arena.h>
 #include <keel/array.h>
 #include <keel/core.h>
 #include <keel/format.h>
+#include <keel/math.h>
 #include <keel/memory.h>
+#include <keel/number.h>
+#include <keel/optional.h>
 #include <keel/ref.h>
 #include <keel/string.h>
+#include <keel/utf8.h>
 #include <numkit/io/file_io/fileio.hpp>
 
 #include <numkit/sys/fs_context.hpp>
 #include <numkit/value/error.hpp>
 
-#include <numkit/ops/io_helpers.hpp>
+#include "io/io_internal.hpp"
 
 
 namespace numkit::io {
-using namespace ::numkit::ops;
+using ::numkit::ops::parseReadSize;
+using ::numkit::ops::SizeSpec;
 
 // ════════════════════════════════════════════════════════════════════════
 // Shared small helper
 // ════════════════════════════════════════════════════════════════════════
 
 namespace {
+
+struct PrecisionInfo
+{
+    keel::i32 first;        // 0 = unsigned, 1 = signed, 2 = float
+    keel::usize second;     // source element size in bytes (1, 2, 4, 8)
+    ValueType srcType = ValueType::DOUBLE;
+    ValueType outType = ValueType::DOUBLE;
+    keel::usize blockCount = 1; // N in 'N*source' before skip
+};
+
+struct SinglePrecisionToken
+{
+    keel::i32 kind;
+    keel::usize bytes;
+    ValueType type;
+};
+
+keel::Optional<SinglePrecisionToken> parsePrecisionToken(keel::StringRef raw)
+{
+    keel::StringRef s = raw.trim();
+    if (s.is_one_of_ignore_ascii_case({"char", "char*1"}))
+        return SinglePrecisionToken{0, 1, ValueType::CHAR};
+    if (s.is_one_of_ignore_ascii_case({"uint8", "uchar", "unsigned char"}))
+        return SinglePrecisionToken{0, 1, ValueType::UINT8};
+    if (s.is_one_of_ignore_ascii_case({"int8", "schar", "signed char", "integer*1"}))
+        return SinglePrecisionToken{1, 1, ValueType::INT8};
+    if (s.is_one_of_ignore_ascii_case({"uint16", "ushort", "unsigned short"}))
+        return SinglePrecisionToken{0, 2, ValueType::UINT16};
+    if (s.is_one_of_ignore_ascii_case({"int16", "short", "integer*2"}))
+        return SinglePrecisionToken{1, 2, ValueType::INT16};
+    if (s.is_one_of_ignore_ascii_case({"uint32", "uint", "unsigned int", "ulong", "unsigned long"}))
+        return SinglePrecisionToken{0, 4, ValueType::UINT32};
+    if (s.is_one_of_ignore_ascii_case({"int32", "int", "long", "integer*4"}))
+        return SinglePrecisionToken{1, 4, ValueType::INT32};
+    if (s.equals_ignore_ascii_case("uint64"))
+        return SinglePrecisionToken{0, 8, ValueType::UINT64};
+    if (s.is_one_of_ignore_ascii_case({"int64", "integer*8"}))
+        return SinglePrecisionToken{1, 8, ValueType::INT64};
+    if (s.is_one_of_ignore_ascii_case({"single", "float", "float32", "real*4"}))
+        return SinglePrecisionToken{2, 4, ValueType::SINGLE};
+    if (s.is_one_of_ignore_ascii_case({"double", "float64", "real*8"}))
+        return SinglePrecisionToken{2, 8, ValueType::DOUBLE};
+    return keel::kNullOpt;
+}
+
+// Supports 'source', '*source', 'source=>dest', 'N*source', and 'N*source=>dest'.
+keel::Optional<PrecisionInfo> parsePrecision(keel::StringRef raw)
+{
+    keel::StringRef s = raw.trim();
+    if (s.empty())
+        return keel::kNullOpt;
+
+    keel::StringRef lhs = s;
+    keel::StringRef rhs{};
+    const keel::usize arrow = s.find("=>");
+    if (arrow != keel::kInvalidIndex) {
+        lhs = s.substr(0, arrow).trim();
+        rhs = s.substr(arrow + 2).trim();
+        if (rhs.empty())
+            return keel::kNullOpt;
+    }
+
+    bool starShorthand = false;
+    if (!lhs.empty() && lhs[0] == '*') {
+        starShorthand = true;
+        lhs = lhs.substr(1).trim();
+    }
+
+    keel::usize blockCount = 1;
+    const keel::usize starPos = lhs.find('*');
+    if (starPos != keel::kInvalidIndex && starPos > 0) {
+        const keel::StringRef prefix = lhs.substr(0, starPos).trim();
+        if (!prefix.empty() && keel::is_ascii_digit(prefix[0])) {
+            if (auto parsed = keel::parse_u64(prefix); parsed.is_ok()) {
+                if (parsed.value() == 0)
+                    return keel::kNullOpt;
+                blockCount = keel::as<keel::usize>(parsed.value());
+                lhs = lhs.substr(starPos + 1).trim();
+                if (!lhs.empty() && lhs[0] == '*') {
+                    starShorthand = true;
+                    lhs = lhs.substr(1).trim();
+                }
+            }
+        }
+    }
+
+    const auto srcTok = parsePrecisionToken(lhs);
+    if (!srcTok)
+        return keel::kNullOpt;
+
+    ValueType outType = ValueType::DOUBLE;
+    if (arrow != keel::kInvalidIndex) {
+        const auto dstTok = parsePrecisionToken(rhs);
+        if (!dstTok)
+            return keel::kNullOpt;
+        outType = dstTok->type;
+    } else if (starShorthand) {
+        outType = srcTok->type;
+    }
+
+    return PrecisionInfo{srcTok->kind, srcTok->bytes, srcTok->type, outType, blockCount};
+}
+
+// Returns true for big-endian, false for little-endian. 'native' -> LE
+// because every target we support (x86_64, ARM64, WASM) is LE.
+bool parseEndian(keel::StringRef raw, const char *fn)
+{
+    if (raw.is_one_of_ignore_ascii_case({"b", "ieee-be", "ieee-be.l64"}))
+        return true;
+    if (raw.is_one_of_ignore_ascii_case({"l", "ieee-le", "ieee-le.l64", "n", "native"}))
+        return false;
+    throw Error(keel::format("{}: unsupported machine format '{}'", fn, raw));
+}
+
+void byteSwap(char *p, keel::usize n) noexcept
+{
+    keel::reverse(p, p + n);
+}
 
 FsContext::OpenFile *requireReadFid(FsContext &fs, keel::ArrayRef<Value> args, const char *fn)
 {
@@ -76,7 +200,7 @@ void fopen(FsContext &fs, keel::ArrayRef<Value> args, keel::MutArrayRef<Value> o
                             : keel::String::from("r");
     bool be = false;
     if (args.size() >= 3 && args[2].isText()) {
-        be = numkit::ops::parseEndian(args[2].toString().as_ref(), "fopen");
+        be = parseEndian(args[2].toString().as_ref(), "fopen");
     }
     keel::i32 fid = fs.openFile(path.as_ref(), mode.as_ref());
     if (fid >= 0 && be) {
@@ -296,7 +420,7 @@ void fread(FsContext &fs, keel::ArrayRef<Value> args, keel::MutArrayRef<Value> o
             throw Error("fread: precision must be a char array");
         precStr = args[2].toString();
     }
-    auto precOpt = numkit::ops::parsePrecision(precStr.as_ref());
+    auto precOpt = parsePrecision(precStr.as_ref());
     if (!precOpt)
         throw Error(keel::format("fread: unsupported precision '{}'", precStr));
     keel::i32 kind = precOpt->first;
@@ -309,7 +433,7 @@ void fread(FsContext &fs, keel::ArrayRef<Value> args, keel::MutArrayRef<Value> o
     bool be = (f->mode.find(";be") != keel::kInvalidIndex);
     if (args.size() >= 4) {
         if (args[3].isText()) {
-            be = numkit::ops::parseEndian(args[3].toString().as_ref(), "fread");
+            be = parseEndian(args[3].toString().as_ref(), "fread");
         } else if (args[3].isScalar() || args[3].isEmpty()) {
             if (args[3].isScalar())
                 skip = keel::as<keel::usize>(keel::max(0.0, args[3].toScalar()));
@@ -320,7 +444,7 @@ void fread(FsContext &fs, keel::ArrayRef<Value> args, keel::MutArrayRef<Value> o
     if (args.size() >= 5) {
         if (!args[4].isText())
             throw Error("fread: machine format must be a char array");
-        be = numkit::ops::parseEndian(args[4].toString().as_ref(), "fread");
+        be = parseEndian(args[4].toString().as_ref(), "fread");
     }
 
     const keel::usize available = f->buffer.size() - f->cursor;
@@ -372,7 +496,7 @@ void fread(FsContext &fs, keel::ArrayRef<Value> args, keel::MutArrayRef<Value> o
             auto readRawSample = [&](keel::usize i, keel::u64 &uOut, keel::i64 &sOut, keel::f64 &fOut) noexcept {
                 char tmp[8];
                 keel::mem_copy(tmp, bufBase + byteOffsetOf(i), bsize);
-                if (be && bsize > 1) numkit::ops::byteSwap(tmp, bsize);
+                if (be && bsize > 1) byteSwap(tmp, bsize);
                 if (kind == 0) {
                     switch (bsize) {
                     case 1: { keel::u8  x; keel::mem_copy(&x, tmp, 1); uOut = x; fOut = keel::as<keel::f64>(x); break; }
@@ -532,7 +656,7 @@ void fwrite(FsContext &fs, keel::ArrayRef<Value> args, keel::MutArrayRef<Value> 
             throw Error("fwrite: precision must be a char array");
         precStr = args[2].toString();
     }
-    auto precOpt = numkit::ops::parsePrecision(precStr.as_ref());
+    auto precOpt = parsePrecision(precStr.as_ref());
     if (!precOpt)
         throw Error(keel::format("fwrite: unsupported precision '{}'", precStr));
     keel::i32 kind = precOpt->first;
@@ -542,7 +666,7 @@ void fwrite(FsContext &fs, keel::ArrayRef<Value> args, keel::MutArrayRef<Value> 
     if (args.size() >= 4) {
         if (!args[3].isText())
             throw Error("fwrite: machine format must be a char array");
-        be = numkit::ops::parseEndian(args[3].toString().as_ref(), "fwrite");
+        be = parseEndian(args[3].toString().as_ref(), "fwrite");
     }
 
     const Value &A = args[1];
@@ -580,7 +704,7 @@ void fwrite(FsContext &fs, keel::ArrayRef<Value> args, keel::MutArrayRef<Value> 
             else            {                                  keel::mem_copy(dst, &v, 8); }
         }
         if (be && bsize > 1)
-            numkit::ops::byteSwap(dst, bsize);
+            byteSwap(dst, bsize);
         dst += bsize;
     }
 

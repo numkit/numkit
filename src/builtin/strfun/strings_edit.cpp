@@ -25,12 +25,126 @@
 
 #include <numkit/ops/helpers.hpp>
 
-#include <keel/number.h>
-
-#include <numkit/builtin/detail/strfun/strings_detail.hpp>
+#include "builtin/strfun/strings_internal.hpp"
 #include <numkit/builtin/datatypes.hpp>
 
 namespace numkit::builtin {
+
+using namespace detail::strfun;
+
+namespace {
+
+keel::String readSide(const Value &side, const char *def)
+{
+    if (side.isEmpty()) return keel::String::from(def);
+    if (!side.isText())
+        throw numkit::Error("string-side argument must be a string");
+    keel::String s = side.toString();
+    s.to_ascii_lower_in_place();
+    return s;
+}
+
+// Build a logical array shaped like the input char/string by running
+// `predFn(c)` over each character.
+template <typename PredFn>
+Value applyCharPred(const Value &s, PredFn pred, keel::Allocator *mr)
+{
+    if (s.isChar()) {
+        const keel::StringRef str = s.asStringRef();
+        const keel::usize n = str.size();
+        auto r = Value::forDimsUninit(s.dims(), ValueType::LOGICAL, mr);
+        keel::u8 *rd = r.logicalDataMut();
+        for (keel::usize i = 0; i < n && i < r.numel(); ++i)
+            rd[i] = pred(str[i]) ? 1 : 0;
+        return r;
+    }
+    if (s.isString()) {
+        if (s.numel() == 1) {
+            const keel::StringRef str = s.asStringRef();
+            auto r = Value::matrixUninit(1, str.size(), ValueType::LOGICAL, mr);
+            keel::u8 *rd = r.logicalDataMut();
+            for (keel::usize i = 0; i < str.size(); ++i)
+                rd[i] = pred(str[i]) ? 1 : 0;
+            return r;
+        }
+        throw Error("char-predicate: string-array form not supported",
+                     0, 0, "isstrprop", "", "numkit:isstrprop:stringArray");
+    }
+    throw Error("char-predicate: input must be char or string",
+                 0, 0, "isstrprop", "", "numkit:isstrprop:type");
+}
+
+struct PosRange { keel::usize begin; keel::usize end; bool found; };
+
+// Resolve `p` to a [begin, end) range in `s`. For a numeric position
+// p, [p-1, p) is returned (so callers can treat it as a "single
+// character" anchor). For a string pattern, [pos, pos+len).
+PosRange resolvePos(keel::StringRef s, const Value &p)
+{
+    if (p.isText()) {
+        const keel::StringRef pat = p.asStringRef();
+        if (pat.empty()) return {0, 0, false};
+        const keel::usize pos = s.find(pat);
+        if (pos == keel::kInvalidIndex) return {0, 0, false};
+        return {pos, pos + pat.size(), true};
+    }
+    const auto p1 = keel::as<keel::i64>(p.toScalar());
+    if (p1 < 1 || keel::as<keel::usize>(p1) > s.size())
+        return {0, 0, false};
+    return {keel::as<keel::usize>(p1 - 1), keel::as<keel::usize>(p1), true};
+}
+
+Value strLikeOf(const Value &s, keel::StringRef out, keel::Allocator *mr)
+{
+    if (s.isString()) return Value::stringScalar(out, mr);
+    return Value::fromString(out, mr);
+}
+
+struct BetweenMatch {
+    keel::usize openBegin;   // index of first char of opening delimiter
+    keel::usize openEnd;     // index just past opening delimiter (start of inner)
+    keel::usize closeBegin;  // index of first char of closing delimiter (end of inner)
+    keel::usize closeEnd;    // index just past closing delimiter
+};
+
+keel::Array<BetweenMatch>
+findAllBetweenPairs(keel::StringRef ss, const Value &start, const Value &end,
+                    keel::Allocator *alloc = keel::default_allocator())
+{
+    keel::Array<BetweenMatch> matches(alloc);
+    const bool startIsPattern = start.isText();
+    const bool endIsPattern   = end.isText();
+
+    if (!startIsPattern || !endIsPattern) {
+        const auto rs = resolvePos(ss, start);
+        if (!rs.found) return matches;
+        const keel::StringRef tail = ss.substr(rs.end, ss.size() - rs.end);
+        const auto re = resolvePos(tail, end);
+        if (!re.found) return matches;
+        matches.push_back({rs.begin, rs.end, rs.end + re.begin, rs.end + re.end});
+        return matches;
+    }
+
+    const keel::StringRef sp = start.asStringRef();
+    const keel::StringRef ep = end.asStringRef();
+    if (sp.empty() || ep.empty()) return matches;
+
+    keel::usize cursor = 0;
+    while (cursor < ss.size()) {
+        const keel::usize relS = ss.substr(cursor, ss.size() - cursor).find(sp);
+        if (relS == keel::kInvalidIndex) break;
+        const keel::usize sPos = cursor + relS;
+        const keel::usize innerBeg = sPos + sp.size();
+        const keel::usize relE = ss.substr(innerBeg, ss.size() - innerBeg).find(ep);
+        if (relE == keel::kInvalidIndex) break;
+        const keel::usize ePos = innerBeg + relE;
+        matches.push_back({sPos, innerBeg, ePos, ePos + ep.size()});
+        cursor = ePos + ep.size();
+    }
+    return matches;
+}
+
+} // namespace
 
 // ════════════════════════════════════════════════════════════════════════
 
@@ -406,7 +520,7 @@ Value isstrprop(const Value &s, const Value &category, keel::Allocator *mr)
     if (cat.equals_ignore_ascii_case("print"))
         return applyCharPred(s, keel::is_ascii_print, mr);
     keel::String catLow = keel::String::from(cat);
-    asciiLowerInPlace(catLow);
+    catLow.to_ascii_lower_in_place();
     throw Error(keel::format("isstrprop: unknown category '{}'", catLow.as_ref()),
                  0, 0, "isstrprop", "", "numkit:isstrprop:badCat");
 }

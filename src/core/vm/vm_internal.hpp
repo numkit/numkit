@@ -16,6 +16,11 @@
 
 namespace numkit {
 
+inline bool isColonChar(const Value &v) noexcept
+{
+    return v.isChar() && v.numel() == 1 && v.charData()[0] == ':';
+}
+
 struct ResolvedSubscript {
     keel::usize single = 0;
     keel::Array<keel::usize> vec;
@@ -40,7 +45,7 @@ struct ResolvedSubscript {
     static ResolvedSubscript resolve(const Value &idx, keel::usize dimSize,
                                      keel::Allocator *alloc = nullptr) {
         ResolvedSubscript r;
-        if (idx.isChar() && idx.numel() == 1 && idx.charData()[0] == ':') {
+        if (isColonChar(idx)) {
             r.isColon = true;
             r.count = dimSize;
             return r;
@@ -62,7 +67,7 @@ struct ResolvedSubscript {
     static ResolvedSubscript resolveUnchecked(const Value &idx,
                                               keel::Allocator *alloc = nullptr) {
         ResolvedSubscript r;
-        if (idx.isChar() && idx.numel() == 1 && idx.charData()[0] == ':') {
+        if (isColonChar(idx)) {
             r.isColon = true;
             return r;
         }
@@ -120,21 +125,6 @@ inline void writeChunkVar(const BytecodeChunk &chunk, Value *R, keel::u32 nregs,
         if (UpvaluePayload *box = asUpvalueBox(R[*uv]))
             box->write(val);
     }
-}
-
-// Resolve one assignment subscript to 0-based indices for an object-array
-// slice store: ':' expands to the whole current dimension; everything else
-// (scalar / range / vector / logical) is grow-friendly (unchecked).
-inline keel::Array<keel::usize> resolveStoreSubscript(const Value &s, keel::usize curDim)
-{
-    if (s.isChar() && s.numel() == 1 && s.charData()[0] == ':') {
-        keel::Array<keel::usize> out;
-        out.resize(curDim);
-        for (keel::usize i = 0; i < curDim; ++i)
-            out[i] = i;
-        return out;
-    }
-    return Value::resolveIndicesUnchecked(s);
 }
 
 class SplatArgs;

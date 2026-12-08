@@ -138,9 +138,15 @@ void register_duration_and_caldur_classes(Engine &engine)
                                 CallContext &ctx) {
             auto *mr = ctx.engine->allocator();
             const keel::usize n = self.objectCount();
-            Value h = makeArrayFromDims(self.dims(), ValueType::DOUBLE, mr);
-            Value m = makeArrayFromDims(self.dims(), ValueType::DOUBLE, mr);
-            Value s = makeArrayFromDims(self.dims(), ValueType::DOUBLE, mr);
+            Value h = self.dims().isEmpty()
+                          ? Value::forDims(self.dims(), ValueType::DOUBLE, mr)
+                          : Value::forDimsUninit(self.dims(), ValueType::DOUBLE, mr);
+            Value m = self.dims().isEmpty()
+                          ? Value::forDims(self.dims(), ValueType::DOUBLE, mr)
+                          : Value::forDimsUninit(self.dims(), ValueType::DOUBLE, mr);
+            Value s = self.dims().isEmpty()
+                          ? Value::forDims(self.dims(), ValueType::DOUBLE, mr)
+                          : Value::forDimsUninit(self.dims(), ValueType::DOUBLE, mr);
             for (keel::usize i = 0; i < n; ++i) {
                 keel::f64 sec = durElem(self, i) ? durElem(self, i)->seconds : 0.0;
                 keel::f64 sign = sec < 0.0 ? -1.0 : 1.0;
@@ -269,7 +275,9 @@ void register_duration_and_caldur_classes(Engine &engine)
                         outs[0] = Value::scalar(durElem(lhs, 0)->seconds / durElem(rhs, 0)->seconds, mr);
                         return;
                     }
-                    Value out = makeArrayFromDims(d, ValueType::DOUBLE, mr);
+                    Value out = d.isEmpty()
+                                    ? Value::forDims(d, ValueType::DOUBLE, mr)
+                                    : Value::forDimsUninit(d, ValueType::DOUBLE, mr);
                     for (keel::usize i = 0; i < n; ++i) {
                         keel::f64 s1 = durElem(lhs, lhs.objectCount() == 1 ? 0 : i)->seconds;
                         keel::f64 s2 = durElem(rhs, rhs.objectCount() == 1 ? 0 : i)->seconds;
@@ -332,7 +340,9 @@ void register_duration_and_caldur_classes(Engine &engine)
                         cmp1(durElem(lhs, 0)->seconds, durElem(rhs, 0)->seconds), mr);
                     return;
                 }
-                Value out = makeArrayFromDims(d, ValueType::LOGICAL, mr);
+                Value out = d.isEmpty()
+                                ? Value::forDims(d, ValueType::LOGICAL, mr)
+                                : Value::forDimsUninit(d, ValueType::LOGICAL, mr);
                 for (keel::usize i = 0; i < n; ++i) {
                     keel::f64 s1 = durElem(lhs, lhs.objectCount() == 1 ? 0 : i)->seconds;
                     keel::f64 s2 = durElem(rhs, rhs.objectCount() == 1 ? 0 : i)->seconds;
@@ -569,7 +579,9 @@ void register_duration_and_caldur_classes(Engine &engine)
                     outs[0] = Value::logicalScalar(eq1(calElem(lhs, 0), calElem(rhs, 0)), mr);
                     return;
                 }
-                Value out = makeArrayFromDims(d, ValueType::LOGICAL, mr);
+                Value out = d.isEmpty()
+                                ? Value::forDims(d, ValueType::LOGICAL, mr)
+                                : Value::forDimsUninit(d, ValueType::LOGICAL, mr);
                 for (keel::usize i = 0; i < n; ++i) {
                     const auto *c1 = calElem(lhs, lhs.objectCount() == 1 ? 0 : i);
                     const auto *c2 = calElem(rhs, rhs.objectCount() == 1 ? 0 : i);

@@ -1,6 +1,7 @@
 #include "fused_rules_shared.hpp"
 
 namespace numkit {
+using namespace fusion_detail;
 namespace {
 // ---- transcendental-affine:  f(<inner>) ---------------------------------
 // Always-real f (exp/expm1/sin/cos/tan/tanh/sinh/cosh/atan/asinh) fuse

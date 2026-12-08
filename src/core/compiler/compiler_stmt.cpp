@@ -13,6 +13,19 @@
 
 namespace numkit {
 
+namespace {
+
+// One link of a flattened lvalue accessor chain (root → outermost).
+struct LvAcc
+{
+    enum Kind { Field, DynField, Index, Cell } kind = Field;
+    const ASTNode *node = nullptr; // the accessor AST node
+    bool structElem = false;   // Index used as an intermediate container ⇒
+                               // struct-array element (`d(i).field…`)
+};
+
+} // namespace
+
 // Phase 2: Control flow
 // ============================================================
 

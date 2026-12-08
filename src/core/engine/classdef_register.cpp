@@ -376,7 +376,7 @@ Value evalHandleCompare(const Value &self, keel::ArrayRef<Value> args, bool nega
     }
     if (nl == 0 || nr == 0) {
         const Dims &d = (nl == 0) ? lhs.dims() : rhs.dims();
-        return makeLogicalWithDims(d, mr);
+        return Value::forDims(d, ValueType::LOGICAL, mr);
     }
     if (nl != 1 && nr != 1 && lhs.dims() != rhs.dims()) {
         throw numkit::Error("Matrix dimensions must agree.", 0, 0, "", "",
@@ -384,7 +384,7 @@ Value evalHandleCompare(const Value &self, keel::ArrayRef<Value> args, bool nega
     }
     const Dims &outDims = (nl >= nr) ? lhs.dims() : rhs.dims();
     const keel::usize total = outDims.numel();
-    Value res = makeLogicalWithDims(outDims, mr);
+    Value res = Value::forDims(outDims, ValueType::LOGICAL, mr);
     keel::u8 *out = res.logicalDataMut();
     for (keel::usize i = 0; i < total; ++i) {
         const ObjectState *sa = lhs.objectStateAt(nl == 1 ? 0 : i);

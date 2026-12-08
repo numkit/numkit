@@ -25,12 +25,221 @@
 
 #include <numkit/ops/helpers.hpp>
 
-#include <keel/number.h>
-
-#include <numkit/builtin/detail/strfun/strings_detail.hpp>
+#include "builtin/strfun/strings_internal.hpp"
 #include <numkit/builtin/datatypes.hpp>
 
 namespace numkit::builtin {
+
+using namespace detail::strfun;
+
+namespace {
+
+keel::String toBaseString(keel::u64 v, keel::i32 base, keel::i32 minWidth,
+                          keel::Allocator *alloc = keel::default_allocator())
+{
+    keel::String out(alloc);
+    if (v == 0) {
+        const keel::i32 w = keel::max(1, minWidth);
+        out.reserve(w);
+        for (keel::i32 i = 0; i < w; ++i) out.push_back('0');
+        return out;
+    }
+    while (v > 0) {
+        const keel::i32 d = keel::as<keel::i32>(v % keel::as<keel::u64>(base));
+        out.push_back(d < 10 ? char('0' + d) : char('A' + d - 10));
+        v /= keel::as<keel::u64>(base);
+    }
+    while (keel::as<keel::i32>(out.size()) < minWidth) out.push_back('0');
+    keel::reverse(out.begin(), out.end());
+    return out;
+}
+
+// Convert an N-element double vector to a 2-D char matrix where each
+// row holds the base-`base` representation, padded to the maximum
+// observed width (and at least minWidth).
+Value vecToBaseMatrix(const Value &d, keel::i32 base, keel::i32 minWidth, keel::Allocator *mr)
+{
+    const keel::usize n = d.numel();
+    if (n == 0) return Value::fromString("", mr);
+    if (n == 1) {
+        const keel::f64 v = d.toScalar();
+        if (v < 0) throw Error("dec2*: value must be non-negative",
+                                0, 0, "dec2", "", "numkit:dec2:negative");
+        return Value::fromString(
+            toBaseString(keel::as<keel::u64>(v), base, minWidth), mr);
+    }
+    keel::ArenaTemp scratch = keel::get_scratch(mr);
+    auto *salloc = scratch.allocator();
+    auto rows = keel::Array<keel::String>(salloc);
+    rows.reserve(n);
+    const auto dv = d.viewDouble(scratch);
+    keel::i32 maxW = minWidth;
+    for (keel::usize i = 0; i < n; ++i) {
+        const keel::f64 v = dv[i];
+        if (v < 0) throw Error("dec2*: value must be non-negative",
+                                0, 0, "dec2", "", "numkit:dec2:negative");
+        rows.push_back(toBaseString(keel::as<keel::u64>(v), base, 0, salloc));
+        maxW = keel::max<keel::i32>(maxW, keel::as<keel::i32>(rows.back().size()));
+    }
+    auto m = Value::matrixUninit(n, maxW, ValueType::CHAR, mr);
+    char *dst = static_cast<char *>(m.rawDataMut());
+    for (keel::usize r = 0; r < n; ++r) {
+        const keel::i32 pad = maxW - keel::as<keel::i32>(rows[r].size());
+        for (keel::i32 c = 0; c < pad; ++c)
+            dst[c * n + r] = '0';
+        for (keel::i32 c = pad; c < maxW; ++c)
+            dst[c * n + r] = rows[r][keel::as<keel::usize>(c - pad)];
+    }
+    return m;
+}
+
+// Interpret a hex string as the raw IEEE-754 bit pattern of a double.
+// Whitespace is skipped; digits are right-padded with '0' to 16.
+keel::f64 hexBitsToDouble(keel::StringRef raw)
+{
+    char h[16];
+    keel::i32 hlen = 0;
+    for (char c : raw) {
+        if (keel::is_ascii_space(c)) continue;
+        if (hlen < 16) h[hlen++] = c;
+    }
+    while (hlen < 16) h[hlen++] = '0';
+    keel::u64 bits = 0;
+    for (keel::i32 i = 0; i < 16; ++i) {
+        const char c = h[i];
+        keel::i32 d;
+        if      (c >= '0' && c <= '9') d = c - '0';
+        else if (c >= 'a' && c <= 'f') d = 10 + (c - 'a');
+        else if (c >= 'A' && c <= 'F') d = 10 + (c - 'A');
+        else throw Error(keel::format("hex2num: invalid hex digit '{}'", c),
+                          0, 0, "hex2num", "", "numkit:hex2num:badDigit");
+        bits = (bits << 4) | keel::as<keel::u64>(d);
+    }
+    return keel::bit_cast<keel::f64>(bits);
+}
+
+// Parse a base-`base` (2..36) digit string: 0-9 then A-Z / a-z. Whitespace
+// is skipped (the reference engine pads short rows of a char matrix with spaces).
+keel::u64 parseBaseN(keel::StringRef s, keel::i32 base)
+{
+    keel::u64 v = 0;
+    for (char c : s) {
+        if (keel::is_ascii_space(c)) continue;
+        keel::i32 d;
+        if      (c >= '0' && c <= '9') d = c - '0';
+        else if (c >= 'a' && c <= 'z') d = 10 + (c - 'a');
+        else if (c >= 'A' && c <= 'Z') d = 10 + (c - 'A');
+        else throw Error(keel::format("base2dec: invalid digit '{}'", c),
+                          0, 0, "base2dec", "", "numkit:base2dec:badDigit");
+        if (d >= base)
+            throw Error(keel::format("base2dec: digit '{}' out of range for base {}", c, base),
+                          0, 0, "base2dec", "", "numkit:base2dec:badDigit");
+        v = v * keel::as<keel::u64>(base) + keel::as<keel::u64>(d);
+    }
+    return v;
+}
+
+keel::String buildCFString(const RatExpansion &r)
+{
+    if (r.n_coeffs == 0) return keel::String::from("0");
+    char buf[32];
+    keel::String s = keel::String::from(keel::format_i64_to(r.coeffs[r.n_coeffs - 1], buf));
+    for (keel::i32 i = r.n_coeffs - 2; i >= 0; --i) {
+        const keel::StringRef coef = keel::format_i64_to(r.coeffs[i], buf);
+        keel::String next;
+        next.reserve(coef.size() + 6 + s.size() + 1);
+        next.append(coef);
+        next.append(" + 1/(");
+        next.append(s.as_ref());
+        next.push_back(')');
+        s = keel::move(next);
+    }
+    return s;
+}
+
+enum class StrPred { Contains, StartsWith, EndsWith };
+
+bool strMatchAny(keel::StringRef srcRef, keel::ArrayRef<keel::String> pats,
+                 bool ignoreCase, StrPred pred)
+{
+    for (const auto &patItem : pats) {
+        if (patItem.empty()) return true;
+        const keel::StringRef pp = patItem.as_ref();
+        bool hit = false;
+        switch (pred) {
+        case StrPred::Contains:
+            hit = ignoreCase ? srcRef.contains_ignore_ascii_case(pp)
+                             : srcRef.contains(pp);
+            break;
+        case StrPred::StartsWith:
+            hit = ignoreCase ? srcRef.starts_with_ignore_ascii_case(pp)
+                             : srcRef.starts_with(pp);
+            break;
+        case StrPred::EndsWith:
+            hit = ignoreCase ? srcRef.ends_with_ignore_ascii_case(pp)
+                             : srcRef.ends_with(pp);
+            break;
+        }
+        if (hit) return true;
+    }
+    return false;
+}
+
+Value strPredicate(const Value &s, const Value &pat, bool ignoreCase,
+                   StrPred pred, keel::Allocator *mr)
+{
+    keel::ArenaTemp scratch = keel::get_scratch(mr);
+    keel::Array<keel::String> pats(scratch.allocator());
+    collectMatchPatterns(pat, pats);
+
+    if (s.isCell() || (s.isString() && s.numel() != 1)) {
+        const keel::usize r = keel::as<keel::usize>(s.dims().rows());
+        const keel::usize c = keel::as<keel::usize>(s.dims().cols());
+        Value out = Value::matrixUninit(r, c, ValueType::LOGICAL, mr);
+        keel::u8 *od = out.logicalDataMut();
+        const keel::usize n = s.numel();
+        for (keel::usize i = 0; i < n; ++i) {
+            const keel::StringRef el = s.isCell()
+                ? s.cellAt(i).asStringRef()
+                : s.stringElemRef(i);
+            od[i] = strMatchAny(el, pats, ignoreCase, pred) ? 1 : 0;
+        }
+        return out;
+    }
+    return Value::logicalScalar(
+        strMatchAny(s.asStringRef(), pats, ignoreCase, pred), mr);
+}
+
+void findAllLiteral(keel::StringRef hay, keel::StringRef needle,
+                    keel::Array<keel::StringRef> &out)
+{
+    if (needle.empty()) return;
+    keel::usize pos = 0;
+    while (pos <= hay.size()) {
+        const keel::usize rel = hay.substr(pos, hay.size() - pos).find(needle);
+        if (rel == keel::kInvalidIndex) break;
+        out.push_back(needle);
+        pos += rel + needle.size();
+    }
+}
+
+void splitKeepEmpty(keel::StringRef s, keel::StringRef delim,
+                    keel::Array<keel::StringRef> &out)
+{
+    if (delim.empty()) { out.push_back(s); return; }
+    keel::usize pos = 0;
+    while (true) {
+        const keel::usize rel = s.substr(pos, s.size() - pos).find(delim);
+        if (rel == keel::kInvalidIndex) {
+            out.push_back(s.substr(pos, s.size() - pos));
+            return;
+        }
+        out.push_back(s.substr(pos, rel));
+        pos += rel + delim.size();
+    }
+}
+
+} // namespace
 
 // ════════════════════════════════════════════════════════════════════════
 // ── Pack 23 ──────────────────────────────────────────────────────────
@@ -61,7 +270,7 @@ Value base2decFixed(const Value &s, keel::i32 base, keel::Allocator *mr)
         for (keel::usize r = 0; r < rows; ++r) {
             row.clear();
             for (keel::usize c = 0; c < cols; ++c) row.push_back(src[c * rows + r]);
-            od[r] = keel::as<keel::f64>(parseBase(row.as_ref(), base));
+            od[r] = keel::as<keel::f64>(parseBaseN(row.as_ref(), base));
         }
         return out;
     }
@@ -72,14 +281,14 @@ Value base2decFixed(const Value &s, keel::i32 base, keel::Allocator *mr)
         keel::f64 *od = out.doubleDataMut();
         for (keel::usize i = 0; i < n; ++i) {
             if (s.isCell()) {
-                od[i] = keel::as<keel::f64>(parseBase(s.cellAt(i).asStringRef(), base));
+                od[i] = keel::as<keel::f64>(parseBaseN(s.cellAt(i).asStringRef(), base));
             } else {
-                od[i] = keel::as<keel::f64>(parseBase(s.stringElemRef(i), base));
+                od[i] = keel::as<keel::f64>(parseBaseN(s.stringElemRef(i), base));
             }
         }
         return out;
     }
-    return Value::scalar(keel::as<keel::f64>(parseBase(s.asStringRef(), base)), mr);
+    return Value::scalar(keel::as<keel::f64>(parseBaseN(s.asStringRef(), base)), mr);
 }
 } // namespace
 
@@ -427,6 +636,13 @@ Value compose(const Value &fmt, const Value &x, keel::Allocator *mr)
     keel::ArenaTemp scratch = keel::get_scratch(mr);
     const keel::ArrayRef<keel::f64> xdv =
         x.isNumeric() ? x.viewDouble(scratch) : keel::ArrayRef<keel::f64>{};
+    auto elemAt = [&](keel::usize idx) -> Value {
+        if (x.isNumeric()) return Value::scalar(xdv[idx], mr);
+        if (x.isLogical()) return Value::logicalScalar(x.logicalData()[idx] != 0, mr);
+        if (x.isString())  return Value::stringScalar(x.stringElemRef(idx), mr);
+        if (x.isCell())    return x.cellAt(idx);
+        return Value::scalar(0.0, mr);
+    };
     keel::Array<Value> chunk(scratch.allocator());
     chunk.reserve(M);
     for (keel::usize r = 0; r < R; ++r) {
@@ -437,8 +653,7 @@ Value compose(const Value &fmt, const Value &x, keel::Allocator *mr)
                 if (col >= C) break;  // short trailing chunk
                 // Column-major linear index of x(r, col).
                 const keel::usize idx = col * R + r;
-                chunk.push_back(x.isNumeric() ? Value::scalar(xdv[idx], mr)
-                                              : elemScalar(x, idx, mr));
+                chunk.push_back(elemAt(idx));
             }
             const keel::String s =
                 formatOnce(fmtRef, {chunk.data(), chunk.size()}, 0,
@@ -493,8 +708,8 @@ Value strjust(const Value &M, keel::StringRef side, keel::Allocator *mr)
 
 Value extract(const Value &s, const Value &pat, keel::Allocator *mr)
 {
-    const keel::StringRef sRef = strInputRef(s);
-    const keel::StringRef pRef = strInputRef(pat);
+    const keel::StringRef sRef = s.asStringRef();
+    const keel::StringRef pRef = pat.asStringRef();
 
     keel::ArenaTemp scratch = keel::get_scratch(mr);
     keel::Array<keel::StringRef> hits(scratch.allocator());
@@ -509,8 +724,8 @@ Value extract(const Value &s, const Value &pat, keel::Allocator *mr)
 
 Value split(const Value &s, const Value &delim, keel::Allocator *mr)
 {
-    const keel::StringRef sRef = strInputRef(s);
-    const keel::StringRef dRef = strInputRef(delim);
+    const keel::StringRef sRef = s.asStringRef();
+    const keel::StringRef dRef = delim.asStringRef();
 
     keel::ArenaTemp scratch = keel::get_scratch(mr);
     keel::Array<keel::StringRef> parts(scratch.allocator());
@@ -534,7 +749,7 @@ Value split(const Value &s, const Value &delim, keel::Allocator *mr)
 
 Value join(const Value &arr, const Value &delim, keel::Allocator *mr)
 {
-    const keel::StringRef d = delim.isEmpty() ? keel::StringRef(" ") : strInputRef(delim);
+    const keel::StringRef d = delim.isEmpty() ? keel::StringRef(" ") : delim.asStringRef();
 
     auto appendElem = [&](keel::String &dst, keel::usize i) {
         if (arr.isString()) {

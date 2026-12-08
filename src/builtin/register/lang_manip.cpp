@@ -16,8 +16,6 @@
 #include <numkit/value/shape_ops.hpp>
 #include <numkit/value/value.hpp>
 #include <numkit/ops/helpers.hpp>
-#include <numkit/builtin/detail/elmat/manip_detail.hpp>
-#include <numkit/value/error.hpp>
 
 
 namespace numkit::builtin {

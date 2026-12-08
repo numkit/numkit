@@ -39,12 +39,6 @@ private:
     keel::u16 savedArr_, savedDim_, savedNdims_;
 };
 
-[[maybe_unused]] [[nodiscard]] constexpr bool isClearFlag(keel::StringRef s) noexcept
-{
-    return s == "all" || s == "classes" || s == "functions"
-        || s == "global" || s == "-regexp" || s == "import";
-}
-
 
 // True if `n` references `end` at THIS index level (not inside a nested
 // indexing scope, which owns its own `end`). Used to keep `s.arr(end)`
@@ -64,14 +58,5 @@ inline bool refsTopLevelEnd(const ASTNode *n)
             return true;
     return false;
 }
-
-// One link of a flattened lvalue accessor chain (root → outermost).
-struct LvAcc
-{
-    enum Kind { Field, DynField, Index, Cell } kind = Field;
-    const ASTNode *node = nullptr; // the accessor AST node
-    bool structElem = false;   // Index used as an intermediate container ⇒
-                               // struct-array element (`d(i).field…`)
-};
 
 } // namespace numkit

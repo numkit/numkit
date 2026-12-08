@@ -135,19 +135,6 @@ inline keel::String requireScalarText(const Value &v, keel::StringRef fnName, ke
     throwH5Error(fnName, keel::format("{} must be a character vector or string scalar", argLabel), "badTextArg");
 }
 
-inline bool eqIgnoreCase(keel::StringRef a, keel::StringRef b) noexcept
-{
-    if (a.size() != b.size()) return false;
-    for (keel::usize i = 0; i < a.size(); ++i) {
-        keel::u8 ca = keel::as<keel::u8>(a[i]);
-        keel::u8 cb = keel::as<keel::u8>(b[i]);
-        if (ca >= 'A' && ca <= 'Z') ca = keel::as<keel::u8>(ca + 32u);
-        if (cb >= 'A' && cb <= 'Z') cb = keel::as<keel::u8>(cb + 32u);
-        if (ca != cb) return false;
-    }
-    return true;
-}
-
 inline keel::hdf5::File openHdf5Read(CallContext &ctx, keel::StringRef userPath, keel::StringRef fnName,
                                      keel::String *outResolvedPath = nullptr,
                                      const keel::hdf5::FileAccessProps &fapl = {})
@@ -262,11 +249,11 @@ inline Value cDimsToInfoRowVector(keel::ArrayRef<keel::u64> cDims, keel::Allocat
     if (cDims.empty()) {
         return Value::Empty;
     }
-    Value out = Value::matrix(1u, cDims.size(), ValueType::DOUBLE, mr);
+    Value out = Value::matrixUninit(1u, cDims.size(), ValueType::DOUBLE, mr);
     keel::f64 *dst = out.doubleDataMut();
     for (keel::usize i = 0; i < cDims.size(); ++i) {
         const keel::u64 v = cDims[cDims.size() - 1u - i];
-        dst[i] = (v == keel::hdf5::kUnlimitedDim) ? keel::Limits<keel::f64>::infinity() : keel::as<keel::f64>(v);
+        dst[i] = (v == keel::hdf5::kUnlimitedDim) ? keel::kInf : keel::as<keel::f64>(v);
     }
     return out;
 }
@@ -324,7 +311,9 @@ inline Value decodeMemoryElementsToValue(const keel::hdf5::Datatype &dt, keel::B
     ValueType vt = ValueType::DOUBLE;
     Datatype memDt;
     if (classifyNumericHdf5Type(dt, vt, memDt)) {
-        Value out = Value::matrixND(mDims.data(), nd, vt, mr);
+        Value out = (numel > 0u)
+                        ? Value::matrixNDUninit(mDims.data(), nd, vt, mr)
+                        : Value::matrixND(mDims.data(), nd, vt, mr);
         if (numel == 0u) return out;
         keel::MutByteRef dstBuf(static_cast<keel::u8 *>(out.rawDataMut()), out.rawBytes());
         if (optDataset && optFileSpace) {

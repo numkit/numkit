@@ -1,6 +1,7 @@
 #include "fused_rules_shared.hpp"
 
 namespace numkit {
+using namespace fusion_detail;
 void registerFusionRulesStage1a(Engine &engine);
 namespace {
 

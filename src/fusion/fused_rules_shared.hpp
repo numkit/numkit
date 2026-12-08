@@ -1,9 +1,4 @@
 #pragma once
-#if defined(__clang__) || defined(__GNUC__)
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wunused-function"
-#pragma GCC diagnostic ignored "-Wunused-const-variable"
-#endif
 // bundle/src/register/fusion/fused_rules.cpp
 //
 // Concrete element-wise fusion rules (idiom → ops kernel). This is the ONLY
@@ -65,17 +60,17 @@
 
 namespace numkit {
 
-namespace {
+namespace fusion_detail {
 
 // ---- shared matcher / guard infra --------------------------------------
 
 // Below this many elements the per-op path is fine and the dispatch isn't
 // worth it — decline (fall back). Correctness is unaffected either way.
-constexpr keel::usize kFusionMinElems = 1024;
+inline constexpr keel::usize kFusionMinElems = 1024;
 
 // A leaf whose re-evaluation is free and side-effect-free, so that a declined
 // kernel can fall back to the normal per-op path without re-running effects.
-bool isPureLeaf(const ASTNode *n) {
+inline bool isPureLeaf(const ASTNode *n) {
     switch (n->type) {
         case NodeType::IDENTIFIER:
         case NodeType::NUMBER_LITERAL:
@@ -95,7 +90,7 @@ bool isPureLeaf(const ASTNode *n) {
 }
 
 // CALL whose callee is a bare identifier → return that name node, else null.
-const ASTNode *calleeName(const ASTNode *node) {
+inline const ASTNode *calleeName(const ASTNode *node) {
     if (node->type != NodeType::CALL || node->children.empty()) return nullptr;
     const ASTNode *callee = node->children[0].get();
     return callee->type == NodeType::IDENTIFIER ? callee : nullptr;
@@ -103,7 +98,7 @@ const ASTNode *calleeName(const ASTNode *node) {
 
 // Pure scalar/array subexpression safe to pre-evaluate once into a register for FUSE_EWISE
 // (leaves, pure arithmetic, x(:), local subscript x(1), and pure math/reduction builtins).
-bool isPureScalarOrFusableSubexpr(const ASTNode *n, keel::i32 depth = 0) {
+inline bool isPureScalarOrFusableSubexpr(const ASTNode *n, keel::i32 depth = 0) {
     if (!n || depth > 8) return false;
     if (isPureLeaf(n)) return true;
     if (n->type == NodeType::COLON_EXPR) {
@@ -164,7 +159,7 @@ bool isPureScalarOrFusableSubexpr(const ASTNode *n, keel::i32 depth = 0) {
 }
 
 // node iff it is a binary operator `op` with two children, else null.
-const ASTNode *asBinOp(const ASTNode *node, const char *op) {
+inline const ASTNode *asBinOp(const ASTNode *node, const char *op) {
     if (node->type == NodeType::BINARY_OP && node->children.size() == 2 &&
         node->strValue == op)
         return node;
@@ -174,7 +169,7 @@ const ASTNode *asBinOp(const ASTNode *node, const char *op) {
 // node iff it is a product (`.*` or `*`) of two pure leaves, else null. For a
 // scalar coefficient `*` and `.*` are identical, and the execute guard rejects
 // a non-scalar coefficient, so accepting both spellings here is safe.
-const ASTNode *asPureProduct(const ASTNode *node) {
+inline const ASTNode *asPureProduct(const ASTNode *node) {
     if (node->type != NodeType::BINARY_OP || node->children.size() != 2)
         return nullptr;
     if (node->strValue != ".*" && node->strValue != "*") return nullptr;
@@ -184,11 +179,11 @@ const ASTNode *asPureProduct(const ASTNode *node) {
     return node;
 }
 
-bool isRealDoubleScalar(const Value &v) {
+inline bool isRealDoubleScalar(const Value &v) {
     return v.isScalar() && v.type() == ValueType::DOUBLE && !v.isComplex();
 }
 
-bool asRealSingleScalar(const Value &v, keel::f32 &out) {
+inline bool asRealSingleScalar(const Value &v, keel::f32 &out) {
     if (!v.isScalar() || v.isComplex()) return false;
     if (v.type() == ValueType::DOUBLE) { out = keel::as<keel::f32>(v.toScalar()); return true; }
     if (v.type() == ValueType::SINGLE) { out = v.singleData()[0]; return true; }
@@ -196,18 +191,18 @@ bool asRealSingleScalar(const Value &v, keel::f32 &out) {
 }
 
 // A real-double array big enough to be worth fusing (the "x" of an idiom).
-bool isFusibleArray(const Value &v) {
+inline bool isFusibleArray(const Value &v) {
     return v.type() == ValueType::DOUBLE && !v.isComplex() &&
            v.numel() >= kFusionMinElems;
 }
 
-bool isFusibleSingleArray(const Value &v) {
+inline bool isFusibleSingleArray(const Value &v) {
     return v.type() == ValueType::SINGLE && !v.isComplex() &&
            v.numel() >= kFusionMinElems;
 }
 
-void allocOrStealFused(Value &out, const Value &src, ValueType vt,
-                       keel::Allocator *mr, const Value *src2 = nullptr) {
+inline void allocOrStealFused(Value &out, const Value &src, ValueType vt,
+                              keel::Allocator *mr, const Value *src2 = nullptr) {
     if (out.isHeapType(vt) && out.heapRefCount() == 1 && out.dims() == src.dims()
         && (!src.hasHeap() || out.rawData() != src.rawData())
         && (!src2 || !src2->hasHeap() || out.rawData() != src2->rawData())) {
@@ -224,8 +219,8 @@ void allocOrStealFused(Value &out, const Value &src, ValueType vt,
 // (the coefficient → scale) and one real-double array of >= kFusionMinElems
 // (→ x). Bind them; return false (decline → fall back) otherwise. This is what
 // resolves `a.*x` vs `x.*a` at runtime without the matcher guessing.
-bool bindAffineProduct(const Value &c0, const Value &c1, keel::f64 &scale,
-                       const Value *&x) {
+inline bool bindAffineProduct(const Value &c0, const Value &c1, keel::f64 &scale,
+                              const Value *&x) {
     auto isArr = [](const Value &v) {
         return v.type() == ValueType::DOUBLE && !v.isComplex() &&
                v.numel() >= kFusionMinElems;
@@ -235,8 +230,8 @@ bool bindAffineProduct(const Value &c0, const Value &c1, keel::f64 &scale,
     return false;
 }
 
-bool bindAffineProductF32(const Value &c0, const Value &c1, keel::f32 &scale,
-                          const Value *&x) {
+inline bool bindAffineProductF32(const Value &c0, const Value &c1, keel::f32 &scale,
+                                 const Value *&x) {
     keel::f32 s = 0.0f;
     if (isFusibleSingleArray(c1) && asRealSingleScalar(c0, s)) { scale = s; x = &c1; return true; }
     if (isFusibleSingleArray(c0) && asRealSingleScalar(c1, s)) { scale = s; x = &c0; return true; }
@@ -250,13 +245,13 @@ bool bindAffineProductF32(const Value &c0, const Value &c1, keel::f32 &scale,
 // case (transform a complex array) is covered. The complex kernels are scalar
 // std::complex, so binding only needs to gather Complex scale/offset + the array.
 
-bool isFusibleComplexArray(const Value &v) {
+inline bool isFusibleComplexArray(const Value &v) {
     return v.isComplex() && v.numel() >= kFusionMinElems;
 }
 
 // A scalar coefficient → Complex (real-double scalar → (v,0); complex scalar →
 // its value). false if not a scalar real-double/complex value.
-bool asComplexScalar(const Value &v, keel::c64 &out) {
+inline bool asComplexScalar(const Value &v, keel::c64 &out) {
     if (!v.isScalar()) return false;
     if (v.isComplex()) { out = v.toComplex(); return true; }
     if (v.type() == ValueType::DOUBLE) { out = keel::c64(v.toScalar(), 0.0); return true; }
@@ -265,8 +260,8 @@ bool asComplexScalar(const Value &v, keel::c64 &out) {
 
 // product's two operands → (Complex coeff, complex array x): exactly one scalar
 // coefficient (real/complex) and one complex array. Resolves `a.*z` vs `z.*a`.
-bool bindAffineProductCx(const Value &c0, const Value &c1, keel::c64 &scale,
-                         const Value *&x) {
+inline bool bindAffineProductCx(const Value &c0, const Value &c1, keel::c64 &scale,
+                                const Value *&x) {
     if (isFusibleComplexArray(c1) && asComplexScalar(c0, scale)) { x = &c1; return true; }
     if (isFusibleComplexArray(c0) && asComplexScalar(c1, scale)) { x = &c0; return true; }
     return false;
@@ -280,7 +275,7 @@ bool bindAffineProductCx(const Value &c0, const Value &c1, keel::c64 &scale,
 // The inner expression is left for the caller to classify (a leaf for plain
 // clamp, an affine product for the affine-clamp rules).
 struct ClampShape { const ASTNode *lo, *hi, *inner; };
-keel::Optional<ClampShape> peelClamp(const ASTNode *node, bool minOuter) {
+inline keel::Optional<ClampShape> peelClamp(const ASTNode *node, bool minOuter) {
     const char *outerFn = minOuter ? "min" : "max";
     const char *innerFn = minOuter ? "max" : "min";
     const ASTNode *o = calleeName(node);
@@ -317,7 +312,7 @@ keel::Optional<ClampShape> peelClamp(const ASTNode *node, bool minOuter) {
     return ClampShape{minOuter ? boundI : boundO, minOuter ? boundO : boundI, x};
 }
 
-keel::Optional<keel::Array<const ASTNode *>> matchAffineAdd(const ASTNode *node) {
+inline keel::Optional<keel::Array<const ASTNode *>> matchAffineAdd(const ASTNode *node) {
     const ASTNode *add = asBinOp(node, "+");
     if (!add) return keel::kNullOpt;
     const ASTNode *l = add->children[0].get(), *r = add->children[1].get();
@@ -329,7 +324,7 @@ keel::Optional<keel::Array<const ASTNode *>> matchAffineAdd(const ASTNode *node)
                                         prod->children[1].get(), b};
 }
 
-keel::Optional<keel::Array<const ASTNode *>> matchAffineSub(const ASTNode *node) {
+inline keel::Optional<keel::Array<const ASTNode *>> matchAffineSub(const ASTNode *node) {
     const ASTNode *sub = asBinOp(node, "-");
     if (!sub) return keel::kNullOpt;
     const ASTNode *prod = asPureProduct(sub->children[0].get());
@@ -339,7 +334,7 @@ keel::Optional<keel::Array<const ASTNode *>> matchAffineSub(const ASTNode *node)
                                         prod->children[1].get(), b};
 }
 
-const ASTNode *asPureSub(const ASTNode *node) {
+inline const ASTNode *asPureSub(const ASTNode *node) {
     if (node->type != NodeType::BINARY_OP || node->children.size() != 2)
         return nullptr;
     if (node->strValue != "-") return nullptr;
@@ -349,13 +344,13 @@ const ASTNode *asPureSub(const ASTNode *node) {
     return node;
 }
 
-const ASTNode *unaryCallArg(const ASTNode *node, const char *fname) {
+inline const ASTNode *unaryCallArg(const ASTNode *node, const char *fname) {
     const ASTNode *fn = calleeName(node);
     if (!fn || fn->strValue != fname || node->children.size() != 2) return nullptr;
     return node->children[1].get();
 }
 
-const ASTNode *asSquare(const ASTNode *node) {
+inline const ASTNode *asSquare(const ASTNode *node) {
     if (node->type != NodeType::BINARY_OP || node->strValue != ".^" ||
         node->children.size() != 2)
         return nullptr;
@@ -364,8 +359,8 @@ const ASTNode *asSquare(const ASTNode *node) {
     return node->children[0].get();
 }
 
-keel::Optional<keel::Array<const ASTNode *>> matchClamp(const ASTNode *node,
-                                                        bool minOuter) {
+inline keel::Optional<keel::Array<const ASTNode *>> matchClamp(const ASTNode *node,
+                                                               bool minOuter) {
     auto cs = peelClamp(node, minOuter);
     if (!cs) return keel::kNullOpt;
     if (!isPureScalarOrFusableSubexpr(cs->lo) || !isPureScalarOrFusableSubexpr(cs->hi) || !isPureLeaf(cs->inner))
@@ -373,7 +368,7 @@ keel::Optional<keel::Array<const ASTNode *>> matchClamp(const ASTNode *node,
     return keel::Array<const ASTNode *>{cs->inner, cs->lo, cs->hi};
 }
 
-keel::Optional<keel::Array<const ASTNode *>>
+inline keel::Optional<keel::Array<const ASTNode *>>
 matchShiftScaleMul(const ASTNode *node) {
     const ASTNode *mul = asBinOp(node, ".*");
     if (!mul) mul = asBinOp(node, "*");
@@ -386,7 +381,7 @@ matchShiftScaleMul(const ASTNode *node) {
                                         sub->children[1].get(), s};
 }
 
-const ASTNode *absArg(const ASTNode *node) {
+inline const ASTNode *absArg(const ASTNode *node) {
     const ASTNode *fn = calleeName(node);
     if (!fn || fn->strValue != "abs" || node->children.size() != 2) return nullptr;
     return node->children[1].get();
@@ -401,8 +396,8 @@ const ASTNode *absArg(const ASTNode *node) {
 // children), so a given inner node matches at most one kind.
 enum class InnerKind { ProductAdd, ProductSub, Product, ShiftAdd, ShiftSub, NegLeaf };
 
-keel::Optional<keel::Array<const ASTNode *>> matchInner(const ASTNode *node,
-                                                        InnerKind kind) {
+inline keel::Optional<keel::Array<const ASTNode *>> matchInner(const ASTNode *node,
+                                                               InnerKind kind) {
     switch (kind) {
         case InnerKind::ProductAdd: return matchAffineAdd(node);     // a.*x+b / b+a.*x
         case InnerKind::ProductSub: return matchAffineSub(node);     // a.*x-b
@@ -440,8 +435,8 @@ keel::Optional<keel::Array<const ASTNode *>> matchInner(const ASTNode *node,
 // Decode evaluated operands for `kind` into (scale, offset, x). Every mapping is
 // bit-exact with the per-op spelling: ×1/+0 are exact, ±c is exact negation,
 // and `c-x` → scale -1 reproduces `c - x` exactly (negation + commute).
-bool bindInner(const Value *ops, keel::usize n, InnerKind kind, keel::f64 &scale,
-               keel::f64 &offset, const Value *&x) {
+inline bool bindInner(const Value *ops, keel::usize n, InnerKind kind, keel::f64 &scale,
+                      keel::f64 &offset, const Value *&x) {
     switch (kind) {
         case InnerKind::ProductAdd:
         case InnerKind::ProductSub: {
@@ -478,8 +473,8 @@ bool bindInner(const Value *ops, keel::usize n, InnerKind kind, keel::f64 &scale
     return false;
 }
 
-bool bindInnerF32(const Value *ops, keel::usize n, InnerKind kind, keel::f32 &scale,
-                  keel::f32 &offset, const Value *&x) {
+inline bool bindInnerF32(const Value *ops, keel::usize n, InnerKind kind, keel::f32 &scale,
+                         keel::f32 &offset, const Value *&x) {
     switch (kind) {
         case InnerKind::ProductAdd:
         case InnerKind::ProductSub: {
@@ -526,8 +521,8 @@ bool bindInnerF32(const Value *ops, keel::usize n, InnerKind kind, keel::f32 &sc
 // the kernel does an add/negate — NOT a complex mul by (±1+0i), whose 0*Inf=NaN
 // would diverge from the per-op bare add/sub. offset add/sub is bit-exact
 // (t-b == t+(-b)); ±1 negate is exact; a Product +0 only flips a -0 (isequaln-eq).
-bool bindInnerCx(const Value *ops, keel::usize n, InnerKind kind, keel::c64 &scale,
-                 keel::c64 &offset, bool &affine, const Value *&x) {
+inline bool bindInnerCx(const Value *ops, keel::usize n, InnerKind kind, keel::c64 &scale,
+                        keel::c64 &offset, bool &affine, const Value *&x) {
     switch (kind) {
         case InnerKind::ProductAdd:
         case InnerKind::ProductSub: {
@@ -571,7 +566,7 @@ bool bindInnerCx(const Value *ops, keel::usize n, InnerKind kind, keel::c64 &sca
 }
 
 // All InnerKinds, for registering f(inner) rules across every affine spelling.
-constexpr InnerKind kAllInnerKinds[] = {
+inline constexpr InnerKind kAllInnerKinds[] = {
     InnerKind::ProductAdd, InnerKind::ProductSub, InnerKind::Product,
     InnerKind::ShiftAdd, InnerKind::ShiftSub, InnerKind::NegLeaf};
 
@@ -580,7 +575,7 @@ constexpr InnerKind kAllInnerKinds[] = {
 // sq/abs also took ShiftSub it would structurally match `(x-y).^2`/`abs(x-y)`
 // then decline at runtime (two arrays, no scalar), and first-match-declines
 // would block the `_diff` rule. So they skip it and stay disjoint.
-constexpr InnerKind kInnerKindsNoShiftSub[] = {
+inline constexpr InnerKind kInnerKindsNoShiftSub[] = {
     InnerKind::ProductAdd, InnerKind::ProductSub, InnerKind::Product,
     InnerKind::ShiftAdd, InnerKind::NegLeaf};
 
@@ -590,7 +585,7 @@ constexpr InnerKind kInnerKindsNoShiftSub[] = {
 
 // `(A-B)./d` → [A,B,d]; `x./d` → [x,d]. `/` accepted (scalar d ≡ `./`).
 // Also accepts pure scalar expressions for `d` (such as `max(hi - lo, 1)`).
-keel::Optional<keel::Array<const ASTNode *>> matchDivArg(const ASTNode *node) {
+inline keel::Optional<keel::Array<const ASTNode *>> matchDivArg(const ASTNode *node) {
     const ASTNode *div = asBinOp(node, "./");
     if (!div) div = asBinOp(node, "/");
     if (!div) return keel::kNullOpt;
@@ -607,8 +602,8 @@ keel::Optional<keel::Array<const ASTNode *>> matchDivArg(const ASTNode *node) {
 
 // Decode → (sub, div, x) for the (x-sub)/div kernel. `(c-x)/d` → (x-c)/(-d)
 // (exact: sign moves through the division).
-bool bindDivInner(const Value *ops, keel::usize n, keel::f64 &sub, keel::f64 &div,
-                  const Value *&x) {
+inline bool bindDivInner(const Value *ops, keel::usize n, keel::f64 &sub, keel::f64 &div,
+                         const Value *&x) {
     if (n == 3) {
         const Value &A = ops[0], &B = ops[1], &d = ops[2];
         if (!isRealDoubleScalar(d)) return false;
@@ -624,8 +619,8 @@ bool bindDivInner(const Value *ops, keel::usize n, keel::f64 &sub, keel::f64 &di
     return false;
 }
 
-bool bindDivInnerF32(const Value *ops, keel::usize n, keel::f32 &sub, keel::f32 &div,
-                     const Value *&x) {
+inline bool bindDivInnerF32(const Value *ops, keel::usize n, keel::f32 &sub, keel::f32 &div,
+                            const Value *&x) {
     if (n == 3) {
         const Value &A = ops[0], &B = ops[1], &d = ops[2];
         keel::f32 sb = 0.0f, dv = 0.0f;
@@ -646,8 +641,8 @@ bool bindDivInnerF32(const Value *ops, keel::usize n, keel::f32 &sub, keel::f32 
 // Complex counterpart of bindDivInner. (z-c)./d → (sub=c, div=d); the reversed
 // (c-z)./d → (z-c)./(-d) (sub=c, div=-d), mirroring the real bindDivInner fold.
 // The subtract and divide are genuine (no spurious mul-by-1).
-bool bindDivInnerCx(const Value *ops, keel::usize n, keel::c64 &sub, keel::c64 &div,
-                    const Value *&x) {
+inline bool bindDivInnerCx(const Value *ops, keel::usize n, keel::c64 &sub, keel::c64 &div,
+                           const Value *&x) {
     if (n == 3) {
         const Value &A = ops[0], &B = ops[1], &d = ops[2];
         keel::c64 cs, cd;
@@ -672,7 +667,7 @@ bool bindDivInnerCx(const Value *ops, keel::usize n, keel::c64 &sub, keel::c64 &
 }
 
 
-void addNarrowing(Engine &engine, FusionRule rule)
+inline void addNarrowing(Engine &engine, FusionRule rule)
 {
     auto inner = keel::move(rule.execute);
     rule.execute = [inner = keel::move(inner)](const Value *ops, keel::usize n, Value &out,
@@ -685,11 +680,8 @@ void addNarrowing(Engine &engine, FusionRule rule)
 }
 
 
-} // namespace
+} // namespace fusion_detail
 void registerFusionRulesStage1(Engine &engine);
 void registerFusionRulesStage2(Engine &engine);
 void registerFusionRulesStage3(Engine &engine);
 } // namespace numkit
-#if defined(__clang__) || defined(__GNUC__)
-#pragma GCC diagnostic pop
-#endif

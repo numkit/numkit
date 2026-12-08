@@ -561,7 +561,7 @@ static Value cellfunN(keel::ArrayRef<Value> cells, bool uniformOutput, Apply app
 static Value cellfunStringForm(keel::ArrayRef<Value> args, keel::Allocator *mr,
                                const Engine *engine)
 {
-    const keel::String name = hf::lowerName(args[0].toString());
+    const keel::String name = args[0].toString();
     if (args.size() < 2 || !args[1].isCell())
         throw Error(keel::format("cellfun: the '{}' form requires a cell array", name),
                      0, 0, "cellfun", "", "numkit:cellfun:notCell");
@@ -570,10 +570,15 @@ static Value cellfunStringForm(keel::ArrayRef<Value> args, keel::Allocator *mr,
 
     keel::i32 sizeDim = 0;
     keel::String clsName;
-    const bool isSize    = (name == "size");
-    const bool isIsclass = (name == "isclass");
-    const bool wantLogical =
-        (name == "isempty" || name == "isreal" || name == "islogical" || isIsclass);
+    const bool isSize       = name.equals_ignore_ascii_case("size");
+    const bool isIsclass    = name.equals_ignore_ascii_case("isclass");
+    const bool isIsempty    = name.equals_ignore_ascii_case("isempty");
+    const bool isIsreal     = name.equals_ignore_ascii_case("isreal");
+    const bool isIslogical  = name.equals_ignore_ascii_case("islogical");
+    const bool isLength     = name.equals_ignore_ascii_case("length");
+    const bool isNdims      = name.equals_ignore_ascii_case("ndims");
+    const bool isProdofsize = name.equals_ignore_ascii_case("prodofsize");
+    const bool wantLogical  = (isIsempty || isIsreal || isIslogical || isIsclass);
 
     if (isSize) {
         if (args.size() < 3)
@@ -588,8 +593,7 @@ static Value cellfunStringForm(keel::ArrayRef<Value> args, keel::Allocator *mr,
             throw Error("cellfun: the 'isclass' form needs a class name: cellfun('isclass', C, 'cls')",
                          0, 0, "cellfun", "", "numkit:cellfun:badName");
         clsName = args[2].toString();
-    } else if (!(name == "isempty" || name == "length" || name == "ndims"
-              || name == "prodofsize" || name == "isreal" || name == "islogical")) {
+    } else if (!(isIsempty || isLength || isNdims || isProdofsize || isIsreal || isIslogical)) {
         throw Error(keel::format("cellfun: '{}' is not a recognised function name; "
                     "pass a function handle (e.g. @{}) instead", name, name),
                      0, 0, "cellfun", "", "numkit:cellfun:badName");
@@ -603,12 +607,12 @@ static Value cellfunStringForm(keel::ArrayRef<Value> args, keel::Allocator *mr,
             engine->checkCancelled();
         const Value e = C.cellAt(i);
         keel::f64 val = 0.0;
-        if (name == "isempty")          val = (e.isEmpty() || e.numel() == 0) ? 1.0 : 0.0;
-        else if (name == "islogical")   val = e.isLogical() ? 1.0 : 0.0;
-        else if (name == "isreal")      val = e.isComplex() ? 0.0 : 1.0;
-        else if (name == "ndims")       val = keel::as<keel::f64>(e.dims().ndim());
-        else if (name == "prodofsize")  val = keel::as<keel::f64>(e.numel());
-        else if (name == "length") {
+        if (isIsempty)          val = (e.isEmpty() || e.numel() == 0) ? 1.0 : 0.0;
+        else if (isIslogical)   val = e.isLogical() ? 1.0 : 0.0;
+        else if (isIsreal)      val = e.isComplex() ? 0.0 : 1.0;
+        else if (isNdims)       val = keel::as<keel::f64>(e.dims().ndim());
+        else if (isProdofsize)  val = keel::as<keel::f64>(e.numel());
+        else if (isLength) {
             if (e.numel() == 0) val = 0.0;
             else {
                 keel::usize mx = 0; const auto &ed = e.dims();
@@ -617,8 +621,8 @@ static Value cellfunStringForm(keel::ArrayRef<Value> args, keel::Allocator *mr,
                 val = keel::as<keel::f64>(mx);
             }
         }
-        else if (isSize)                val = keel::as<keel::f64>(e.dims().dim(sizeDim - 1));
-        else if (isIsclass)             val = (clsName == hf::classNameOf(e)) ? 1.0 : 0.0;
+        else if (isSize)        val = keel::as<keel::f64>(e.dims().dim(sizeDim - 1));
+        else if (isIsclass)     val = (clsName == hf::classNameOf(e)) ? 1.0 : 0.0;
         if (wantLogical) out.logicalDataMut()[i] = (val != 0.0) ? 1 : 0;
         else             out.doubleDataMut()[i]  = val;
     }
@@ -848,13 +852,13 @@ struct ArrayfunCallbackBuiltin : CallbackBuiltin
         auto inputs = keel::make_arc<keel::Array<Value>>();
         for (keel::usize k = 1; k < args.size(); ++k) {
             if (args[k].isChar() && k + 1 < args.size()) {
-                keel::String key = hf::lowerName(args[k].toString());
-                if (key == "uniformoutput") {
+                keel::String key = args[k].toString();
+                if (key.equals_ignore_ascii_case("uniformoutput")) {
                     uniform = args[k + 1].toScalar() != 0.0;
                     ++k;
                     continue;
                 }
-                if (key == "errorhandler") {
+                if (key.equals_ignore_ascii_case("errorhandler")) {
                     ++k;
                     continue;
                 }
@@ -951,13 +955,13 @@ void rt_arrayfun(keel::ArrayRef<Value> args, keel::usize /*nargout*/,
     inputs.reserve(args.size() - 1);
     for (keel::usize i = 1; i < args.size(); ++i) {
         if (args[i].isChar() && i + 1 < args.size()) {
-            keel::String key = hf::lowerName(args[i].toString());
-            if (key == "uniformoutput") {
+            keel::String key = args[i].toString();
+            if (key.equals_ignore_ascii_case("uniformoutput")) {
                 uniformOutput = args[i + 1].toScalar() != 0.0;
                 ++i;
                 continue;
             }
-            if (key == "errorhandler") {
+            if (key.equals_ignore_ascii_case("errorhandler")) {
                 ++i;
                 continue;
             }

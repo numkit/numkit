@@ -492,11 +492,11 @@ void rt_detectImportOptions(keel::ArrayRef<Value> args, keel::usize, keel::MutAr
     for (keel::usize i = 1; i + 1 < args.size(); i += 2) {
         if (!args[i].isText()) continue;
         keel::String k = args[i].toString();
-        if (iequalsTableOpt(k, "Sheet")) {
+        if (k.equals_ignore_ascii_case("Sheet")) {
             if (args[i + 1].isNumeric()) sheetNum = keel::as<keel::i32>(args[i + 1].toScalar());
             else sheetName = args[i + 1].toString();
-        } else if (iequalsTableOpt(k, "VariableNamingRule")) {
-            preserveNames = iequalsTableOpt(args[i + 1].toString(), "preserve");
+        } else if (k.equals_ignore_ascii_case("VariableNamingRule")) {
+            preserveNames = args[i + 1].toString().equals_ignore_ascii_case("preserve");
         }
     }
     keel::String raw = readRawFileBytes(ctx, filename, "detectImportOptions");
@@ -558,7 +558,7 @@ void rt_setvaropts(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Va
     for (keel::usize i = kvStart; i + 1 < args.size(); i += 2) {
         if (!args[i].isText()) continue;
         keel::String k = args[i].toString();
-        if (iequalsTableOpt(k, "TreatAsMissing")) {
+        if (k.equals_ignore_ascii_case("TreatAsMissing")) {
             auto tokens = TablePayload::extractNames(args[i + 1], "setvaropts", "TreatAsMissing");
             Value c = Value::cell(1, tokens.size(), mr);
             for (keel::usize j = 0; j < tokens.size(); ++j)
@@ -593,7 +593,7 @@ void rt_readtable(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Val
         if (opts.hasField("PreserveVariableNames") && opts.field("PreserveVariableNames").toBool())
             preserveNames = true;
         if (opts.hasField("VariableNamingRule")
-            && iequalsTableOpt(opts.field("VariableNamingRule").toString(), "preserve"))
+            && opts.field("VariableNamingRule").toString().equals_ignore_ascii_case("preserve"))
             preserveNames = true;
         if (opts.hasField("TreatAsMissing") && !opts.field("TreatAsMissing").isEmpty())
             treatAsMissing = TablePayload::extractNames(opts.field("TreatAsMissing"), "readtable", "TreatAsMissing", alloc);
@@ -603,16 +603,16 @@ void rt_readtable(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Val
         if (!args[i].isText())
             continue;
         keel::String k = args[i].toString();
-        if (iequalsTableOpt(k, "Sheet")) {
+        if (k.equals_ignore_ascii_case("Sheet")) {
             if (args[i + 1].isNumeric())
                 sheetNum = keel::as<keel::i32>(args[i + 1].toScalar());
             else
                 sheetName = args[i + 1].toString();
-        } else if (iequalsTableOpt(k, "VariableNamingRule")) {
-            preserveNames = iequalsTableOpt(args[i + 1].toString(), "preserve");
-        } else if (iequalsTableOpt(k, "ReadVariableNames")) {
+        } else if (k.equals_ignore_ascii_case("VariableNamingRule")) {
+            preserveNames = args[i + 1].toString().equals_ignore_ascii_case("preserve");
+        } else if (k.equals_ignore_ascii_case("ReadVariableNames")) {
             readVarNamesMode = args[i + 1].toBool() ? 1 : 0;
-        } else if (iequalsTableOpt(k, "TreatAsMissing")) {
+        } else if (k.equals_ignore_ascii_case("TreatAsMissing")) {
             treatAsMissing = TablePayload::extractNames(args[i + 1], "readtable", "TreatAsMissing", alloc);
         }
     }
@@ -905,7 +905,7 @@ void rt_writetable(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Va
                           ? args[1].toString()
                           : keel::String::from("table.txt");
     bool isXlsx = filename.size() >= 5
-               && iequalsTableOpt(filename.substr(filename.size() - 5), ".xlsx");
+               && filename.substr(filename.size() - 5).equals_ignore_ascii_case(".xlsx");
     keel::String payload;
     if (isXlsx) {
         payload = buildXlsxBytes(p);

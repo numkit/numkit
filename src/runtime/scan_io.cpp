@@ -26,7 +26,7 @@
 
 #include <numkit/value/error.hpp>
 #include <numkit/value/value.hpp>
-#include <numkit/ops/io_helpers.hpp>       // SizeSpec / parseReadSize (numkit::builtin::detail)
+#include "io/io_internal.hpp"               // SizeSpec / parseReadSize
 #include <cstdlib>
 
 namespace numkit::runtime {

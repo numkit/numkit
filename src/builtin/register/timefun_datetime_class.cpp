@@ -324,7 +324,9 @@ void register_datetime_class(Engine &engine)
                 keel::f64 sd = p ? p->serialDay : keel::Limits<keel::f64>::quiet_nan();
                 return Value::scalar(keel::is_finite(sd) ? xform(sd) : sd, mr);
             }
-            Value out = makeArrayFromDims(self.dims(), ValueType::DOUBLE, mr);
+            Value out = self.dims().isEmpty()
+                            ? Value::forDims(self.dims(), ValueType::DOUBLE, mr)
+                            : Value::forDimsUninit(self.dims(), ValueType::DOUBLE, mr);
             for (keel::usize i = 0; i < n; ++i) {
                 const auto *p = dtElem(self, i);
                 keel::f64 sd = p ? p->serialDay : keel::Limits<keel::f64>::quiet_nan();
@@ -543,7 +545,9 @@ void register_datetime_class(Engine &engine)
                 outs[0] = Value::logicalScalar(!p || !keel::is_finite(p->serialDay), mr);
                 return;
             }
-            Value out = makeArrayFromDims(self.dims(), ValueType::LOGICAL, mr);
+            Value out = self.dims().isEmpty()
+                            ? Value::forDims(self.dims(), ValueType::LOGICAL, mr)
+                            : Value::forDimsUninit(self.dims(), ValueType::LOGICAL, mr);
             for (keel::usize i = 0; i < n; ++i) {
                 const auto *p = dtElem(self, i);
                 out.logicalDataMut()[i] = (!p || !keel::is_finite(p->serialDay)) ? 1 : 0;
@@ -679,7 +683,9 @@ void register_datetime_class(Engine &engine)
                                         p0 ? p0->format.as_ref() : keel::StringRef(""),
                                         p0 ? p0->timeZone.as_ref() : keel::StringRef(""), mr);
             if (nargout >= 2) {
-                Value idx = makeArrayFromDims(self.dims(), ValueType::DOUBLE, mr);
+                Value idx = self.dims().isEmpty()
+                                ? Value::forDims(self.dims(), ValueType::DOUBLE, mr)
+                                : Value::forDimsUninit(self.dims(), ValueType::DOUBLE, mr);
                 for (keel::usize i = 0; i < n; ++i)
                     idx.doubleDataMut()[i] = keel::as<keel::f64>(order[i] + 1);
                 outs[1] = keel::move(idx);
@@ -919,8 +925,12 @@ void register_datetime_class(Engine &engine)
             constexpr keel::f64 kTol = 1e-9 / kSecondsPerDay;
             const keel::usize nA = self.objectCount();
             const keel::usize nB = other.objectCount();
-            Value lia = makeArrayFromDims(self.dims(), ValueType::LOGICAL, mr);
-            Value locb = makeArrayFromDims(self.dims(), ValueType::DOUBLE, mr);
+            Value lia = self.dims().isEmpty()
+                            ? Value::forDims(self.dims(), ValueType::LOGICAL, mr)
+                            : Value::forDimsUninit(self.dims(), ValueType::LOGICAL, mr);
+            Value locb = self.dims().isEmpty()
+                             ? Value::forDims(self.dims(), ValueType::DOUBLE, mr)
+                             : Value::forDimsUninit(self.dims(), ValueType::DOUBLE, mr);
             for (keel::usize i = 0; i < nA; ++i) {
                 keel::f64 sa = dtElem(self, i)->serialDay;
                 keel::usize found = 0;
@@ -1088,7 +1098,9 @@ void register_datetime_class(Engine &engine)
                         cmp1(dtElem(lhs, 0)->serialDay, dtElem(rhs, 0)->serialDay), mr);
                     return;
                 }
-                Value out = makeArrayFromDims(d, ValueType::LOGICAL, mr);
+                Value out = d.isEmpty()
+                                ? Value::forDims(d, ValueType::LOGICAL, mr)
+                                : Value::forDimsUninit(d, ValueType::LOGICAL, mr);
                 for (keel::usize i = 0; i < n; ++i) {
                     keel::f64 s1 = dtElem(lhs, lhs.objectCount() == 1 ? 0 : i)->serialDay;
                     keel::f64 s2 = dtElem(rhs, rhs.objectCount() == 1 ? 0 : i)->serialDay;

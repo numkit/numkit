@@ -12,6 +12,16 @@
 
 namespace numkit {
 
+namespace {
+
+[[nodiscard]] constexpr bool isClearFlag(keel::StringRef s) noexcept
+{
+    return s == "all" || s == "classes" || s == "functions"
+        || s == "global" || s == "-regexp" || s == "import";
+}
+
+} // namespace
+
 // `inputname(k)` inside the callee can return it), otherwise empty.
 // Skips the side-table write entirely if every arg is non-identifier
 // (the common case for arithmetic / literal args) to keep the table
@@ -1033,11 +1043,6 @@ keel::u16 Compiler::compileCommandCall(const ASTNode *node)
 
     if (name == "clear") {
         // Determine what kind of clear this is
-        auto isClearFlag = [](keel::StringRef s) noexcept {
-            return s == "all" || s == "classes" || s == "functions"
-                   || s == "global" || s == "-regexp" || s == "import";
-        };
-
         bool isFlag = nargs > 0 && isClearFlag(node->children[0]->strValue);
         bool isClearAll = nargs == 0
                           || (nargs > 0

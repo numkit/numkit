@@ -34,12 +34,12 @@ void innerjoinImpl(const TablePayload *lp, const TablePayload *rp,
         if (!optArgs[i].isText())
             continue;
         keel::String k = optArgs[i].toString();
-        if (iequalsTableOpt(k, "Keys")) {
+        if (k.equals_ignore_ascii_case("Keys")) {
             leftKeys = TablePayload::extractNames(optArgs[i + 1], "innerjoin", "Keys", alloc);
             rightKeys = leftKeys.clone(alloc);
-        } else if (iequalsTableOpt(k, "LeftKeys")) {
+        } else if (k.equals_ignore_ascii_case("LeftKeys")) {
             leftKeys = TablePayload::extractNames(optArgs[i + 1], "innerjoin", "LeftKeys", alloc);
-        } else if (iequalsTableOpt(k, "RightKeys")) {
+        } else if (k.equals_ignore_ascii_case("RightKeys")) {
             rightKeys = TablePayload::extractNames(optArgs[i + 1], "innerjoin", "RightKeys", alloc);
         }
     }
@@ -188,8 +188,8 @@ keel::Arc<TablePayload> retimeOne(const TablePayload *p, keel::StringRef newTime
         }
         return Value::object("datetime", keel::move(st), false, alloc);
     };
-    bool quarterly = iequalsTableOpt(newTimeBasis, "quarterly");
-    bool yearly = iequalsTableOpt(newTimeBasis, "yearly") || iequalsTableOpt(newTimeBasis, "annual");
+    bool quarterly = newTimeBasis.equals_ignore_ascii_case("quarterly");
+    bool yearly = newTimeBasis.is_one_of_ignore_ascii_case({"yearly", "annual"});
     if (!quarterly && !yearly)
         return p->cloneTable(alloc);
 
@@ -236,11 +236,11 @@ keel::Arc<TablePayload> retimeOne(const TablePayload *p, keel::StringRef newTime
             }
             keel::f64 val = keel::Limits<keel::f64>::quiet_nan();
             if (!vals.empty()) {
-                if (iequalsTableOpt(method, "firstvalue")) val = vals.front();
-                else if (iequalsTableOpt(method, "lastvalue")) val = vals.back();
-                else if (iequalsTableOpt(method, "sum")) { val = 0.0; for (keel::f64 v : vals) val += v; }
-                else if (iequalsTableOpt(method, "min")) val = *keel::min_element(vals.begin(), vals.end());
-                else if (iequalsTableOpt(method, "max")) val = *keel::max_element(vals.begin(), vals.end());
+                if (method.equals_ignore_ascii_case("firstvalue")) val = vals.front();
+                else if (method.equals_ignore_ascii_case("lastvalue")) val = vals.back();
+                else if (method.equals_ignore_ascii_case("sum")) { val = 0.0; for (keel::f64 v : vals) val += v; }
+                else if (method.equals_ignore_ascii_case("min")) val = *keel::min_element(vals.begin(), vals.end());
+                else if (method.equals_ignore_ascii_case("max")) val = *keel::max_element(vals.begin(), vals.end());
                 else { keel::f64 s = 0.0; for (keel::f64 v : vals) s += v; val = s / keel::as<keel::f64>(vals.size()); }
             }
             dst[g] = val;
@@ -259,7 +259,7 @@ void syncImpl(keel::ArrayRef<Value> allArgs, keel::MutArrayRef<Value> outs, Call
         if (const TablePayload *tp = tableCst(a)) {
             tables.push_back(tp);
         } else if (a.isText()) {
-            if (iequalsTableOpt(a.toString(), "intersection"))
+            if (a.toString().equals_ignore_ascii_case("intersection"))
                 intersectMode = true;
         }
     }
@@ -464,15 +464,15 @@ void rt_array2table(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<V
     for (keel::usize i = 1; i + 1 < args.size(); i += 2) {
         keel::String key = args[i].toString();
         const Value &val = args[i + 1];
-        if (iequalsTableOpt(key, "VariableNames")) {
+        if (key.equals_ignore_ascii_case("VariableNames")) {
             auto vn = TablePayload::extractNames(val, "array2table", "VariableNames", alloc);
             TablePayload::validateUniqueNames(vn, nc, "array2table", "VariableNames");
             p->varNames = keel::move(vn);
-        } else if (iequalsTableOpt(key, "RowNames")) {
+        } else if (key.equals_ignore_ascii_case("RowNames")) {
             auto rn = TablePayload::extractNames(val, "array2table", "RowNames", alloc);
             TablePayload::validateUniqueNames(rn, nr, "array2table", "RowNames");
             p->rowNames = keel::move(rn);
-        } else if (iequalsTableOpt(key, "DimensionNames")) {
+        } else if (key.equals_ignore_ascii_case("DimensionNames")) {
             auto dn = TablePayload::extractNames(val, "array2table", "DimensionNames", alloc);
             TablePayload::validateUniqueNames(dn, 2, "array2table", "DimensionNames");
             p->dimNames = keel::move(dn);
@@ -532,15 +532,15 @@ void rt_cell2table(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Va
     for (keel::usize i = 1; i + 1 < args.size(); i += 2) {
         keel::String key = args[i].toString();
         const Value &val = args[i + 1];
-        if (iequalsTableOpt(key, "VariableNames")) {
+        if (key.equals_ignore_ascii_case("VariableNames")) {
             auto vn = TablePayload::extractNames(val, "cell2table", "VariableNames", alloc);
             TablePayload::validateUniqueNames(vn, nc, "cell2table", "VariableNames");
             p->varNames = keel::move(vn);
-        } else if (iequalsTableOpt(key, "RowNames")) {
+        } else if (key.equals_ignore_ascii_case("RowNames")) {
             auto rn = TablePayload::extractNames(val, "cell2table", "RowNames", alloc);
             TablePayload::validateUniqueNames(rn, nr, "cell2table", "RowNames");
             p->rowNames = keel::move(rn);
-        } else if (iequalsTableOpt(key, "DimensionNames")) {
+        } else if (key.equals_ignore_ascii_case("DimensionNames")) {
             auto dn = TablePayload::extractNames(val, "cell2table", "DimensionNames", alloc);
             TablePayload::validateUniqueNames(dn, 2, "cell2table", "DimensionNames");
             p->dimNames = keel::move(dn);
@@ -588,9 +588,9 @@ void rt_struct2table(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<
     for (keel::usize i = 1; i + 1 < args.size(); i += 2) {
         keel::String key = args[i].toString();
         const Value &val = args[i + 1];
-        if (iequalsTableOpt(key, "AsArray"))
+        if (key.equals_ignore_ascii_case("AsArray"))
             asArray = val.toBool();
-        else if (iequalsTableOpt(key, "RowNames"))
+        else if (key.equals_ignore_ascii_case("RowNames"))
             rnames = TablePayload::extractNames(val, "struct2table", "RowNames", alloc);
         else
             throw Error(keel::format("struct2table: unrecognized parameter '{}'", key),
@@ -682,7 +682,7 @@ void rt_table2struct(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<
     bool toScalar = false;
     for (keel::usize i = 1; i + 1 < args.size(); i += 2) {
         keel::String key = args[i].toString();
-        if (iequalsTableOpt(key, "ToScalar"))
+        if (key.equals_ignore_ascii_case("ToScalar"))
             toScalar = args[i + 1].toBool();
         else
             throw Error(keel::format("table2struct: unrecognized parameter '{}'", key),
@@ -740,14 +740,14 @@ void rt_addvars(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value
     while (dataEnd >= 3 && args[dataEnd - 2].isText()) {
         keel::String key = args[dataEnd - 2].toString();
         const Value &val = args[dataEnd - 1];
-        if (iequalsTableOpt(key, "NewVariableNames")) {
+        if (key.equals_ignore_ascii_case("NewVariableNames")) {
             newNames = TablePayload::extractNames(val, "addvars", "NewVariableNames", alloc);
             dataEnd -= 2;
-        } else if (iequalsTableOpt(key, "Before")) {
+        } else if (key.equals_ignore_ascii_case("Before")) {
             auto idx = resolveTableSubscript(val, out->width(), out->varNames, true, "addvars");
             if (!idx.empty()) insertPos = idx[0];
             dataEnd -= 2;
-        } else if (iequalsTableOpt(key, "After")) {
+        } else if (key.equals_ignore_ascii_case("After")) {
             auto idx = resolveTableSubscript(val, out->width(), out->varNames, true, "addvars");
             if (!idx.empty()) insertPos = idx[0] + 1;
             dataEnd -= 2;
@@ -847,8 +847,8 @@ void rt_movevars(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Valu
     auto *alloc = mr ? mr : keel::default_allocator();
     auto moveIdx = resolveTableSubscript(args[1], p->width(), p->varNames, true, "movevars");
     keel::String where = args[2].toString();
-    bool after = iequalsTableOpt(where, "After");
-    if (!after && !iequalsTableOpt(where, "Before"))
+    bool after = where.equals_ignore_ascii_case("After");
+    if (!after && !where.equals_ignore_ascii_case("Before"))
         throw Error("movevars: third argument must be 'Before' or 'After'",
                     0, 0, "movevars", "", "numkit:movevars:invalidLocation");
     auto locIdx = resolveTableSubscript(args[3], p->width(), p->varNames, true, "movevars");

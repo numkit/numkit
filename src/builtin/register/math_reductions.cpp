@@ -24,9 +24,7 @@
 #include <numkit/builtin/detail/elfun/_unary_hint.hpp>  // 3-arg sin/cos/exp/log/abs hint overloads
 #include <numkit/ops/vecdim.hpp>
 #include <numkit/ops/helpers.hpp>
-#include <numkit/builtin/detail/datafun/var_reduction.hpp>  // for sumScan + addInto
 #include <numkit/ops/reductions.hpp>
-#include <numkit/builtin/detail/datafun/reductions_detail.hpp>
 
 
 namespace numkit::builtin {

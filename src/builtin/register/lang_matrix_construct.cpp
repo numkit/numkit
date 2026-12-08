@@ -25,11 +25,9 @@
 #include <numkit/value/argcheck.hpp>
 #include <numkit/value/value.hpp>
 #include <numkit/ops/helpers.hpp>
-#include <numkit/builtin/detail/datafun/cumsum.hpp>
 #include <numkit/builtin/detail/elmat/matrix_detail.hpp>
 #include <numkit/ops/reductions.hpp>
 #include <numkit/ops/rows_helpers.hpp>
-#include <numkit/value/error.hpp>
 
 
 namespace numkit::builtin {

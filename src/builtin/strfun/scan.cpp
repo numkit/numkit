@@ -1,7 +1,7 @@
 // toolboxes/builtin/src/datatypes/strings/scan.cpp
 //
 // Scan-family builtins (fscanf / sscanf / textscan). Shares SizeSpec /
-// parseReadSize / shapeFreadOutput with fileio.cpp via io_helpers.hpp.
+// parseReadSize with fileio.cpp via io_internal.hpp.
 
 #include <keel/core.h>
 #include <keel/algo.h>
@@ -18,7 +18,7 @@
 #include <numkit/value/value.hpp>
 #include <numkit/value/error.hpp>
 
-#include <numkit/ops/io_helpers.hpp>
+#include "io/io_internal.hpp"
 
 #include <keel/static_array.h>
 #include <cstdlib>
@@ -298,6 +298,26 @@ Value shapeScanfOutput(const keel::f64 *vals, keel::usize n,
     return makeCharRow(vals, n, mr);
 }
 
+Value shapeFreadOutput(const keel::f64 *values, keel::usize n,
+                       numkit::ops::SizeSpec sz, keel::Allocator *mr = nullptr)
+{
+    if (!sz.matrix()) {
+        if (n == 0)
+            return Value::Empty;
+        return Value::fromCol(keel::ArrayRef<keel::f64>(values, n), mr);
+    }
+    keel::usize cols_out = (sz.cols == keel::Limits<keel::usize>::kMax)
+                          ? (sz.rows == 0 ? 0 : (n + sz.rows - 1) / sz.rows)
+                          : sz.cols;
+    if (sz.rows == 0 || cols_out == 0)
+        return Value::matrixUninit(sz.rows, cols_out, ValueType::DOUBLE, mr);
+    Value M = (n == sz.rows * cols_out)
+              ? Value::matrixUninit(sz.rows, cols_out, ValueType::DOUBLE, mr)
+              : Value::matrix(sz.rows, cols_out, ValueType::DOUBLE, mr);
+    keel::copy_n(values, n, M.doubleDataMut());
+    return M;
+}
+
 } // namespace (anonymous scan helpers)
 
 // ── scanfEmit: shared fscanf/sscanf parse+shape core (exposed in C6c-2b) ──
@@ -322,7 +342,7 @@ void scanfEmit(keel::StringRef input, keel::StringRef fmt,
     // pure-text format → char matrix. Flat size keeps the
     // per-format column-or-row shape from shapeScanfOutput.
     if (sz.matrix() && hasNum)
-        outs[0] = numkit::ops::shapeFreadOutput(values.data(), values.size(), sz, mr);
+        outs[0] = shapeFreadOutput(values.data(), values.size(), sz, mr);
     else if (sz.matrix())
         outs[0] = makeCharMatrix(values.data(), values.size(), sz, mr);
     else

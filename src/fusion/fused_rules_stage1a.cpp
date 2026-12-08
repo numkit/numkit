@@ -1,6 +1,7 @@
 #include "fused_rules_shared.hpp"
 
 namespace numkit {
+using namespace fusion_detail;
 namespace {
 
 // Fast path for a real-double array x and real-double scalar lo/hi. Bit-
@@ -442,19 +443,6 @@ bool execShiftScale(const Value *ops, keel::usize n, Value &out,
     }
     return false;
 }
-
-// Forward declarations of the shared inner-affine facility (defined below, after
-// the matchers it reuses). `enum class InnerKind;` is a complete type (fixed
-// underlying int), so these by-value-param signatures are valid here; the
-// enumerators are only needed in registerFusionRules. Used by the f(inner)
-// families that follow (affine-clamp, abs, sq, unary, transcendental).
-enum class InnerKind;
-keel::Optional<keel::Array<const ASTNode *>> matchInner(const ASTNode *node,
-                                                        InnerKind kind);
-bool bindInner(const Value *ops, keel::usize n, InnerKind kind, keel::f64 &scale,
-               keel::f64 &offset, const Value *&x);
-bool bindInnerCx(const Value *ops, keel::usize n, InnerKind kind, keel::c64 &scale,
-                 keel::c64 &offset, bool &affine, const Value *&x);
 
 // ---- affine-clamp:  max(lo, min(hi, <inner>)) --------------------------
 // Normalize-then-saturate in one pass — reuses fusedAffineClamp with bound

@@ -54,9 +54,8 @@ namespace numkit::builtin::detail {
 namespace {
 
 keel::f64 evalPosCi(keel::f64 ax) {
-    constexpr keel::f64 kGamma = keel::kEulerGamma;
     if (ax <= 4.0) {
-        keel::f64 ci = kGamma + keel::log(ax);
+        keel::f64 ci = keel::kEulerGamma + keel::log(ax);
         keel::f64 p = 1.0;
         for (keel::i32 k = 1; k < 60; ++k) {
             p *= -ax * ax / (keel::as<keel::f64>(2 * k - 1) * keel::as<keel::f64>(2 * k));
@@ -159,13 +158,12 @@ void builtin_sinint(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<V
     Value out = Value::matrix(x.dims().rows(), x.dims().cols(), ValueType::DOUBLE, mr);
     keel::f64 *dst = out.doubleDataMut();
     const keel::usize n = x.numel();
-    constexpr keel::f64 kPi2 = keel::kHalfPi;
     keel::ArenaTemp scratch = keel::get_scratch(mr);
     const auto xv = x.viewDouble(scratch);
     for (keel::usize i = 0; i < n; ++i) {
         keel::f64 v = xv[i];
         if (keel::is_nan(v)) { dst[i] = v; continue; }
-        if (keel::is_inf(v)) { dst[i] = (v > 0.0) ? kPi2 : -kPi2; continue; }
+        if (keel::is_inf(v)) { dst[i] = (v > 0.0) ? keel::kHalfPi : -keel::kHalfPi; continue; }
         if (v == 0.0) { dst[i] = 0.0; continue; }
         keel::f64 sgn = (v < 0.0) ? -1.0 : 1.0;
         keel::f64 ax = keel::abs(v);
@@ -189,7 +187,7 @@ void builtin_sinint(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<V
             keel::c64 h = 1.0 / (z + 1.0 + cf);
             keel::f64 f = -h.imag();
             keel::f64 g = h.real();
-            si = kPi2 - f * keel::cos(ax) - g * keel::sin(ax);
+            si = keel::kHalfPi - f * keel::cos(ax) - g * keel::sin(ax);
         }
         dst[i] = sgn * si;
     }
@@ -208,7 +206,6 @@ void builtin_cosint(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<V
     for (keel::usize i = 0; i < n; ++i) {
         if (xv[i] < 0.0) { hasNeg = true; break; }
     }
-    constexpr keel::f64 kPi = keel::kPi;
     if (!hasNeg) {
         Value out = Value::matrix(x.dims().rows(), x.dims().cols(), ValueType::DOUBLE, mr);
         keel::f64 *dst = out.doubleDataMut();
@@ -227,8 +224,8 @@ void builtin_cosint(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<V
             keel::f64 v = xv[i];
             if (keel::is_nan(v)) dst[i] = {v, v};
             else if (v == 0.0) dst[i] = {-keel::Limits<keel::f64>::infinity(), 0.0};
-            else if (keel::is_inf(v)) dst[i] = {0.0, (v < 0.0) ? kPi : 0.0};
-            else dst[i] = {evalPosCi(keel::abs(v)), (v < 0.0) ? kPi : 0.0};
+            else if (keel::is_inf(v)) dst[i] = {0.0, (v < 0.0) ? keel::kPi : 0.0};
+            else dst[i] = {evalPosCi(keel::abs(v)), (v < 0.0) ? keel::kPi : 0.0};
         }
         outs[0] = keel::move(out);
     }

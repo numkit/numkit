@@ -1,5 +1,7 @@
 #include "dates_detail.hpp"
 
+#include <cstdio>
+
 namespace numkit::builtin {
 
 Value datestr(keel::ArrayRef<Value> args, keel::Allocator *mr) {

@@ -13,6 +13,7 @@
 #include <keel/math.h>
 #include <keel/string.h>
 #include <keel/utf8.h>
+#include <stem/interp.h>
 #include <numkit/core/engine.hpp>
 #include <numkit/value/argcheck.hpp>
 #include <numkit/builtin/polyfun.hpp>
@@ -42,7 +43,7 @@ void builtin_interp1(keel::ArrayRef<Value> args, keel::usize /*nargout*/, keel::
     // (extrapolate using the method) or a numeric extrapval (fill
     // out-of-range with it).
     Interp1Extrap mode = Interp1Extrap::Default;
-    keel::f64 fill = keel::Limits<keel::f64>::quiet_nan();
+    keel::f64 fill = keel::kNaN;
     if (args.size() >= 5) {
         const Value &e = args[4];
         if (e.isText()) {
@@ -389,7 +390,7 @@ void builtin_interpn(keel::ArrayRef<Value> args, keel::usize nargout, keel::MutA
             frac[keel::as<keel::usize>(d)] = (denom != 0.0) ? (xq - g[i0]) / denom : 0.0;
         }
         if (outOfBounds) {
-            od[q] = keel::Limits<keel::f64>::quiet_nan();
+            od[q] = keel::kNaN;
             continue;
         }
         if (isNearest) {

@@ -6,15 +6,12 @@
 #include <numkit/core/engine.hpp>
 #include <numkit/value/argcheck.hpp>
 #include <numkit/builtin/ops.hpp>
-#include <numkit/core/engine.hpp>
 #include <numkit/ops/binary_ops.hpp>
 #include <numkit/ops/compare.hpp>
 #include <numkit/ops/la_solve.hpp>
 #include <numkit/value/error.hpp>
 #include <numkit/value/value.hpp>
-#include <numkit/builtin/detail/ops/binary_ops_detail.hpp>
 #include <numkit/ops/helpers.hpp>
-#include <numkit/value/error.hpp>
 
 
 namespace numkit::builtin {

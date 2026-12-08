@@ -28,6 +28,20 @@ namespace numkit {
 
 namespace {
 
+// Resolve one assignment subscript to 0-based indices for an object-array
+// slice store: ':' expands to the whole current dimension; everything else
+// (scalar / range / vector / logical) is grow-friendly (unchecked).
+keel::Array<keel::usize> resolveStoreSubscript(const Value &s, keel::usize curDim)
+{
+    if (isColonChar(s)) {
+        keel::Array<keel::usize> out;
+        out.resize_uninit(curDim);
+        keel::iota(out.begin(), out.end(), keel::usize{0});
+        return out;
+    }
+    return Value::resolveIndicesUnchecked(s);
+}
+
 struct RegDestContinuation : VmContinuation
 {
     keel::Arc<VmContinuation> inner;
@@ -273,7 +287,7 @@ bool VM::execIndexSet1DSlow(const Instruction &I, Value *R,
         return false;
     }
 
-    if (ix.isChar() && ix.numel() == 1 && ix.charData()[0] == ':') {
+    if (isColonChar(ix)) {
         Value &dst = R[I.a];
         Value &rhs = R[I.c];
         const keel::usize n = dst.numel();

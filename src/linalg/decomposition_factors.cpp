@@ -2,6 +2,79 @@
 
 namespace numkit::linalg::detail::decomp_impl {
 
+namespace {
+
+template <typename T>
+T elemConj(T v) noexcept
+{
+    if constexpr (keel::linalg::ComplexScalar<T>)
+        return keel::conj(v);
+    else
+        return v;
+}
+
+template <typename T>
+bool elemIsNaN(T v) noexcept
+{
+    if constexpr (keel::linalg::ComplexScalar<T>)
+        return keel::is_nan(v.real()) || keel::is_nan(v.imag());
+    else
+        return keel::is_nan(v);
+}
+
+template <typename T>
+bool elemIsFinite(T v) noexcept
+{
+    if constexpr (keel::linalg::ComplexScalar<T>)
+        return keel::is_finite(v.real()) && keel::is_finite(v.imag());
+    else
+        return keel::is_finite(v);
+}
+
+template <typename T>
+bool isDiagonalBuf(const T *A, keel::usize n) noexcept
+{
+    for (keel::usize j = 0; j < n; ++j) {
+        for (keel::usize i = 0; i < n; ++i) {
+            if (i != j && A[i + j * n] != 0.0)
+                return false;
+        }
+    }
+    return true;
+}
+
+template <typename T>
+bool isUpperHessenbergBuf(const T *A, keel::usize n) noexcept
+{
+    for (keel::usize j = 0; j < n; ++j) {
+        for (keel::usize i = j + 2; i < n; ++i) {
+            if (A[i + j * n] != 0.0)
+                return false;
+        }
+    }
+    return true;
+}
+
+template <typename T>
+bool isHermitianBuf(const T *A, keel::usize n) noexcept
+{
+    for (keel::usize j = 0; j < n; ++j) {
+        if constexpr (keel::linalg::ComplexScalar<T>) {
+            if (A[j + j * n].imag() != 0.0)
+                return false;
+        }
+        for (keel::usize i = j + 1; i < n; ++i) {
+            const T aij = A[i + j * n];
+            const T aji = elemConj(A[j + i * n]);
+            if (aij != aji)
+                return false;
+        }
+    }
+    return true;
+}
+
+} // namespace
+
 template <typename T>
 bool factorPermutedTriangular(const T *A, keel::usize n,
                               keel::Array<keel::usize> &rowPerm,
@@ -26,7 +99,7 @@ bool factorPermutedTriangular(const T *A, keel::usize n,
 
     for (keel::usize j = 0; j < n; ++j) {
         for (keel::usize i = 0; i < n; ++i) {
-            if (!elemIsZero(A[i + j * n])) {
+            if (A[i + j * n] != 0.0) {
                 ++rowDeg[i];
                 ++colDeg[j];
             }
@@ -48,7 +121,7 @@ bool factorPermutedTriangular(const T *A, keel::usize n,
         keel::usize chosenRow = n;
         if (colDeg[chosenCol] == 1) {
             for (keel::usize i = 0; i < n; ++i) {
-                if (!rowUsed[i] && !elemIsZero(A[i + chosenCol * n])) {
+                if (!rowUsed[i] && A[i + chosenCol * n] != 0.0) {
                     chosenRow = i;
                     break;
                 }
@@ -75,13 +148,13 @@ bool factorPermutedTriangular(const T *A, keel::usize n,
         colUsed[chosenCol] = 1;
 
         for (keel::usize j = 0; j < n; ++j) {
-            if (!colUsed[j] && !elemIsZero(A[chosenRow + j * n])) {
+            if (!colUsed[j] && A[chosenRow + j * n] != 0.0) {
                 if (colDeg[j] > 0)
                     --colDeg[j];
             }
         }
         for (keel::usize i = 0; i < n; ++i) {
-            if (!rowUsed[i] && !elemIsZero(A[i + chosenCol * n])) {
+            if (!rowUsed[i] && A[i + chosenCol * n] != 0.0) {
                 if (rowDeg[i] > 0)
                     --rowDeg[i];
             }
@@ -93,7 +166,7 @@ bool factorPermutedTriangular(const T *A, keel::usize n,
         const keel::usize origC = colPerm[c];
         for (keel::usize r = 0; r < n; ++r) {
             const T val = A[rowPerm[r] + origC * n];
-            if (r > c && !elemIsZero(val))
+            if (r > c && val != 0.0)
                 return false;
             Tmat[r + c * n] = val;
         }
@@ -108,7 +181,7 @@ bool factorPermutedTriangular(const T *A, keel::usize n,
 template <typename T>
 const keel::Array<T> &factorData1(const DecompositionFactors &f) noexcept
 {
-    if constexpr (kIsComplex<T>)
+    if constexpr (keel::linalg::ComplexScalar<T>)
         return f.data1C;
     else
         return f.data1R;
@@ -117,7 +190,7 @@ const keel::Array<T> &factorData1(const DecompositionFactors &f) noexcept
 template <typename T>
 const keel::Array<T> &factorData2(const DecompositionFactors &f) noexcept
 {
-    if constexpr (kIsComplex<T>)
+    if constexpr (keel::linalg::ComplexScalar<T>)
         return f.data2C;
     else
         return f.data2R;
@@ -126,7 +199,7 @@ const keel::Array<T> &factorData2(const DecompositionFactors &f) noexcept
 template <typename T>
 const keel::Array<T> &factorDiag(const DecompositionFactors &f) noexcept
 {
-    if constexpr (kIsComplex<T>)
+    if constexpr (keel::linalg::ComplexScalar<T>)
         return f.vecC;
     else
         return f.vecR;
@@ -347,9 +420,9 @@ keel::f64 oneNormMat(const T *A, keel::usize m, keel::usize n, bool &hasNaNOut) 
             const T v = A[i + j * m];
             if (elemIsNaN(v)) {
                 hasNaNOut = true;
-                return keel::Limits<keel::f64>::quiet_nan();
+                return keel::kNaN;
             }
-            s += elemAbs(v);
+            s += keel::abs(v);
         }
         if (s > maxCol)
             maxCol = s;
@@ -363,20 +436,20 @@ keel::f64 estimateRcondSquare(const DecompositionFactors &f, keel::f64 anorm, bo
 {
     const keel::usize n = f.rows;
     if (n == 0)
-        return keel::Limits<keel::f64>::infinity();
+        return keel::kInf;
     if (hasNaN)
-        return keel::Limits<keel::f64>::quiet_nan();
+        return keel::kNaN;
     if (f.isSingular || anorm == 0.0 || !keel::is_finite(anorm))
         return 0.0;
 
     if (f.kind == DecompKind::Diagonal) {
         const auto &diag = factorDiag<T>(f);
-        keel::f64 mn = keel::Limits<keel::f64>::infinity();
+        keel::f64 mn = keel::kInf;
         keel::f64 mx = 0.0;
         for (keel::usize i = 0; i < n; ++i) {
-            const keel::f64 a = elemAbs(diag[i]);
+            const keel::f64 a = keel::abs(diag[i]);
             if (keel::is_nan(a))
-                return keel::Limits<keel::f64>::quiet_nan();
+                return keel::kNaN;
             if (a < mn) mn = a;
             if (a > mx) mx = a;
         }
@@ -414,7 +487,7 @@ keel::f64 estimateRcondSquare(const DecompositionFactors &f, keel::f64 anorm, bo
     for (keel::usize i = 0; i < n; ++i) {
         if (!elemIsFinite(v[i]))
             return 0.0;
-        est += elemAbs(v[i]);
+        est += keel::abs(v[i]);
     }
     if (est == 0.0)
         return 0.0;
@@ -422,7 +495,7 @@ keel::f64 estimateRcondSquare(const DecompositionFactors &f, keel::f64 anorm, bo
     keel::usize lastJ = n;
     for (keel::usize iter = 0; iter < 5; ++iter) {
         for (keel::usize i = 0; i < n; ++i) {
-            const keel::f64 av = elemAbs(v[i]);
+            const keel::f64 av = keel::abs(v[i]);
             xi[i] = (av > 0.0) ? (v[i] / T(av)) : T(1);
         }
         solveFactorsTyped<T>(f, /*conjTrans=*/true, xi.data(), 1, z.data(), scratchAlloc);
@@ -432,12 +505,12 @@ keel::f64 estimateRcondSquare(const DecompositionFactors &f, keel::f64 anorm, bo
         for (keel::usize i = 0; i < n; ++i) {
             if (!elemIsFinite(z[i]))
                 return 0.0;
-            const keel::f64 az = elemAbs(z[i]);
+            const keel::f64 az = keel::abs(z[i]);
             if (az > maxZ) {
                 maxZ = az;
                 maxJ = i;
             }
-            if constexpr (kIsComplex<T>)
+            if constexpr (keel::linalg::ComplexScalar<T>)
                 zDotX += z[i].real() * x[i].real() + z[i].imag() * x[i].imag();
             else
                 zDotX += z[i] * x[i];
@@ -452,7 +525,7 @@ keel::f64 estimateRcondSquare(const DecompositionFactors &f, keel::f64 anorm, bo
         for (keel::usize i = 0; i < n; ++i) {
             if (!elemIsFinite(v[i]))
                 return 0.0;
-            newEst += elemAbs(v[i]);
+            newEst += keel::abs(v[i]);
         }
         if (newEst <= est)
             break;
@@ -470,7 +543,7 @@ keel::f64 estimateRcondSquare(const DecompositionFactors &f, keel::f64 anorm, bo
     for (keel::usize i = 0; i < n; ++i) {
         if (!elemIsFinite(v[i]))
             return 0.0;
-        altSum += elemAbs(v[i]);
+        altSum += keel::abs(v[i]);
     }
     const keel::f64 altEst = 2.0 * altSum / (3.0 * keel::as<keel::f64>(n));
     if (altEst > est)
@@ -496,19 +569,21 @@ keel::Arc<DecompositionFactors> buildFactorsTyped(const T *A, keel::usize m, kee
     f->kind = kind;
     f->rows = m;
     f->cols = n;
-    f->isComplex = kIsComplex<T>;
+    f->isComplex = keel::linalg::ComplexScalar<T>;
     f->isSingle = isSingle;
     f->isUpper = (triFlag != TriFlag::Lower);
 
     keel::ArenaTemp scratch = keel::get_scratch(a);
-    const keel::f64 eps = isSingle ? kSingleEps : kDoubleEps;
+    const keel::f64 eps = isSingle
+        ? keel::as<keel::f64>(keel::Limits<keel::f32>::kEpsilon)
+        : keel::Limits<keel::f64>::kEpsilon;
 
     auto &d1 = [&]() -> keel::Array<T> & {
-        if constexpr (kIsComplex<T>) return f->data1C;
+        if constexpr (keel::linalg::ComplexScalar<T>) return f->data1C;
         else return f->data1R;
     }();
     auto &d2 = [&]() -> keel::Array<T> & {
-        if constexpr (kIsComplex<T>) return f->data2C;
+        if constexpr (keel::linalg::ComplexScalar<T>) return f->data2C;
         else return f->data2R;
     }();
 
@@ -532,7 +607,7 @@ keel::Arc<DecompositionFactors> buildFactorsTyped(const T *A, keel::usize m, kee
             keel::swap(f->perm1[k], f->perm1[keel::as<keel::usize>(piv[k])]);
         f->isSingular = !nonsing;
         for (keel::usize i = 0; i < n; ++i) {
-            if (elemIsZero(d1[i + i * n]))
+            if (d1[i + i * n] == 0.0)
                 f->isSingular = true;
         }
     };
@@ -565,7 +640,7 @@ keel::Arc<DecompositionFactors> buildFactorsTyped(const T *A, keel::usize m, kee
         d1.resize(n * n);
         if (n == 0) {
             f->hasRcond = true;
-            f->rcondVal = keel::Limits<keel::f64>::infinity();
+            f->rcondVal = keel::kInf;
             return f;
         }
         // Build Hermitianized matrix from chosen triangle (default: upper).
@@ -573,7 +648,7 @@ keel::Arc<DecompositionFactors> buildFactorsTyped(const T *A, keel::usize m, kee
         keel::Array<T> H(n * n, scratch.allocator());
         for (keel::usize j = 0; j < n; ++j) {
             const T djj = A[j + j * n];
-            if constexpr (kIsComplex<T>) {
+            if constexpr (keel::linalg::ComplexScalar<T>) {
                 if (djj.imag() != 0.0 || djj.real() <= 0.0 || !elemIsFinite(djj)) {
                     throw Error("decomposition: Cholesky decomposition requires a Hermitian positive-definite matrix",
                                 0, 0, "decomposition", "", "numkit:decomposition:InvalidAForCholSPD");
@@ -610,7 +685,7 @@ keel::Arc<DecompositionFactors> buildFactorsTyped(const T *A, keel::usize m, kee
         }
         if (n == 0) {
             f->hasRcond = true;
-            f->rcondVal = keel::Limits<keel::f64>::infinity();
+            f->rcondVal = keel::kInf;
             return f;
         }
         keel::Array<T> H(n * n, scratch.allocator());
@@ -623,7 +698,7 @@ keel::Arc<DecompositionFactors> buildFactorsTyped(const T *A, keel::usize m, kee
         } else {
             const bool useUpper = (triFlag == TriFlag::Upper);
             for (keel::usize j = 0; j < n; ++j) {
-                if constexpr (kIsComplex<T>)
+                if constexpr (keel::linalg::ComplexScalar<T>)
                     H[j + j * n] = keel::c64(A[j + j * n].real(), 0.0);
                 else
                     H[j + j * n] = A[j + j * n];
@@ -667,7 +742,7 @@ keel::Arc<DecompositionFactors> buildFactorsTyped(const T *A, keel::usize m, kee
         }
         if (n == 0) {
             f->hasRcond = true;
-            f->rcondVal = keel::Limits<keel::f64>::infinity();
+            f->rcondVal = keel::kInf;
             return f;
         }
         bool upper = true;
@@ -693,7 +768,7 @@ keel::Arc<DecompositionFactors> buildFactorsTyped(const T *A, keel::usize m, kee
             const keel::usize rEnd   = upper ? (j + 1) : n;
             for (keel::usize i = rStart; i < rEnd; ++i)
                 d1[i + j * n] = A[i + j * n];
-            if (elemIsZero(d1[j + j * n]))
+            if (d1[j + j * n] == 0.0)
                 f->isSingular = true;
         }
         bool hasNaN = false;
@@ -713,7 +788,7 @@ keel::Arc<DecompositionFactors> buildFactorsTyped(const T *A, keel::usize m, kee
                         0, 0, "decomposition", "", "numkit:decomposition:InvalidAForPermTriang");
         }
         for (keel::usize i = 0; i < n; ++i) {
-            if (elemIsZero(d1[i + i * n]))
+            if (d1[i + i * n] == 0.0)
                 f->isSingular = true;
         }
         bool hasNaN = false;
@@ -729,13 +804,13 @@ keel::Arc<DecompositionFactors> buildFactorsTyped(const T *A, keel::usize m, kee
                         0, 0, "decomposition", "", "numkit:decomposition:InvalidAForDiagonal");
         }
         auto &diag = [&]() -> keel::Array<T> & {
-            if constexpr (kIsComplex<T>) return f->vecC;
+            if constexpr (keel::linalg::ComplexScalar<T>) return f->vecC;
             else return f->vecR;
         }();
         diag.resize(n);
         for (keel::usize i = 0; i < n; ++i) {
             diag[i] = A[i + i * n];
-            if (elemIsZero(diag[i]))
+            if (diag[i] == 0.0)
                 f->isSingular = true;
         }
         bool hasNaN = false;
@@ -764,14 +839,14 @@ keel::Arc<DecompositionFactors> buildFactorsTyped(const T *A, keel::usize m, kee
             keel::MutMatRef<T>(d2.as_mut_ref(), m, n),
             f->perm1.as_mut_ref(),
             scratch.allocator());
-        const keel::f64 r00 = elemAbs(d2[0]);
+        const keel::f64 r00 = keel::abs(d2[0]);
         const keel::f64 tol = hasUserRankTol
             ? userRankTol
             : (keel::as<keel::f64>(keel::max(m, n)) * eps * r00);
         f->rankTol = tol;
         keel::usize r = 0;
         for (keel::usize i = 0; i < k; ++i) {
-            if (elemAbs(d2[i + i * m]) > tol)
+            if (keel::abs(d2[i + i * m]) > tol)
                 ++r;
         }
         f->numRank = r;

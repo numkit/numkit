@@ -6,6 +6,116 @@ namespace numkit::linalg::detail {
 using namespace decomp_impl;
 namespace {
 
+inline constexpr const char *kDecompClass = "decomposition";
+
+const char *kindName(DecompKind k) noexcept
+{
+    switch (k) {
+    case DecompKind::LU:                 return "lu";
+    case DecompKind::Chol:               return "chol";
+    case DecompKind::LDL:                return "ldl";
+    case DecompKind::QR:                 return "qr";
+    case DecompKind::COD:                return "cod";
+    case DecompKind::Triangular:         return "triangular";
+    case DecompKind::PermutedTriangular: return "permutedTriangular";
+    case DecompKind::Banded:             return "banded";
+    case DecompKind::Hessenberg:         return "hessenberg";
+    case DecompKind::Diagonal:           return "diagonal";
+    }
+    return "lu";
+}
+
+keel::Allocator *ctxAllocator(CallContext &ctx) noexcept
+{
+    return ctx.engine ? ctx.engine->allocator() : keel::default_allocator();
+}
+
+struct DecompositionPayload final : NativePayload {
+    keel::Arc<const DecompositionFactors> factors;
+    bool isConjTrans = false;
+    keel::c64 scaleFactor{1.0, 0.0};
+    bool scaleIsComplex = false;
+    bool checkCondition = true;
+
+    keel::Arc<NativePayload> clone(keel::Allocator *alloc = nullptr) const override
+    {
+        auto *a = alloc ? alloc : keel::default_allocator();
+        auto cp = keel::make_arc_in<DecompositionPayload>(a);
+        cp->factors = factors;
+        cp->isConjTrans = isConjTrans;
+        cp->scaleFactor = scaleFactor;
+        cp->scaleIsComplex = scaleIsComplex;
+        cp->checkCondition = checkCondition;
+        return cp;
+    }
+};
+
+const DecompositionPayload &requireDecompConst(const Value &v, const char *caller)
+{
+    if (v.isObject() && v.objectClassNameRef() == kDecompClass) {
+        if (const auto *st = v.objectStateConst(); st && st->native)
+            return *static_cast<const DecompositionPayload *>(st->native.get());
+    }
+    auto msg = keel::format("{}: invalid decomposition object", caller);
+    throw Error(msg.c_str(), 0, 0, caller, "", "numkit:decomposition:InvalidObject");
+}
+
+DecompositionPayload &requireDecompMut(Value &v, const char *caller)
+{
+    if (v.isObject() && v.objectClassNameRef() == kDecompClass) {
+        if (auto *st = v.objectStateMut(); st && st->native)
+            return *static_cast<DecompositionPayload *>(st->native.get());
+    }
+    auto msg = keel::format("{}: invalid decomposition object", caller);
+    throw Error(msg.c_str(), 0, 0, caller, "", "numkit:decomposition:InvalidObject");
+}
+
+bool isDecompObject(const Value &v) noexcept
+{
+    return v.isObject() && v.objectClassNameRef() == kDecompClass;
+}
+
+Value makeDecompValue(keel::Arc<DecompositionPayload> payload, keel::Allocator *mr)
+{
+    auto *a = mr ? mr : keel::default_allocator();
+    auto st = keel::make_arc_in<ObjectState>(a, a);
+    st->native = keel::move(payload);
+    return Value::object(kDecompClass, keel::move(st), /*isHandle=*/false, a);
+}
+
+Value cloneWithChanges(const DecompositionPayload &src,
+                       bool isConjTrans,
+                       keel::c64 scaleFactor,
+                       bool scaleIsComplex,
+                       bool checkCondition,
+                       keel::Allocator *mr)
+{
+    auto *a = mr ? mr : keel::default_allocator();
+    auto p = keel::make_arc_in<DecompositionPayload>(a);
+    p->factors = src.factors;
+    p->isConjTrans = isConjTrans;
+    p->scaleFactor = scaleFactor;
+    p->scaleIsComplex = scaleIsComplex;
+    p->checkCondition = checkCondition;
+    return makeDecompValue(keel::move(p), a);
+}
+
+bool isIllConditionedFactors(const DecompositionFactors &f) noexcept
+{
+    if (f.hasRank) {
+        const keel::usize k = keel::min(f.rows, f.cols);
+        return k > 0 && f.numRank < k;
+    }
+    if (f.rows == 0 || f.cols == 0)
+        return false;
+    if (f.isSingular)
+        return true;
+    const keel::f64 eps = f.isSingle
+        ? keel::as<keel::f64>(keel::Limits<keel::f32>::kEpsilon)
+        : keel::Limits<keel::f64>::kEpsilon;
+    return keel::is_nan(f.rcondVal) || f.rcondVal < eps;
+}
+
 // ---------------------------------------------------------------------------
 // Constructor argument parsing
 // ---------------------------------------------------------------------------
@@ -13,27 +123,25 @@ namespace {
 bool tryParseDecompType(keel::StringRef s, DecompKind &outKind, bool &isAuto) noexcept
 {
     isAuto = false;
-    if (asciiEqualNoCase(s, "auto"))               { isAuto = true; return true; }
-    if (asciiEqualNoCase(s, "lu"))                 { outKind = DecompKind::LU; return true; }
-    if (asciiEqualNoCase(s, "chol"))               { outKind = DecompKind::Chol; return true; }
-    if (asciiEqualNoCase(s, "ldl"))                { outKind = DecompKind::LDL; return true; }
-    if (asciiEqualNoCase(s, "qr"))                 { outKind = DecompKind::QR; return true; }
-    if (asciiEqualNoCase(s, "cod"))                { outKind = DecompKind::COD; return true; }
-    if (asciiEqualNoCase(s, "triangular"))         { outKind = DecompKind::Triangular; return true; }
-    if (asciiEqualNoCase(s, "permutedTriangular")) { outKind = DecompKind::PermutedTriangular; return true; }
-    if (asciiEqualNoCase(s, "banded"))             { outKind = DecompKind::Banded; return true; }
-    if (asciiEqualNoCase(s, "hessenberg"))         { outKind = DecompKind::Hessenberg; return true; }
-    if (asciiEqualNoCase(s, "diagonal"))           { outKind = DecompKind::Diagonal; return true; }
+    if (s.equals_ignore_ascii_case("auto"))               { isAuto = true; return true; }
+    if (s.equals_ignore_ascii_case("lu"))                 { outKind = DecompKind::LU; return true; }
+    if (s.equals_ignore_ascii_case("chol"))               { outKind = DecompKind::Chol; return true; }
+    if (s.equals_ignore_ascii_case("ldl"))                { outKind = DecompKind::LDL; return true; }
+    if (s.equals_ignore_ascii_case("qr"))                 { outKind = DecompKind::QR; return true; }
+    if (s.equals_ignore_ascii_case("cod"))                { outKind = DecompKind::COD; return true; }
+    if (s.equals_ignore_ascii_case("triangular"))         { outKind = DecompKind::Triangular; return true; }
+    if (s.equals_ignore_ascii_case("permutedTriangular")) { outKind = DecompKind::PermutedTriangular; return true; }
+    if (s.equals_ignore_ascii_case("banded"))             { outKind = DecompKind::Banded; return true; }
+    if (s.equals_ignore_ascii_case("hessenberg"))         { outKind = DecompKind::Hessenberg; return true; }
+    if (s.equals_ignore_ascii_case("diagonal"))           { outKind = DecompKind::Diagonal; return true; }
     return false;
 }
 
 bool isKnownOptionName(keel::StringRef s) noexcept
 {
-    return asciiEqualNoCase(s, "CheckCondition")
-        || asciiEqualNoCase(s, "RankTolerance")
-        || asciiEqualNoCase(s, "BandDensity")
-        || asciiEqualNoCase(s, "LDLPivotTolerance")
-        || asciiEqualNoCase(s, "LUPivotTolerance");
+    return s.is_one_of_ignore_ascii_case({
+        "CheckCondition", "RankTolerance", "BandDensity",
+        "LDLPivotTolerance", "LUPivotTolerance"});
 }
 
 bool extractLogicalScalar(const Value &v, const char *optName, const char *caller)
@@ -114,7 +222,7 @@ Value constructDecomposition(keel::ArrayRef<Value> args, CallContext &ctx)
             ++idx;
             if (idx < args.size() && args[idx].isText()) {
                 const keel::String s2 = args[idx].toString();
-                if (asciiEqualNoCase(s2, "upper") || asciiEqualNoCase(s2, "lower")) {
+                if (s2.is_one_of_ignore_ascii_case({"upper", "lower"})) {
                     if (isAuto || (kind != DecompKind::Triangular && kind != DecompKind::Chol && kind != DecompKind::LDL)) {
                         auto msg = keel::format(
                             "decomposition: '{}' flag is only supported for 'triangular', 'chol', or 'ldl'",
@@ -122,7 +230,7 @@ Value constructDecomposition(keel::ArrayRef<Value> args, CallContext &ctx)
                         throw Error(msg.c_str(), 0, 0, "decomposition", "",
                                     "numkit:decomposition:unrecognizedStringChoice");
                     }
-                    triFlag = asciiEqualNoCase(s2, "upper") ? TriFlag::Upper : TriFlag::Lower;
+                    triFlag = s2.equals_ignore_ascii_case("upper") ? TriFlag::Upper : TriFlag::Lower;
                     ++idx;
                 }
             }
@@ -145,17 +253,17 @@ Value constructDecomposition(keel::ArrayRef<Value> args, CallContext &ctx)
         }
         const keel::String name = args[idx].toString();
         const Value &val = args[idx + 1];
-        if (asciiEqualNoCase(name, "CheckCondition")) {
+        if (name.equals_ignore_ascii_case("CheckCondition")) {
             checkCondition = extractLogicalScalar(val, "CheckCondition", "decomposition");
-        } else if (asciiEqualNoCase(name, "RankTolerance")) {
+        } else if (name.equals_ignore_ascii_case("RankTolerance")) {
             userRankTol = extractRealScalarOption(val, "RankTolerance", 0.0,
-                                                  keel::Limits<keel::f64>::infinity(), "decomposition");
+                                                  keel::kInf, "decomposition");
             hasUserRankTol = true;
-        } else if (asciiEqualNoCase(name, "BandDensity")) {
+        } else if (name.equals_ignore_ascii_case("BandDensity")) {
             (void)extractRealScalarOption(val, "BandDensity", 0.0, 1.0, "decomposition");
-        } else if (asciiEqualNoCase(name, "LDLPivotTolerance")) {
+        } else if (name.equals_ignore_ascii_case("LDLPivotTolerance")) {
             (void)extractRealScalarOption(val, "LDLPivotTolerance", 0.0, 0.5, "decomposition");
-        } else if (asciiEqualNoCase(name, "LUPivotTolerance")) {
+        } else if (name.equals_ignore_ascii_case("LUPivotTolerance")) {
             (void)extractRealScalarOption(val, "LUPivotTolerance", 0.0, 1.0, "decomposition");
         } else {
             auto msg = keel::format("decomposition: unknown parameter '{}'", name);

@@ -18,18 +18,18 @@ keel::hdf5::Datatype parseMatlabDatatypeName(keel::StringRef name, keel::StringR
 {
     using keel::hdf5::CharEncoding;
     using keel::hdf5::Datatype;
-    if (eqIgnoreCase(name, "double")) return Datatype::float64();
-    if (eqIgnoreCase(name, "single")) return Datatype::float32();
-    if (eqIgnoreCase(name, "half"))   return Datatype::float16();
-    if (eqIgnoreCase(name, "int8"))   return Datatype::int8();
-    if (eqIgnoreCase(name, "uint8"))  return Datatype::uint8();
-    if (eqIgnoreCase(name, "int16"))  return Datatype::int16();
-    if (eqIgnoreCase(name, "uint16")) return Datatype::uint16();
-    if (eqIgnoreCase(name, "int32"))  return Datatype::int32();
-    if (eqIgnoreCase(name, "uint32")) return Datatype::uint32();
-    if (eqIgnoreCase(name, "int64"))  return Datatype::int64();
-    if (eqIgnoreCase(name, "uint64")) return Datatype::uint64();
-    if (eqIgnoreCase(name, "string")) return Datatype::vlen_string(CharEncoding::Utf8);
+    if (name.equals_ignore_ascii_case("double")) return Datatype::float64();
+    if (name.equals_ignore_ascii_case("single")) return Datatype::float32();
+    if (name.equals_ignore_ascii_case("half"))   return Datatype::float16();
+    if (name.equals_ignore_ascii_case("int8"))   return Datatype::int8();
+    if (name.equals_ignore_ascii_case("uint8"))  return Datatype::uint8();
+    if (name.equals_ignore_ascii_case("int16"))  return Datatype::int16();
+    if (name.equals_ignore_ascii_case("uint16")) return Datatype::uint16();
+    if (name.equals_ignore_ascii_case("int32"))  return Datatype::int32();
+    if (name.equals_ignore_ascii_case("uint32")) return Datatype::uint32();
+    if (name.equals_ignore_ascii_case("int64"))  return Datatype::int64();
+    if (name.equals_ignore_ascii_case("uint64")) return Datatype::uint64();
+    if (name.equals_ignore_ascii_case("string")) return Datatype::vlen_string(CharEncoding::Utf8);
     throwH5Error(fnName, keel::format("unsupported Datatype '{}'", name), "badDatatype");
 }
 
@@ -102,10 +102,10 @@ void builtin_h5create(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef
         const keel::String key = requireScalarText(args[p], "h5create", "parameter name");
         const Value &val = args[p + 1u];
 
-        if (eqIgnoreCase(key.as_ref(), "Datatype")) {
+        if (key.equals_ignore_ascii_case("Datatype")) {
             const keel::String dtName = requireScalarText(val, "h5create", "Datatype");
             dtype = parseMatlabDatatypeName(dtName.as_ref(), "h5create");
-        } else if (eqIgnoreCase(key.as_ref(), "ChunkSize")) {
+        } else if (key.equals_ignore_ascii_case("ChunkSize")) {
             if (!val.isNumeric() || val.numel() != rank) {
                 throwH5Error("h5create", "ChunkSize must be a numeric vector matching dataset rank", "badChunkSize");
             }
@@ -123,7 +123,7 @@ void builtin_h5create(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef
                 }
             }
             hasChunk = true;
-        } else if (eqIgnoreCase(key.as_ref(), "Deflate")) {
+        } else if (key.equals_ignore_ascii_case("Deflate")) {
             if (!val.isNumeric() || val.numel() != 1u) {
                 throwH5Error("h5create", "Deflate must be a scalar integer in 0..9", "badDeflate");
             }
@@ -133,17 +133,17 @@ void builtin_h5create(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef
             }
             hasDeflate = true;
             deflateLevel = keel::as<keel::u32>(lv);
-        } else if (eqIgnoreCase(key.as_ref(), "Shuffle")) {
+        } else if (key.equals_ignore_ascii_case("Shuffle")) {
             if ((!val.isLogical() && !val.isNumeric()) || val.numel() != 1u) {
                 throwH5Error("h5create", "Shuffle must be a logical or numeric scalar", "badShuffle");
             }
             useShuffle = val.isLogical() ? val.toBool() : (val.toScalar() != 0.0);
-        } else if (eqIgnoreCase(key.as_ref(), "Fletcher32")) {
+        } else if (key.equals_ignore_ascii_case("Fletcher32")) {
             if ((!val.isLogical() && !val.isNumeric()) || val.numel() != 1u) {
                 throwH5Error("h5create", "Fletcher32 must be a logical or numeric scalar", "badFletcher32");
             }
             useFletcher32 = val.isLogical() ? val.toBool() : (val.toScalar() != 0.0);
-        } else if (eqIgnoreCase(key.as_ref(), "CustomFilterID")) {
+        } else if (key.equals_ignore_ascii_case("CustomFilterID")) {
             if (!val.isNumeric() || val.numel() != 1u) {
                 throwH5Error("h5create", "CustomFilterID must be a positive integer scalar", "badCustomFilterID");
             }
@@ -154,7 +154,7 @@ void builtin_h5create(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef
             }
             hasCustomFilterId = true;
             customFilterId = keel::as<keel::u16>(fid);
-        } else if (eqIgnoreCase(key.as_ref(), "CustomFilterParameters")) {
+        } else if (key.equals_ignore_ascii_case("CustomFilterParameters")) {
             if (!val.isNumeric()) {
                 throwH5Error("h5create", "CustomFilterParameters must be numeric", "badCustomFilterParameters");
             }
@@ -171,18 +171,18 @@ void builtin_h5create(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef
                 }
                 customFilterCd.push_back(keel::as<keel::u32>(pv));
             }
-        } else if (eqIgnoreCase(key.as_ref(), "SZIPEncodingMethod")) {
+        } else if (key.equals_ignore_ascii_case("SZIPEncodingMethod")) {
             const keel::String sm = requireScalarText(val, "h5create", "SZIPEncodingMethod");
-            if (eqIgnoreCase(sm.as_ref(), "entropy")) {
+            if (sm.equals_ignore_ascii_case("entropy")) {
                 szipOptionMask = 4u; // H5_SZIP_EC_OPTION_MASK
-            } else if (eqIgnoreCase(sm.as_ref(), "nearestneighbor")) {
+            } else if (sm.equals_ignore_ascii_case("nearestneighbor")) {
                 szipOptionMask = 32u; // H5_SZIP_NN_OPTION_MASK
             } else {
                 throwH5Error("h5create", "SZIPEncodingMethod must be 'entropy' or 'nearestneighbor'",
                              "badSZIPEncodingMethod");
             }
             hasSzipMethod = true;
-        } else if (eqIgnoreCase(key.as_ref(), "SZIPPixelsPerBlock")) {
+        } else if (key.equals_ignore_ascii_case("SZIPPixelsPerBlock")) {
             if (!val.isNumeric() || val.numel() != 1u) {
                 throwH5Error("h5create", "SZIPPixelsPerBlock must be an even integer in 2..32", "badSZIPPixelsPerBlock");
             }
@@ -193,13 +193,13 @@ void builtin_h5create(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef
             }
             hasSzipPpb = true;
             szipPixelsPerBlock = ip;
-        } else if (eqIgnoreCase(key.as_ref(), "FillValue")) {
+        } else if (key.equals_ignore_ascii_case("FillValue")) {
             hasFill = true;
             fillValPtr = &val;
-        } else if (eqIgnoreCase(key.as_ref(), "TextEncoding")) {
+        } else if (key.equals_ignore_ascii_case("TextEncoding")) {
             const keel::String enc = requireScalarText(val, "h5create", "TextEncoding");
-            textEnc = eqIgnoreCase(enc.as_ref(), "system") ? keel::hdf5::CharEncoding::Ascii
-                                                           : keel::hdf5::CharEncoding::Utf8;
+            textEnc = enc.equals_ignore_ascii_case("system") ? keel::hdf5::CharEncoding::Ascii
+                                                             : keel::hdf5::CharEncoding::Utf8;
         } else {
             throwH5Error("h5create", keel::format("unknown parameter '{}'", key.as_ref()), "unknownOption");
         }
@@ -564,7 +564,7 @@ void builtin_h5readatt(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRe
     }
     if (args.size() == 5u) {
         const keel::String key = requireScalarText(args[3], "h5readatt", "option");
-        if (!eqIgnoreCase(key.as_ref(), "TextEncoding")) {
+        if (!key.equals_ignore_ascii_case("TextEncoding")) {
             throwH5Error("h5readatt", keel::format("unknown parameter '{}'", key.as_ref()), "unknownOption");
         }
         (void)requireScalarText(args[4], "h5readatt", "TextEncoding");
@@ -729,12 +729,12 @@ void builtin_h5writeatt(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayR
     keel::hdf5::CharEncoding textEnc = keel::hdf5::CharEncoding::Utf8;
     if (args.size() == 6u) {
         const keel::String key = requireScalarText(args[4], "h5writeatt", "option");
-        if (!eqIgnoreCase(key.as_ref(), "TextEncoding")) {
+        if (!key.equals_ignore_ascii_case("TextEncoding")) {
             throwH5Error("h5writeatt", keel::format("unknown parameter '{}'", key.as_ref()), "unknownOption");
         }
         const keel::String enc = requireScalarText(args[5], "h5writeatt", "TextEncoding");
-        textEnc = eqIgnoreCase(enc.as_ref(), "system") ? keel::hdf5::CharEncoding::Ascii
-                                                       : keel::hdf5::CharEncoding::Utf8;
+        textEnc = enc.equals_ignore_ascii_case("system") ? keel::hdf5::CharEncoding::Ascii
+                                                         : keel::hdf5::CharEncoding::Utf8;
     }
 
     keel::hdf5::File f = openHdf5ReadWrite(ctx, filename.as_ref(), "h5writeatt");
