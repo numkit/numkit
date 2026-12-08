@@ -85,11 +85,12 @@ void runMatmulMulSumDimImpl(const T *A, const T *B, const T *C, T *out,
                 for (keel::usize bi = b0; bi < b1; ++bi) {
                     const keel::usize r0   = bi * kRowBlk;
                     const keel::usize blkM = keel::min<keel::usize>(kRowBlk, M - r0);
-                    ops::gemm<T>(ops::MatrixTranspose::NoTrans, ops::MatrixTranspose::NoTrans,
-                                 blkM, N, K,
-                                 makeS(1.0), A + r0, M,
-                                 B, K,
-                                 makeS(0.0), panel.data(), blkM);
+                    keel::linalg::blas::gemm<T>(keel::linalg::MatrixTranspose::NoTrans,
+                                                keel::linalg::MatrixTranspose::NoTrans,
+                                                blkM, N, K,
+                                                makeS(1.0), A + r0, M,
+                                                B, K,
+                                                makeS(0.0), panel.data(), blkM);
                     if constexpr (keel::IsSame<T, keel::c64>) {
                         keel::mem_zero(out + r0, blkM * sizeof(keel::c64));
                         for (keel::usize j = 0u; j < N; ++j)
@@ -124,11 +125,12 @@ void runMatmulMulSumDimImpl(const T *A, const T *B, const T *C, T *out,
             for (keel::usize bi = b0; bi < b1; ++bi) {
                 const keel::usize c0   = bi * kColBlk;
                 const keel::usize blkN = keel::min<keel::usize>(kColBlk, N - c0);
-                ops::gemm<T>(ops::MatrixTranspose::NoTrans, ops::MatrixTranspose::NoTrans,
-                             M, blkN, K,
-                             makeS(1.0), A, M,
-                             B + c0 * K, K,
-                             makeS(0.0), panel.data(), M);
+                keel::linalg::blas::gemm<T>(keel::linalg::MatrixTranspose::NoTrans,
+                                            keel::linalg::MatrixTranspose::NoTrans,
+                                            M, blkN, K,
+                                            makeS(1.0), A, M,
+                                            B + c0 * K, K,
+                                            makeS(0.0), panel.data(), M);
                 for (keel::usize j = 0u; j < blkN; ++j) {
 #if defined(__clang__)
 #pragma clang fp contract(off)

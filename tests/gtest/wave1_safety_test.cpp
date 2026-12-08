@@ -10,7 +10,7 @@
 #include <keel/thread_pool.h>
 #include "dual_engine_fixture.hpp"
 
-#include <numkit/ops/blas.hpp>
+#include <keel/linalg/blas3.h>
 #include <numkit/sys/deflate.hpp>
 #include <numkit/ops/matlab_mt19937.hpp>
 #include <numkit/ops/rng.hpp>
@@ -177,9 +177,9 @@ TEST(Wave1OpsSafetyTest, GemmTailPanelAndTransposes)
     std::vector<double> A(static_cast<keel::usize>(M * K), 1.0);
     std::vector<double> B(static_cast<keel::usize>(K * N), 2.0);
     std::vector<double> C(static_cast<keel::usize>(M * N), 0.0);
-    numkit::ops::gemm(numkit::ops::MatrixTranspose::NoTrans,
-                      numkit::ops::MatrixTranspose::NoTrans,
-                      M, N, K, 1.0, A.data(), M, B.data(), K, 0.0, C.data(), M);
+    keel::linalg::blas::gemm(keel::linalg::MatrixTranspose::NoTrans,
+                             keel::linalg::MatrixTranspose::NoTrans,
+                             M, N, K, 1.0, A.data(), M, B.data(), K, 0.0, C.data(), M);
     EXPECT_DOUBLE_EQ(C[0], 520.0);
     EXPECT_DOUBLE_EQ(C[static_cast<keel::usize>(M * N - 1)], 520.0);
 
@@ -188,9 +188,9 @@ TEST(Wave1OpsSafetyTest, GemmTailPanelAndTransposes)
     double At[6] = {1, 2, 3, 4, 5, 6};
     double Bt[4] = {1, 0, 2, 1}; // [1 2; 0 1], so B^T is [1 0; 2 1]
     double Ct[6] = {0};
-    numkit::ops::gemm(numkit::ops::MatrixTranspose::Trans,
-                      numkit::ops::MatrixTranspose::Trans,
-                      3, 2, 2, 1.0, At, 2, Bt, 2, 0.0, Ct, 3);
+    keel::linalg::blas::gemm(keel::linalg::MatrixTranspose::Trans,
+                             keel::linalg::MatrixTranspose::Trans,
+                             3, 2, 2, 1.0, At, 2, Bt, 2, 0.0, Ct, 3);
     // Row 0 of A^T is [1, 2]; B^T cols are [1;2] and [0;1] -> [5, 2]
     EXPECT_DOUBLE_EQ(Ct[0], 5.0);
     EXPECT_DOUBLE_EQ(Ct[3], 2.0);
@@ -198,9 +198,9 @@ TEST(Wave1OpsSafetyTest, GemmTailPanelAndTransposes)
     // Complex ConjTrans: A^H * A for A = [1+2i] -> (1-2i)*(1+2i) = 5 + 0i
     keel::c64 zA[1] = {{1.0, 2.0}};
     keel::c64 zC[1] = {{0.0, 0.0}};
-    numkit::ops::gemm(numkit::ops::MatrixTranspose::ConjTrans,
-                      numkit::ops::MatrixTranspose::NoTrans,
-                      1, 1, 1, {1.0, 0.0}, zA, 1, zA, 1, {0.0, 0.0}, zC, 1);
+    keel::linalg::blas::gemm(keel::linalg::MatrixTranspose::ConjTrans,
+                             keel::linalg::MatrixTranspose::NoTrans,
+                             1, 1, 1, {1.0, 0.0}, zA, 1, zA, 1, {0.0, 0.0}, zC, 1);
     EXPECT_DOUBLE_EQ(zC[0].real(), 5.0);
     EXPECT_DOUBLE_EQ(zC[0].imag(), 0.0);
 }
