@@ -98,9 +98,9 @@ void builtin_rand(keel::ArrayRef<Value> args, keel::usize /*nargout*/, keel::Mut
             return;
         }
         if (flag == "twister") {
-            keel::u32 mt[ops::MatlabMT19937::STATE_SIZE];
+            keel::u32 mt[keel::random::Mt19937::kStateSize];
             keel::i32 idx = 0;
-            rngRef.engine().getState(mt, idx);
+            rngRef.getTwisterState(mt, idx);
             auto st = Value::matrix(625, 1, ValueType::UINT32, ctx.engine->allocator());
             keel::u32 *d = st.uint32DataMut();
             for (keel::usize i = 0; i < 624; ++i) d[i] = mt[i];
@@ -159,7 +159,7 @@ void builtin_rand(keel::ArrayRef<Value> args, keel::usize /*nargout*/, keel::Mut
             if (dimArgs[1].numel() == 625) {
                 keel::ArenaTemp scratch = keel::get_scratch(mr);
                 const keel::ArrayRef<keel::f64> sv = dimArgs[1].viewDouble(scratch);
-                keel::u32 mt[ops::MatlabMT19937::STATE_SIZE];
+                keel::u32 mt[keel::random::Mt19937::kStateSize];
                 for (keel::usize i = 0; i < 624; ++i)
                     mt[i] = keel::as<keel::u32>(sv[i]);
                 const keel::f64 idxD = sv[624];

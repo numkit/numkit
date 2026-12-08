@@ -11,8 +11,8 @@
 #include "dual_engine_fixture.hpp"
 
 #include <keel/linalg/blas3.h>
+#include <keel/random.h>
 #include <numkit/sys/deflate.hpp>
-#include <numkit/ops/matlab_mt19937.hpp>
 #include <numkit/ops/rng.hpp>
 #include <numkit/pkg/package_manager.hpp>
 #include <numkit/sys/process.hpp>
@@ -224,11 +224,11 @@ TEST(Wave1OpsSafetyTest, ThreadPoolAlternatingWorkerSubsetRace)
 // 11. RNG state bounds & full-64-bit integer span safety
 TEST(Wave1OpsSafetyTest, RngCorruptStateAndWideUniformIntSafe)
 {
-    numkit::ops::MatlabMT19937 mt;
-    keel::u32 allZero[624] = {0};
-    mt.setState(allZero, -42); // negative index + all-zero state
-    keel::u32 u = mt.genUint32();
-    double r = mt.genRes53();
+    numkit::ops::RngContext ctx0;
+    keel::u32 allZero[keel::random::Mt19937::kStateSize] = {0};
+    ctx0.setLegacyTwisterRandState(allZero, -42); // negative index + all-zero state
+    keel::u32 u = ctx0();
+    double r = ctx0.genRes53();
     (void)u;
     EXPECT_GE(r, 0.0);
     EXPECT_LT(r, 1.0);
