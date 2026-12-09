@@ -5,6 +5,7 @@
 #include <keel/format.h>
 #include <keel/ref.h>
 #include <keel/string.h>
+#include <keel/utf8.h>
 #include <numkit/core/ast.hpp>
 #include <numkit/value/error.hpp>
 #include <numkit/core/lexer.hpp>
@@ -124,5 +125,70 @@ private:
     // — Lookahead для function def —
     bool probeHasOutputSignature() const;
 };
+
+// Returns true and fills `name` with the PRIMARY function's identifier if
+// `src` is a function file (first non-comment, non-blank construct is a
+// function definition). Returns false for scripts.
+inline bool primaryFunctionOfFile(keel::StringRef src, keel::String &name)
+{
+    keel::String line;
+    bool haveFirst = false;
+    keel::usize i = 0;
+    const keel::usize n = src.size();
+    auto trimInPlace = [](keel::String &s) {
+        keel::StringRef tr = s.trim();
+        s.assign(tr);
+    };
+    while (i < n && !haveFirst) {
+        line.clear();
+        while (i < n && src[i] != '\n') line.push_back(src[i++]);
+        if (i < n) ++i;
+        while (!line.empty() && (line.back() == '\r')) line.pop_back();
+        keel::usize pct = line.find('%');
+        if (pct != keel::kInvalidIndex) line.resize(pct);
+        trimInPlace(line);
+        if (line.empty()) continue;
+        if (line.starts_with("function")
+            && (line.size() == 8 || keel::is_ascii_space(line[8]))) {
+            haveFirst = true;
+            while (line.ends_with("...") && i < n) {
+                line.resize(line.size() - 3);
+                keel::String more;
+                while (i < n && src[i] != '\n') more.push_back(src[i++]);
+                if (i < n) ++i;
+                keel::usize p = more.find('%');
+                if (p != keel::kInvalidIndex) more.resize(p);
+                line.append(more.trim());
+            }
+        } else {
+            return false;
+        }
+    }
+    if (!haveFirst)
+        return false;
+
+    keel::usize eq = line.find('=');
+    keel::usize namePos = keel::kInvalidIndex;
+    if (eq != keel::kInvalidIndex) {
+        keel::usize lp = line.find('(');
+        if (lp != keel::kInvalidIndex && lp < eq) eq = keel::kInvalidIndex;
+    }
+    if (eq != keel::kInvalidIndex) {
+        namePos = eq + 1;
+    } else {
+        namePos = 8;
+    }
+    while (namePos < line.size() && keel::is_ascii_space(line[namePos]))
+        ++namePos;
+    if (namePos >= line.size()) return false;
+    if (!keel::is_ascii_alpha(line[namePos]) && line[namePos] != '_')
+        return false;
+    keel::usize end = namePos;
+    while (end < line.size()
+           && (keel::is_ascii_alnum(line[end]) || line[end] == '_'))
+        ++end;
+    name.assign(line.substr(namePos, end - namePos));
+    return !name.empty();
+}
 
 } // namespace numkit

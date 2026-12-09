@@ -15,10 +15,24 @@
 #include <numkit/value/c_api_bridge.hpp>
 
 #include <keel/dynlib.h>
+#include <keel/sync.h>
 #include <exception>
 #include <numkit/value/error.hpp>
 
 namespace {
+
+using EngineInitHook = void (*)(numkit::Engine &);
+
+struct EngineInitHooks {
+    keel::Mutex mu;
+    keel::Array<EngineInitHook> hooks;
+};
+
+EngineInitHooks &engineInitHooks()
+{
+    static EngineInitHooks state;
+    return state;
+}
 
 keel::String currentLibraryDir()
 {
@@ -54,6 +68,15 @@ struct numkit_engine_ctx_s {
         }
         if (auto envPath = keel::env_get("NUMKIT_MODULE_PATH")) {
             if (!envPath->empty()) engine.pluginLoader().addSearchPath(*envPath);
+        }
+        auto &hookState = engineInitHooks();
+        keel::Array<EngineInitHook> hooksCopy;
+        {
+            keel::LockGuard lock(hookState.mu);
+            hooksCopy = hookState.hooks.clone();
+        }
+        for (EngineInitHook hook : hooksCopy) {
+            if (hook) hook(engine);
         }
     }
 
@@ -502,6 +525,16 @@ uint64_t numkit_engine_get_timeout_ms(const numkit_engine_ctx *ctx)
 } // extern "C"
 
 namespace numkit::c_abi {
-Engine *unwrapEngine(numkit_engine_ctx *ctx) noexcept { return ctx ? &ctx->engine : nullptr; }
-const Engine *unwrapEngineConst(const numkit_engine_ctx *ctx) noexcept { return ctx ? &ctx->engine : nullptr; }
+NUMKIT_ENGINE_API Engine *unwrapEngine(numkit_engine_ctx *ctx) noexcept { return ctx ? &ctx->engine : nullptr; }
+NUMKIT_ENGINE_API const Engine *unwrapEngineConst(const numkit_engine_ctx *ctx) noexcept { return ctx ? &ctx->engine : nullptr; }
+NUMKIT_ENGINE_API void registerEngineInitHook(void (*hook)(Engine &))
+{
+    if (!hook) return;
+    auto &hookState = engineInitHooks();
+    keel::LockGuard lock(hookState.mu);
+    for (auto existing : hookState.hooks) {
+        if (existing == hook) return;
+    }
+    hookState.hooks.push_back(hook);
+}
 } // namespace numkit::c_abi

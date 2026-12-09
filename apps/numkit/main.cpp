@@ -21,17 +21,15 @@
 #include <numkit/core/engine.hpp>
 #include <numkit/core/lexer.hpp>
 #include <numkit/core/parser.hpp>
+#ifdef NUMKIT_CLI_WITH_IDE_WORKER
 #include <numkit/ide/ide_session.hpp>
-#include <numkit/runtime/function_file.hpp>
+#endif
 #include <numkit/sys/env.hpp>
 #include <numkit/pkg/package_manager.hpp>
 #include <numkit/core/build_info.hpp>
 #ifdef NUMKIT_CLI_WITH_JIT
 #include <numkit/codegen/jit.hpp>
 #endif
-
-#include <cstdio>
-#include <cstdlib>
 
 namespace {
 
@@ -230,7 +228,7 @@ int runScript(keel::StringRef path)
     engine.popScriptOrigin();
 
     keel::String primaryFn;
-    if (numkit::runtime::primaryFunctionOfFile(src, primaryFn)) {
+    if (numkit::primaryFunctionOfFile(src, primaryFn)) {
         keel::String callCode = keel::format("{};", primaryFn);
         auto r2 = engine.evalSafe(callCode);
         if (!r2.ok) {
@@ -244,20 +242,19 @@ int runScript(keel::StringRef path)
 bool readStdinLine(keel::String &line)
 {
     line.clear();
-    char buf[512];
+    keel::u8 ch = 0;
     bool any = false;
-    while (std::fgets(buf, sizeof(buf), stdin) != nullptr) {
-        any = true;
-        keel::usize len = keel::StringRef(buf).size();
-        bool hasNewline = (len > 0 && buf[len - 1] == '\n');
-        if (hasNewline) {
-            --len;
-            if (len > 0 && buf[len - 1] == '\r')
-                --len;
-        }
-        line.append(keel::StringRef(buf, len));
-        if (hasNewline)
+    while (true) {
+        auto r = keel::stdin_read(keel::MutArrayRef<keel::u8>(&ch, 1));
+        if (!r.is_ok() || r.value() == 0)
             break;
+        any = true;
+        if (ch == '\n') {
+            if (!line.empty() && line.back() == '\r')
+                line.pop_back();
+            break;
+        }
+        line.push_back(keel::as<char>(ch));
     }
     return any;
 }
@@ -276,11 +273,10 @@ int runRepl()
     keel::String line;
     while (true) {
         const char *prompt = accum.empty() ? ">> " : "... ";
-        std::fwrite(prompt, 1, keel::StringRef(prompt).size(), stdout);
-        std::fflush(stdout);
+        (void)keel::stdout_write(prompt);
+        (void)keel::stdout_flush();
         if (!readStdinLine(line)) {
             if (gSigIntSeen.exchange(false, keel::MemoryOrder::AcqRel)) {
-                std::clearerr(stdin);
                 engine.clearCancel();
                 accum.clear();
                 keel::print("\n");
@@ -559,6 +555,7 @@ int main(int argc, char **argv)
     }
 
     if (!ideEndpoint.empty()) {
+#ifdef NUMKIT_CLI_WITH_IDE_WORKER
         keel::ipc::ChannelOptions opts{};
         opts.magic = numkit::ide::kIdeMagic;
         opts.connect_timeout_ms = 10000u;
@@ -571,6 +568,10 @@ int main(int argc, char **argv)
         numkit::ide::IdeSession session;
         maybeAttachCliJit(session.engine());
         return session.runBlocking(ch.value());
+#else
+        keel::eprint("numkit: --ide-connect is disabled in this build (built without ide_worker)\n");
+        return 1;
+#endif
     }
 
     if (!evalCode.empty())

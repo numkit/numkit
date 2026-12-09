@@ -1,7 +1,7 @@
 #include <keel/ref.h>
 #include <keel/math.h>
 #include <gtest/gtest.h>
-#include <numkit/builtin/lang.hpp>
+#include <numkit/core/lang.hpp>
 #include <numkit/core/standard_library.hpp>
 #include <numkit/core/engine.hpp>
 #include <algorithm>
@@ -38,41 +38,41 @@ TEST_F(LangTest, KeywordsAndVarNames) {
 
 TEST_F(LangTest, DirectCppLangAPI) {
     // Keywords
-    EXPECT_TRUE(builtin::iskeyword("for"));
-    EXPECT_TRUE(builtin::iskeyword("while"));
-    EXPECT_TRUE(builtin::iskeyword("function"));
-    EXPECT_FALSE(builtin::iskeyword("my_custom_var"));
+    EXPECT_TRUE(lang::iskeyword("for"));
+    EXPECT_TRUE(lang::iskeyword("while"));
+    EXPECT_TRUE(lang::iskeyword("function"));
+    EXPECT_FALSE(lang::iskeyword("my_custom_var"));
 
-    const auto &kwList = builtin::keywords();
+    const auto &kwList = lang::keywords();
     EXPECT_GT(kwList.size(), 15u);
     EXPECT_NE(std::find(kwList.begin(), kwList.end(), "for"), kwList.end());
 
     // iskeyword Span overload returning cell array
-    Value allKw = builtin::iskeyword(keel::ArrayRef<Value>{});
+    Value allKw = lang::iskeyword(keel::ArrayRef<Value>{});
     EXPECT_TRUE(allKw.isCell());
     EXPECT_EQ(allKw.numel(), kwList.size());
 
     // Variable names
-    EXPECT_TRUE(builtin::isvarname("valid_var_123"));
-    EXPECT_TRUE(builtin::isvarname("A"));
-    EXPECT_FALSE(builtin::isvarname("123_invalid"));
-    EXPECT_FALSE(builtin::isvarname(""));
-    EXPECT_FALSE(builtin::isvarname("invalid-dash"));
-    EXPECT_FALSE(builtin::isvarname("for")); // keyword is not a valid var name
+    EXPECT_TRUE(lang::isvarname("valid_var_123"));
+    EXPECT_TRUE(lang::isvarname("A"));
+    EXPECT_FALSE(lang::isvarname("123_invalid"));
+    EXPECT_FALSE(lang::isvarname(""));
+    EXPECT_FALSE(lang::isvarname("invalid-dash"));
+    EXPECT_FALSE(lang::isvarname("for")); // keyword is not a valid var name
 
     // isvarname Value overload
-    EXPECT_TRUE(builtin::isvarname(Value::fromString("validName")).toBool());
-    EXPECT_FALSE(builtin::isvarname(Value::scalar(123.0)).toBool());
+    EXPECT_TRUE(lang::isvarname(Value::fromString("validName")).toBool());
+    EXPECT_FALSE(lang::isvarname(Value::scalar(123.0)).toBool());
 
     // Environment variables
-    builtin::setenv("NUMKIT_CPP_API_TEST", "active_42");
-    EXPECT_EQ(builtin::getenv("NUMKIT_CPP_API_TEST"), "active_42");
+    lang::setenv("NUMKIT_CPP_API_TEST", "active_42");
+    EXPECT_EQ(lang::getenv("NUMKIT_CPP_API_TEST"), "active_42");
 
-    Value envVal = builtin::getenv(Value::fromString("NUMKIT_CPP_API_TEST"));
+    Value envVal = lang::getenv(Value::fromString("NUMKIT_CPP_API_TEST"));
     EXPECT_EQ(envVal.toString(), "active_42");
 
-    builtin::setenv("NUMKIT_CPP_API_TEST", "");
-    EXPECT_EQ(builtin::getenv("NUMKIT_CPP_API_TEST"), "");
+    lang::setenv("NUMKIT_CPP_API_TEST", "");
+    EXPECT_EQ(lang::getenv("NUMKIT_CPP_API_TEST"), "");
 }
 
 TEST_F(LangTest, DualEngineEmptyTransposeAndLogicalFalseAssign) {

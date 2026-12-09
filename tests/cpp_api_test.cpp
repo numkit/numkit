@@ -1,5 +1,5 @@
-// Direct C++20 API tests for <numkit/numkit.hpp>, <numkit/io/...>, and <numkit/runtime/...>
-// verifying engine creation, nargout-free multi-output IO, and Value/builtin C++ surfaces.
+// Direct C++20 API tests for <numkit/numkit.hpp>, <numkit/io.hpp>, and <numkit/value/text_format.hpp>
+// verifying engine creation, nargout-free multi-output IO, and Value/module C++ surfaces.
 
 #include <gtest/gtest.h>
 
@@ -7,17 +7,12 @@
 #include <keel/hash_map.h>
 #include <keel/smart_ptr.h>
 #include <keel/string.h>
-#include <numkit/io/file_io/fileio.hpp>
-#include <numkit/io/paths/paths.hpp>
-#include <numkit/io/text/csv.hpp>
-#include <numkit/io/text/extras.hpp>
+#include <numkit/io.hpp>
 #include <numkit/numkit.hpp>
-#include <numkit/runtime/saveload.hpp>
 #include <numkit/sys/vfs.hpp>
+#include <numkit/value/text_format.hpp>
 
-namespace nb = numkit::builtin;
 namespace ni = numkit::io;
-namespace nr = numkit::runtime;
 using numkit::Value;
 using numkit::ValueType;
 
@@ -52,13 +47,13 @@ TEST(NumkitCppApiTest, StandardEngineAndFormattedIo)
     EXPECT_DOUBLE_EQ(res.toScalar(), 60.0);
 
     Value spArgs[1] = {Value::scalar(7.0)};
-    const Value spOut = nb::sprintf(Value::fromString("n=%d"), keel::ArrayRef<Value>(spArgs, 1));
+    const Value spOut = numkit::sprintfValue(Value::fromString("n=%d"), keel::ArrayRef<Value>(spArgs, 1));
     EXPECT_EQ(spOut.toString(), "n=7");
 
     // nargout-free multi-output sscanf: 2-slot MutArrayRef populates [A, count].
     Value scArgs[2] = {Value::fromString("12 34 56"), Value::fromString("%d")};
     Value scOuts[2];
-    nb::sscanf(keel::ArrayRef<Value>(scArgs, 2), keel::MutArrayRef<Value>(scOuts, 2));
+    numkit::sscanf(keel::ArrayRef<Value>(scArgs, 2), keel::MutArrayRef<Value>(scOuts, 2));
     EXPECT_EQ(scOuts[0].numel(), 3u);
     EXPECT_DOUBLE_EQ(scOuts[0](1), 34.0);
     EXPECT_DOUBLE_EQ(scOuts[1].toScalar(), 3.0);
@@ -79,7 +74,7 @@ TEST(NumkitCppApiTest, PureTextAndPathHelpers)
     const Value full = ni::fullfile(keel::ArrayRef<keel::StringRef>(parts, 3));
     EXPECT_NE(full.toString().find("gamma.txt"), keel::kInvalidIndex);
 
-    const auto [folder, name, ext] = ni::fileparts("dir/sub/sample.csv");
+    const auto [folder, name, ext] = ni::fileparts<3>("dir/sub/sample.csv");
     EXPECT_EQ(name.toString(), "sample");
     EXPECT_EQ(ext.toString(), ".csv");
     EXPECT_FALSE(folder.toString().empty());
@@ -93,48 +88,44 @@ TEST(NumkitCppApiTest, NargoutFreeFileIoAndSaveLoad)
 
     auto &fs = engine->fsContext();
 
-    // Write and read back binary bytes via nargout-free io::fopen/fwrite/fread/fclose.
-    Value openW[2] = {Value::fromString("memtest:/bin.dat"), Value::fromString("wb")};
+    // Write and read back binary bytes via numkit::io::{fopen,fwrite,fread,fclose}.
+    Value openOptsW[1] = {Value::fromString("wb")};
     Value fidOut[1];
-    ni::fopen(fs, keel::ArrayRef<Value>(openW, 2), keel::MutArrayRef<Value>(fidOut, 1), engine->allocator());
+    ni::fopen(Value::fromString("memtest:/bin.dat"), keel::ArrayRef<Value>(openOptsW, 1), &fs,
+              keel::MutArrayRef<Value>(fidOut, 1), engine->allocator());
     ASSERT_GE(fidOut[0].toScalar(), 0.0);
 
     Value payload = Value::matrix(1u, 3u, ValueType::UINT8, engine->allocator());
     payload.uint8DataMut()[0] = 10u;
     payload.uint8DataMut()[1] = 20u;
     payload.uint8DataMut()[2] = 30u;
-    Value wrArgs[3] = {fidOut[0], payload, Value::fromString("uint8")};
-    Value wrOut[1];
-    ni::fwrite(fs, keel::ArrayRef<Value>(wrArgs, 3), keel::MutArrayRef<Value>(wrOut, 1), engine->allocator());
-    EXPECT_DOUBLE_EQ(wrOut[0].toScalar(), 3.0);
+    Value wrOpts[1] = {Value::fromString("uint8")};
+    Value wrCount = ni::fwrite(fidOut[0], payload, keel::ArrayRef<Value>(wrOpts, 1), &fs, engine->allocator());
+    EXPECT_DOUBLE_EQ(wrCount.toScalar(), 3.0);
 
-    ni::fclose(fs, keel::ArrayRef<Value>(fidOut, 1), keel::MutArrayRef<Value>(wrOut, 1), engine->allocator());
+    (void)ni::fclose(fidOut[0], &fs, engine->allocator());
 
-    Value openR[2] = {Value::fromString("memtest:/bin.dat"), Value::fromString("rb")};
-    ni::fopen(fs, keel::ArrayRef<Value>(openR, 2), keel::MutArrayRef<Value>(fidOut, 1), engine->allocator());
+    Value openOptsR[1] = {Value::fromString("rb")};
+    ni::fopen(Value::fromString("memtest:/bin.dat"), keel::ArrayRef<Value>(openOptsR, 1), &fs,
+              keel::MutArrayRef<Value>(fidOut, 1), engine->allocator());
     ASSERT_GE(fidOut[0].toScalar(), 0.0);
 
-    Value rdArgs[3] = {fidOut[0], Value::scalar(3.0), Value::fromString("uint8=>double")};
+    Value rdOpts[2] = {Value::scalar(3.0), Value::fromString("uint8=>double")};
     Value rdOuts[2];
-    ni::fread(fs, keel::ArrayRef<Value>(rdArgs, 3), keel::MutArrayRef<Value>(rdOuts, 2), engine->allocator());
+    ni::fread(fidOut[0], keel::ArrayRef<Value>(rdOpts, 2), &fs,
+              keel::MutArrayRef<Value>(rdOuts, 2), engine->allocator());
     EXPECT_EQ(rdOuts[0].numel(), 3u);
     EXPECT_DOUBLE_EQ(rdOuts[0](1), 20.0);
     EXPECT_DOUBLE_EQ(rdOuts[1].toScalar(), 3.0);
 
-    ni::fclose(fs, keel::ArrayRef<Value>(fidOut, 1), keel::MutArrayRef<Value>(wrOut, 1), engine->allocator());
+    (void)ni::fclose(fidOut[0], &fs, engine->allocator());
 
-    // Save + load (empty outs = workspace assign, 1-slot outs = return struct).
-    (void)engine->eval("savedVar = 123.5;");
-    Value svArgs[2] = {Value::fromString("memtest:/ws.mat"), Value::fromString("savedVar")};
-    nr::save(*engine, engine->workspaceEnv(), keel::ArrayRef<Value>(svArgs, 2));
+    // Save + load via numkit::io::saveMat / loadMat
+    Value vars = Value::structure(engine->allocator());
+    vars.field("savedVar") = Value::scalar(123.5, engine->allocator());
+    ni::saveMat(vars, "memtest:/ws.mat", 5, false, false, &fs, engine->allocator());
 
-    Value ldArgs[1] = {Value::fromString("memtest:/ws.mat")};
-    Value ldOut[1];
-    nr::load(*engine, engine->workspaceEnv(), keel::ArrayRef<Value>(ldArgs, 1), keel::MutArrayRef<Value>(ldOut, 1));
-    EXPECT_TRUE(ldOut[0].isStruct());
-    EXPECT_DOUBLE_EQ(ldOut[0].field("savedVar").toScalar(), 123.5);
-
-    (void)engine->eval("clear savedVar;");
-    nr::load(*engine, engine->workspaceEnv(), keel::ArrayRef<Value>(ldArgs, 1), keel::MutArrayRef<Value>{});
-    EXPECT_DOUBLE_EQ(engine->eval("savedVar").toScalar(), 123.5);
+    const Value loaded = ni::loadMat("memtest:/ws.mat", {}, &fs, engine->allocator());
+    EXPECT_TRUE(loaded.isStruct());
+    EXPECT_DOUBLE_EQ(loaded.field("savedVar").toScalar(), 123.5);
 }

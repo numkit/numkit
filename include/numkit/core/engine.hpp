@@ -5,6 +5,7 @@
 #include <keel/atomic.h>
 #include <keel/core.h>
 #include <keel/function.h>
+#include <keel/function_ref.h>
 #include <keel/hash_map.h>
 #include <keel/memory.h>
 #include <keel/ref.h>
@@ -60,6 +61,11 @@ public:
 
     void registerBinaryOp(keel::StringRef op, BinaryOpFunc func);
     void registerUnaryOp(keel::StringRef op, UnaryOpFunc func);
+    void registerBinaryOpFn(keel::StringRef op, BinaryOpFn fn) override;
+    void registerUnaryOpFn(keel::StringRef op, UnaryOpFn fn) override;
+    void registerGemmFastPaths(MtimesTransposedFn transFn, MtimesAccumulateFn accFn) override;
+    Value callMtimesTransposed(const Value &a, keel::u8 trA, const Value &b, keel::u8 trB, keel::Allocator *mr) const;
+    Value callMtimesAccumulate(Value &acc, bool isAdd, const Value &a, keel::u8 trA, const Value &b, keel::u8 trB, keel::Allocator *mr) const;
 
     // Register a stateless builtin function pointer. Two forms:
     //   1-arg: registers in core (flat namespace, no prefix). The full
@@ -133,7 +139,7 @@ public:
     // parses and registers each top-level CLASSDEF_DEF via registerClassDef —
     // the identical call the compiler makes for a classdef statement — and
     // retains the text for the same post-clear replay.
-    void registerBuiltinClassSource(keel::StringRef src);
+    void registerBuiltinClassSource(keel::StringRef src) override;
     // Replay every retained startup registration (m-source functions +
     // classdefs). Parser/registry work only — no VM run — so it is safe to
     // call from inside the `clear` external while a chunk is executing.
@@ -526,7 +532,7 @@ public:
     void checkCancelledNow() const;
 
     keel::Array<keel::String> workspaceVarNames() const;
-    void outputText(keel::StringRef s);
+    void outputText(keel::StringRef s) override;
 
     PluginLoader &pluginLoader();
     const PluginLoader &pluginLoader() const;
@@ -779,6 +785,16 @@ public:
     void setEnvVar(keel::StringRef name, keel::StringRef val);
     keel::String getEnvVar(keel::StringRef name) const;
 
+    // PluginContext host hooks (env, stdout, help, VFS).
+    FsContext *fsContextMutPtr() noexcept override { return &fsCtx_; }
+    void syncEnv(Environment *env) override;
+    void forEachEnvVar(Environment *env, keel::FunctionRef<void(keel::StringRef, const Value &)> fn) const override;
+    const Value *getEnvVar(Environment *env, keel::StringRef name) const override;
+    void setEnvVar(Environment *env, keel::StringRef name, Value val) override;
+    void registerHelpTopic(keel::StringRef category, keel::StringRef title,
+                           bool isToolbox, keel::ArrayRef<HelpItem> items) override;
+    const SessionState *sessionState() const noexcept { return session_.get(); }
+
     // Property accessor recursion guard (`get.Prop` / `set.Prop`)
     bool isPropAccessorActive(keel::StringRef accessorName) const;
     void pushPropAccessor(keel::StringRef accessorName);
@@ -920,6 +936,8 @@ private:
 
     keel::HashMap<keel::String, BinaryOpFunc> binaryOps_;
     keel::HashMap<keel::String, UnaryOpFunc> unaryOps_;
+    MtimesTransposedFn mtimesTransposedFn_ = nullptr;
+    MtimesAccumulateFn mtimesAccumulateFn_ = nullptr;
 
     // Encapsulated engine subsystem states (defined in src/core/engine_internal.hpp).
     keel::UniquePtr<FunctionRegistryState> funcReg_;

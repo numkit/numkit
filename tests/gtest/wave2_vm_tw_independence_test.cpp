@@ -10,8 +10,8 @@
 
 #include "dual_engine_fixture.hpp"
 
-#include "core/compiler/bytecode.hpp"
-#include "core/compiler/compiler.hpp"
+#include "compiler/bytecode.hpp"
+#include "compiler/compiler.hpp"
 
 #include <chrono>
 #include <filesystem>

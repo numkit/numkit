@@ -1,5 +1,7 @@
 #include <gtest/gtest.h>
-#include <numkit/builtin/ops.hpp>
+#include <numkit/linalg.hpp>
+#include <numkit/sys/datafun.hpp>
+#include <numkit/sys/ops.hpp>
 #include <numkit/core/standard_library.hpp>
 #include <numkit/core/engine.hpp>
 
@@ -35,22 +37,22 @@ TEST_F(OpsTest, DirectCppArithmeticAPI) {
     Value a = Value::scalar(10.0);
     Value b = Value::scalar(4.0);
 
-    EXPECT_DOUBLE_EQ(builtin::plus(a, b).toScalar(), 14.0);
-    EXPECT_DOUBLE_EQ(builtin::minus(a, b).toScalar(), 6.0);
-    EXPECT_DOUBLE_EQ(builtin::times(a, b).toScalar(), 40.0);
-    EXPECT_DOUBLE_EQ(builtin::rdivide(a, b).toScalar(), 2.5);
-    EXPECT_DOUBLE_EQ(builtin::ldivide(b, a).toScalar(), 2.5); // ldivide(4, 10) = 10 / 4
-    EXPECT_DOUBLE_EQ(builtin::mrdivide(a, b).toScalar(), 2.5);
-    EXPECT_DOUBLE_EQ(builtin::mldivide(b, a).toScalar(), 2.5);
-    EXPECT_DOUBLE_EQ(builtin::power(a, Value::scalar(2.0)).toScalar(), 100.0);
-    EXPECT_DOUBLE_EQ(builtin::mpower(a, Value::scalar(2.0)).toScalar(), 100.0);
-    EXPECT_DOUBLE_EQ(builtin::uplus(a).toScalar(), 10.0);
-    EXPECT_DOUBLE_EQ(builtin::uminus(a).toScalar(), -10.0);
+    EXPECT_DOUBLE_EQ(sys::plus(a, b).toScalar(), 14.0);
+    EXPECT_DOUBLE_EQ(sys::minus(a, b).toScalar(), 6.0);
+    EXPECT_DOUBLE_EQ(sys::times(a, b).toScalar(), 40.0);
+    EXPECT_DOUBLE_EQ(sys::rdivide(a, b).toScalar(), 2.5);
+    EXPECT_DOUBLE_EQ(sys::ldivide(b, a).toScalar(), 2.5); // ldivide(4, 10) = 10 / 4
+    EXPECT_DOUBLE_EQ(linalg::mrdivide(a, b).toScalar(), 2.5);
+    EXPECT_DOUBLE_EQ(linalg::mldivide(b, a).toScalar(), 2.5);
+    EXPECT_DOUBLE_EQ(sys::power(a, Value::scalar(2.0)).toScalar(), 100.0);
+    EXPECT_DOUBLE_EQ(linalg::mpower(a, Value::scalar(2.0)).toScalar(), 100.0);
+    EXPECT_DOUBLE_EQ(sys::uplus(a).toScalar(), 10.0);
+    EXPECT_DOUBLE_EQ(sys::uminus(a).toScalar(), -10.0);
 
     // Matrix multiplication
     Value matA = engine->eval("[1 2; 3 4];");
     Value matB = engine->eval("[2 0; 1 2];");
-    Value matC = builtin::mtimes(matA, matB);
+    Value matC = linalg::mtimes(matA, matB);
     EXPECT_EQ(matC.dims().rows(), 2u);
     EXPECT_EQ(matC.dims().cols(), 2u);
     EXPECT_DOUBLE_EQ(matC.elemAsDouble(0), 4.0);  // 1*2 + 2*1 = 4
@@ -59,7 +61,7 @@ TEST_F(OpsTest, DirectCppArithmeticAPI) {
     EXPECT_DOUBLE_EQ(matC.elemAsDouble(3), 8.0);  // 3*0 + 4*2 = 8
 
     // pagemtimes
-    Value pageC = builtin::pagemtimes(matA, matB);
+    Value pageC = linalg::pagemtimes(matA, matB);
     EXPECT_EQ(pageC.dims().rows(), 2u);
     EXPECT_EQ(pageC.dims().cols(), 2u);
     EXPECT_DOUBLE_EQ(pageC.elemAsDouble(0), 4.0);
@@ -69,30 +71,30 @@ TEST_F(OpsTest, DirectCppRelationalAPI) {
     Value s3 = Value::scalar(3.0);
     Value s5 = Value::scalar(5.0);
 
-    EXPECT_TRUE(builtin::eq(s5, s5).toBool());
-    EXPECT_FALSE(builtin::eq(s5, s3).toBool());
-    EXPECT_TRUE(builtin::ne(s5, s3).toBool());
-    EXPECT_FALSE(builtin::ne(s5, s5).toBool());
+    EXPECT_TRUE(sys::eq(s5, s5).toBool());
+    EXPECT_FALSE(sys::eq(s5, s3).toBool());
+    EXPECT_TRUE(sys::ne(s5, s3).toBool());
+    EXPECT_FALSE(sys::ne(s5, s5).toBool());
 
-    EXPECT_TRUE(builtin::lt(s3, s5).toBool());
-    EXPECT_FALSE(builtin::lt(s5, s3).toBool());
-    EXPECT_FALSE(builtin::lt(s5, s5).toBool());
+    EXPECT_TRUE(sys::lt(s3, s5).toBool());
+    EXPECT_FALSE(sys::lt(s5, s3).toBool());
+    EXPECT_FALSE(sys::lt(s5, s5).toBool());
 
-    EXPECT_TRUE(builtin::le(s3, s5).toBool());
-    EXPECT_TRUE(builtin::le(s5, s5).toBool());
-    EXPECT_FALSE(builtin::le(s5, s3).toBool());
+    EXPECT_TRUE(sys::le(s3, s5).toBool());
+    EXPECT_TRUE(sys::le(s5, s5).toBool());
+    EXPECT_FALSE(sys::le(s5, s3).toBool());
 
-    EXPECT_TRUE(builtin::gt(s5, s3).toBool());
-    EXPECT_FALSE(builtin::gt(s3, s5).toBool());
-    EXPECT_FALSE(builtin::gt(s5, s5).toBool());
+    EXPECT_TRUE(sys::gt(s5, s3).toBool());
+    EXPECT_FALSE(sys::gt(s3, s5).toBool());
+    EXPECT_FALSE(sys::gt(s5, s5).toBool());
 
-    EXPECT_TRUE(builtin::ge(s5, s3).toBool());
-    EXPECT_TRUE(builtin::ge(s5, s5).toBool());
-    EXPECT_FALSE(builtin::ge(s3, s5).toBool());
+    EXPECT_TRUE(sys::ge(s5, s3).toBool());
+    EXPECT_TRUE(sys::ge(s5, s5).toBool());
+    EXPECT_FALSE(sys::ge(s3, s5).toBool());
 
     // Matrix broadcasting comparison
     Value mat = engine->eval("[1 5; 3 7];");
-    Value gt4 = builtin::gt(mat, Value::scalar(4.0));
+    Value gt4 = sys::gt(mat, Value::scalar(4.0));
     EXPECT_EQ(gt4.dims().rows(), 2u);
     EXPECT_EQ(gt4.dims().cols(), 2u);
     EXPECT_FALSE(gt4.logicalData()[0]); // 1 > 4 -> false
@@ -105,36 +107,36 @@ TEST_F(OpsTest, DirectCppLogicalAndTransposeAPI) {
     Value t = Value::logicalScalar(true);
     Value f = Value::logicalScalar(false);
 
-    EXPECT_FALSE(builtin::logical_and(t, f).toBool());
-    EXPECT_FALSE(builtin::and_op(t, f).toBool());
-    EXPECT_TRUE(builtin::logical_and(t, t).toBool());
+    EXPECT_FALSE(sys::logical_and(t, f).toBool());
+    EXPECT_FALSE(sys::and_op(t, f).toBool());
+    EXPECT_TRUE(sys::logical_and(t, t).toBool());
 
-    EXPECT_TRUE(builtin::logical_or(t, f).toBool());
-    EXPECT_TRUE(builtin::or_op(t, f).toBool());
-    EXPECT_FALSE(builtin::logical_or(f, f).toBool());
+    EXPECT_TRUE(sys::logical_or(t, f).toBool());
+    EXPECT_TRUE(sys::or_op(t, f).toBool());
+    EXPECT_FALSE(sys::logical_or(f, f).toBool());
 
-    EXPECT_FALSE(builtin::logical_not(t).toBool());
-    EXPECT_FALSE(builtin::not_op(t).toBool());
-    EXPECT_TRUE(builtin::logical_not(f).toBool());
+    EXPECT_FALSE(sys::logical_not(t).toBool());
+    EXPECT_FALSE(sys::not_op(t).toBool());
+    EXPECT_TRUE(sys::logical_not(f).toBool());
 
-    EXPECT_TRUE(builtin::logical_xor(t, f).toBool());
-    EXPECT_TRUE(builtin::xor_op(t, f).toBool());
-    EXPECT_FALSE(builtin::logical_xor(t, t).toBool());
-    EXPECT_FALSE(builtin::logical_xor(f, f).toBool());
+    EXPECT_TRUE(sys::logical_xor(t, f).toBool());
+    EXPECT_TRUE(sys::xor_op(t, f).toBool());
+    EXPECT_FALSE(sys::logical_xor(t, t).toBool());
+    EXPECT_FALSE(sys::logical_xor(f, f).toBool());
 
     // any / all reductions
     Value vZero = engine->eval("[0 0 0];");
     Value vMixed = engine->eval("[0 1 0];");
     Value vOnes = engine->eval("[1 1 1];");
 
-    EXPECT_FALSE(builtin::any(vZero).toBool());
-    EXPECT_TRUE(builtin::any(vMixed).toBool());
-    EXPECT_TRUE(builtin::all(vOnes).toBool());
-    EXPECT_FALSE(builtin::all(vMixed).toBool());
+    EXPECT_FALSE(sys::any(vZero, {}).toBool());
+    EXPECT_TRUE(sys::any(vMixed, {}).toBool());
+    EXPECT_TRUE(sys::all(vOnes, {}).toBool());
+    EXPECT_FALSE(sys::all(vMixed, {}).toBool());
 
     // Transposition
     Value mat = engine->eval("[1 2 3; 4 5 6];"); // 2x3
-    Value matT = builtin::transpose(mat);        // 3x2
+    Value matT = sys::transpose(mat);        // 3x2
     EXPECT_EQ(matT.dims().rows(), 3u);
     EXPECT_EQ(matT.dims().cols(), 2u);
     EXPECT_DOUBLE_EQ(matT.elemAsDouble(0), 1.0);
@@ -142,7 +144,7 @@ TEST_F(OpsTest, DirectCppLogicalAndTransposeAPI) {
     EXPECT_DOUBLE_EQ(matT.elemAsDouble(2), 3.0);
     EXPECT_DOUBLE_EQ(matT.elemAsDouble(3), 4.0);
 
-    Value matCT = builtin::ctranspose(mat);
+    Value matCT = sys::ctranspose(mat);
     EXPECT_EQ(matCT.dims().rows(), 3u);
     EXPECT_EQ(matCT.dims().cols(), 2u);
 }
@@ -186,7 +188,6 @@ TEST_F(OpsTest, StageC1ComplexSimdAndMixedBroadcast) {
     // 2. Complex ./ Complex Smith's SIMD division + non-coalescing 4D broadcast
     Value div4d = engine->eval(
         "A4 = complex(reshape(1:240, [5, 4, 3, 4]), reshape(241:480, [5, 4, 3, 4])); "
-        "B4 = complex(reshape(1:12, [1, 4, 1, 3])', reshape(13:24, [1, 4, 1, 3])'); "
         "B4 = reshape(complex(1:16, 17:32), [1, 4, 1, 4]); "
         "Q4 = (A4 .* B4) ./ B4; max(abs(Q4(:) - A4(:)))");
     EXPECT_LT(div4d.toScalar(), 1e-12);
