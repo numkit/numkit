@@ -48,23 +48,25 @@ bool execUnaryAffine(const Value *ops, keel::usize n, Value &out,
     }
     // complex array: sqrt → whole-complex std::sqrt (total, no domain decline);
     // floor/ceil/fix/round → component-wise (nk's per-op complex rounding).
-    {
-        keel::c64 cscale, coffset;
+    auto tryCxUnaryAffine = [&]<class C>(C) -> bool {
+        constexpr ValueType cxVt = keel::IsSame<C, keel::c32> ? ValueType::COMPLEX_SINGLE : ValueType::COMPLEX;
+        C cscale, coffset;
         bool affine = false;
         const Value *cx = nullptr;
-        if (bindInnerCx(ops, n, kind, cscale, coffset, affine, cx)) {
-            allocOrStealFused(out, *cx, ValueType::COMPLEX, mr);
+        if (bindInnerCxT<C>(ops, n, kind, cscale, coffset, affine, cx)) {
+            allocOrStealFused(out, *cx, cxVt, mr);
             if (fn == keel::vmath::UnaryOp::Sqrt)
-                keel::vmath::fused_sqrt_affine_cx(cx->complexData(), cscale, coffset, affine,
-                                                  out.complexDataMut(), cx->numel());
+                keel::vmath::fused_sqrt_affine_cx(cx->data<C>(), cscale, coffset, affine,
+                                                  out.dataMut<C>(), cx->numel());
             else
-                keel::vmath::fused_round_like_affine_cx(cx->complexData(), cscale, coffset,
-                                                        affine, fn, out.complexDataMut(),
+                keel::vmath::fused_round_like_affine_cx(cx->data<C>(), cscale, coffset,
+                                                        affine, fn, out.dataMut<C>(),
                                                         cx->numel());
             return true;
         }
-    }
-    return false;
+        return false;
+    };
+    return tryCxUnaryAffine(keel::c64{}) || tryCxUnaryAffine(keel::c32{});
 }
 
 // f((x-sub)/div) for f ∈ {sqrt, floor, ceil}. sqrt declines on a negative inner.
@@ -106,21 +108,23 @@ bool execUnaryDiv(const Value *ops, keel::usize n, Value &out,
             return true;
         }
     }
-    {     // complex sqrt(z./d) (whole-complex) / floor/ceil/fix/round (component-wise)
-        keel::c64 csub, cdiv;
+    auto tryCxUnaryDiv = [&]<class C>(C) -> bool {
+        constexpr ValueType cxVt = keel::IsSame<C, keel::c32> ? ValueType::COMPLEX_SINGLE : ValueType::COMPLEX;
+        C csub, cdiv;
         const Value *cx = nullptr;
-        if (bindDivInnerCx(ops, n, csub, cdiv, cx)) {
-            allocOrStealFused(out, *cx, ValueType::COMPLEX, mr);
+        if (bindDivInnerCxT<C>(ops, n, csub, cdiv, cx)) {
+            allocOrStealFused(out, *cx, cxVt, mr);
             if (fn == keel::vmath::UnaryOp::Sqrt)
-                keel::vmath::fused_sqrt_shift_div_cx(cx->complexData(), csub, cdiv,
-                                                     out.complexDataMut(), cx->numel());
+                keel::vmath::fused_sqrt_shift_div_cx(cx->data<C>(), csub, cdiv,
+                                                     out.dataMut<C>(), cx->numel());
             else
-                keel::vmath::fused_round_like_shift_div_cx(cx->complexData(), csub, cdiv, fn,
-                                                           out.complexDataMut(), cx->numel());
+                keel::vmath::fused_round_like_shift_div_cx(cx->data<C>(), csub, cdiv, fn,
+                                                           out.dataMut<C>(), cx->numel());
             return true;
         }
-    }
-    return false;
+        return false;
+    };
+    return tryCxUnaryDiv(keel::c64{}) || tryCxUnaryDiv(keel::c32{});
 }
 
 // ---- square / magnitude:  (a.*x±b).^2,  (x-y).^2,  sqrt(x.^2+y.^2) ------
@@ -167,16 +171,20 @@ bool execSqAffine(const Value *ops, keel::usize n, Value &out,
                                      x->numel());
         return true;
     }
-    keel::c64 cscale, coffset;
-    bool affine = false;
-    const Value *cx = nullptr;
-    if (bindInnerCx(ops, n, kind, cscale, coffset, affine, cx)) {  // (<inner>).^2
-        allocOrStealFused(out, *cx, ValueType::COMPLEX, mr);
-        keel::vmath::fused_sq_affine_cx(cx->complexData(), cscale, coffset, affine,
-                                        out.complexDataMut(), cx->numel());
-        return true;
-    }
-    return false;
+    auto tryCxSqAffine = [&]<class C>(C) -> bool {
+        constexpr ValueType cxVt = keel::IsSame<C, keel::c32> ? ValueType::COMPLEX_SINGLE : ValueType::COMPLEX;
+        C cscale, coffset;
+        bool affine = false;
+        const Value *cx = nullptr;
+        if (bindInnerCxT<C>(ops, n, kind, cscale, coffset, affine, cx)) {
+            allocOrStealFused(out, *cx, cxVt, mr);
+            keel::vmath::fused_sq_affine_cx(cx->data<C>(), cscale, coffset, affine,
+                                            out.dataMut<C>(), cx->numel());
+            return true;
+        }
+        return false;
+    };
+    return tryCxSqAffine(keel::c64{}) || tryCxSqAffine(keel::c32{});
 }
 
 // (A - B).^2: two same-shape arrays → fusedSqDiff; array-minus-scalar either
@@ -211,26 +219,29 @@ bool execSqDiff(const Value *ops, keel::usize n, Value &out,
     }
     // complex (z - w).^2 (two arrays) and array-scalar (z-c).^2 / (c-z).^2 — the
     // dedicated complex diff kernels do a genuine subtract then std::pow(·,2).
-    if (isFusibleComplexArray(A) && isFusibleComplexArray(B) && A.dims() == B.dims()) {
-        allocOrStealFused(out, A, ValueType::COMPLEX, mr, &B);
-        keel::vmath::fused_sq_diff_cx(A.complexData(), B.complexData(), out.complexDataMut(),
-                                      A.numel());
-        return true;
-    }
-    keel::c64 csc;
-    if (isFusibleComplexArray(A) && asComplexScalar(B, csc)) {   // (z - c).^2
-        allocOrStealFused(out, A, ValueType::COMPLEX, mr);
-        keel::vmath::fused_sq_diff_scalar_cx(A.complexData(), csc, /*rev=*/false,
-                                             out.complexDataMut(), A.numel());
-        return true;
-    }
-    if (isFusibleComplexArray(B) && asComplexScalar(A, csc)) {   // (c - z).^2
-        allocOrStealFused(out, B, ValueType::COMPLEX, mr);
-        keel::vmath::fused_sq_diff_scalar_cx(B.complexData(), csc, /*rev=*/true,
-                                             out.complexDataMut(), B.numel());
-        return true;
-    }
-    return false;
+    auto tryCxSqDiff = [&]<class C>(C) -> bool {
+        constexpr ValueType cxVt = keel::IsSame<C, keel::c32> ? ValueType::COMPLEX_SINGLE : ValueType::COMPLEX;
+        if (isFusibleCxArrayT<C>(A) && isFusibleCxArrayT<C>(B) && A.dims() == B.dims()) {
+            allocOrStealFused(out, A, cxVt, mr, &B);
+            keel::vmath::fused_sq_diff_cx(A.data<C>(), B.data<C>(), out.dataMut<C>(), A.numel());
+            return true;
+        }
+        C csc;
+        if (isFusibleCxArrayT<C>(A) && asCxScalarT<C>(B, csc)) {   // (z - c).^2
+            allocOrStealFused(out, A, cxVt, mr);
+            keel::vmath::fused_sq_diff_scalar_cx(A.data<C>(), csc, /*rev=*/false,
+                                                 out.dataMut<C>(), A.numel());
+            return true;
+        }
+        if (isFusibleCxArrayT<C>(B) && asCxScalarT<C>(A, csc)) {   // (c - z).^2
+            allocOrStealFused(out, B, cxVt, mr);
+            keel::vmath::fused_sq_diff_scalar_cx(B.data<C>(), csc, /*rev=*/true,
+                                                 out.dataMut<C>(), B.numel());
+            return true;
+        }
+        return false;
+    };
+    return tryCxSqDiff(keel::c64{}) || tryCxSqDiff(keel::c32{});
 }
 
 // (x./d).^2 / ((x-c)./d).^2 — square of a divide-inner (squared z-score). The
@@ -246,15 +257,18 @@ bool execSqDivInner(const Value *ops, keel::usize n, Value &out,
                                         x->numel());
         return true;
     }
-    keel::c64 csub, cdiv;
-    const Value *cx = nullptr;
-    if (bindDivInnerCx(ops, n, csub, cdiv, cx)) {   // ((z-c)./d).^2 complex
-        allocOrStealFused(out, *cx, ValueType::COMPLEX, mr);
-        keel::vmath::fused_sq_shift_div_cx(cx->complexData(), csub, cdiv, out.complexDataMut(),
-                                           cx->numel());
-        return true;
-    }
-    return false;
+    auto tryCxSqDiv = [&]<class C>(C) -> bool {
+        constexpr ValueType cxVt = keel::IsSame<C, keel::c32> ? ValueType::COMPLEX_SINGLE : ValueType::COMPLEX;
+        C csub, cdiv;
+        const Value *cx = nullptr;
+        if (bindDivInnerCxT<C>(ops, n, csub, cdiv, cx)) {   // ((z-c)./d).^2 complex
+            allocOrStealFused(out, *cx, cxVt, mr);
+            keel::vmath::fused_sq_shift_div_cx(cx->data<C>(), csub, cdiv, out.dataMut<C>(), cx->numel());
+            return true;
+        }
+        return false;
+    };
+    return tryCxSqDiv(keel::c64{}) || tryCxSqDiv(keel::c32{});
 }
 
 // abs(x./d) / abs((x-c)./d) — abs of a divide-inner (the abs counterpart of
@@ -271,15 +285,19 @@ bool execAbsDivInner(const Value *ops, keel::usize n, Value &out,
                                          x->numel());
         return true;
     }
-    keel::c64 csub, cdiv;
-    const Value *cx = nullptr;
-    if (bindDivInnerCx(ops, n, csub, cdiv, cx)) {   // |z./d| → real out
-        allocOrStealFused(out, *cx, ValueType::DOUBLE, mr);
-        keel::vmath::fused_abs_shift_div_cx(cx->complexData(), csub, cdiv, out.doubleDataMut(),
-                                            cx->numel());
-        return true;
-    }
-    return false;
+    auto tryCxAbsDiv = [&]<class C>(C) -> bool {
+        using R = keel::vmath::RealOf<C>;
+        constexpr ValueType outVt = keel::IsSame<C, keel::c32> ? ValueType::SINGLE : ValueType::DOUBLE;
+        C csub, cdiv;
+        const Value *cx = nullptr;
+        if (bindDivInnerCxT<C>(ops, n, csub, cdiv, cx)) {   // |z./d| → real out
+            allocOrStealFused(out, *cx, outVt, mr);
+            keel::vmath::fused_abs_shift_div_cx(cx->data<C>(), csub, cdiv, out.dataMut<R>(), cx->numel());
+            return true;
+        }
+        return false;
+    };
+    return tryCxAbsDiv(keel::c64{}) || tryCxAbsDiv(keel::c32{});
 }
 
 bool execSqrtSumSq(const Value *ops, keel::usize n, Value &out,
@@ -303,24 +321,16 @@ bool execSqrtSumSq(const Value *ops, keel::usize n, Value &out,
                                           out.complexDataMut(), x.numel());
         return true;
     }
+    if (isFusibleComplexSingleArray(x) && isFusibleComplexSingleArray(y) && x.dims() == y.dims()) {
+        allocOrStealFused(out, x, ValueType::COMPLEX_SINGLE, mr, &y);
+        keel::vmath::fused_sqrt_sum_sq_cx(x.complexSingleData(), y.complexSingleData(),
+                                          out.complexSingleDataMut(), x.numel());
+        return true;
+    }
     if (isFusibleSingleArray(x) && isFusibleSingleArray(y) && x.dims() == y.dims()) {
         allocOrStealFused(out, x, ValueType::SINGLE, mr, &y);
-        const keel::f32 *sx = x.singleData();
-        const keel::f32 *sy = y.singleData();
-        keel::f32 *dst = out.singleDataMut();
-        const keel::usize len = x.numel();
-        numkit::detail::parallel_for(len, numkit::detail::kCheapElementwiseThreshold,
-            [=](keel::usize s, keel::usize e) {
-#if defined(__clang__)
-#pragma clang fp contract(off)
-#endif
-                for (keel::usize i = s; i < e; ++i) {
-                    const keel::f32 vx = sx[i];
-                    const keel::f32 vy = sy[i];
-                    dst[i] = keel::sqrt(vx * vx + vy * vy);
-                }
-            },
-            numkit::detail::kElementwiseMaxWorkers);
+        keel::vmath::fused_sqrt_sum_sq_f32(x.singleData(), y.singleData(),
+                                           out.singleDataMut(), x.numel());
         return true;
     }
     return false;
@@ -367,18 +377,26 @@ bool execSoftThreshold(const Value *ops, keel::usize n, Value &out,
                        keel::Allocator *mr) {
     if (n != 2) return false;
     const Value &x = ops[0], &t = ops[1];
-    if (!isRealDoubleScalar(t)) return false;        // threshold is real
-    if (x.type() == ValueType::DOUBLE && !x.isComplex() &&
-        x.numel() >= kFusionMinElems) {
-        allocOrStealFused(out, x, ValueType::DOUBLE, mr);
-        keel::vmath::fused_soft_threshold(x.doubleData(), t.toScalar(), out.doubleDataMut(),
-                                          x.numel());
-        return true;
+    if (isRealDoubleScalar(t)) {
+        if (x.type() == ValueType::DOUBLE && !x.isComplex() &&
+            x.numel() >= kFusionMinElems) {
+            allocOrStealFused(out, x, ValueType::DOUBLE, mr);
+            keel::vmath::fused_soft_threshold(x.doubleData(), t.toScalar(), out.doubleDataMut(),
+                                              x.numel());
+            return true;
+        }
+        if (isFusibleComplexArray(x)) {                  // sign(z).*max(0,|z|-t) → complex
+            allocOrStealFused(out, x, ValueType::COMPLEX, mr);
+            keel::vmath::fused_soft_threshold_cx(x.complexData(), t.toScalar(),
+                                                 out.complexDataMut(), x.numel());
+            return true;
+        }
     }
-    if (isFusibleComplexArray(x)) {                  // sign(z).*max(0,|z|-t) → complex
-        allocOrStealFused(out, x, ValueType::COMPLEX, mr);
-        keel::vmath::fused_soft_threshold_cx(x.complexData(), t.toScalar(),
-                                             out.complexDataMut(), x.numel());
+    keel::f32 ft = 0.0f;
+    if (isFusibleComplexSingleArray(x) && asRealSingleScalar(t, ft)) {
+        allocOrStealFused(out, x, ValueType::COMPLEX_SINGLE, mr);
+        keel::vmath::fused_soft_threshold_cx(x.complexSingleData(), ft,
+                                             out.complexSingleDataMut(), x.numel());
         return true;
     }
     return false;

@@ -26,26 +26,16 @@
 #include <keel/atomic.h>
 #include <keel/bits.h>
 #include <keel/math.h>
+#include <keel/tensor_layout.h>
 #include <keel/vmath.h>
 #include <numkit/sys/coercions.hpp>
 #include <numkit/sys/tensor_dispatch.hpp>
 #include <numkit/value/argcheck.hpp>
 #include <numkit/value/dims_args.hpp>
 #include <numkit/value/value_factory.hpp>
-#include <numkit/sys/parallel_for.hpp>
 
 
 namespace numkit::builtin {
-
-namespace {
-
-#if defined(__EMSCRIPTEN__)
-constexpr keel::usize kPermuteParallelBytes = 4u * 1024u * 1024u;
-#else
-constexpr keel::usize kPermuteParallelBytes = 256u * 1024u;
-#endif
-
-} // namespace
 
 // ────────────────────────────────────────────────────────────────────
 // permute / ipermute
@@ -287,35 +277,15 @@ Value catND(keel::i32 dim, const Value *values, keel::usize count, keel::Allocat
     if (B == 0 || O == 0 || outDim[k] == 0) return result;
 
     const keel::usize es = elementSize(outType);
-    char *dst = static_cast<char *>(result.rawDataMut());
-    const keel::usize resultOuterStride = outDim[k] * B;
-    keel::usize accumK = 0;
-    for (keel::usize i = 0; i < count; ++i) {
+    void *dst = result.rawDataMut();
+    keel::usize accumK = 0u;
+    for (keel::usize i = 0u; i < count; ++i) {
         const auto &v = values[i];
-        if (v.isEmpty() || v.numel() == 0) continue;
+        if (v.isEmpty() || v.numel() == 0u) continue;
         const auto &d = v.dims();
-        const keel::usize inputDimK = (k < d.ndim()) ? d.dim(k) : 1;
-        if (inputDimK == 0) continue;
-        const char *src = static_cast<const char *>(v.rawData());
-        const keel::usize inputOuterStride = inputDimK * B;
-        const keel::usize blockBytes = inputDimK * B * es;
-        if (O * blockBytes >= kPermuteParallelBytes && O >= 2u) {
-            numkit::detail::parallel_for(O, 1u,
-                [=](keel::usize o0, keel::usize o1) {
-                    for (keel::usize o = o0; o < o1; ++o) {
-                        keel::mem_copy(dst + (o * resultOuterStride + accumK * B) * es,
-                                       src + o * inputOuterStride * es,
-                                       blockBytes);
-                    }
-                },
-                numkit::detail::kElementwiseMaxWorkers);
-        } else {
-            for (keel::usize o = 0; o < O; ++o) {
-                keel::mem_copy(dst + (o * resultOuterStride + accumK * B) * es,
-                               src + o * inputOuterStride * es,
-                               blockBytes);
-            }
-        }
+        const keel::usize inputDimK = (k < d.ndim()) ? d.dim(k) : 1u;
+        if (inputDimK == 0u) continue;
+        keel::concat_bytes_bno(v.rawData(), dst, B, inputDimK, outDim[k], O, accumK, es);
         accumK += inputDimK;
     }
     return result;

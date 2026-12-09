@@ -131,7 +131,10 @@ Value num2cell(const Value &x, keel::Allocator *mr)
         shape[k] = keel::as<keel::usize>(d.dim(k));
     auto c = Value::cellND(shape, d.ndim(), mr);
     const keel::usize n = x.numel();
-    if (x.isComplex()) {
+    if (x.type() == ValueType::COMPLEX_SINGLE) {
+        for (keel::usize i = 0; i < n; ++i)
+            c.cellAt(i) = Value::complexSingleScalar(x.complexSingleData()[i], mr);
+    } else if (x.isComplex()) {
         for (keel::usize i = 0; i < n; ++i)
             c.cellAt(i) = Value::complexScalar(x.complexData()[i], mr);
     } else {
@@ -195,8 +198,10 @@ static Value num2cellDim(const Value &x, keel::ArrayRef<keel::i32> dims,
     while (elemNd > 2 && elemShape[keel::as<keel::usize>(elemNd - 1)] == 1) --elemNd;
 
     auto out = Value::cellND(cellShape.data(), cellNd, mr);
+    const bool cplxSingle = (x.type() == ValueType::COMPLEX_SINGLE);
     const bool cplx = x.isComplex();
-    const ValueType elemType = cplx ? ValueType::COMPLEX : ValueType::DOUBLE;
+    const ValueType elemType = cplxSingle ? ValueType::COMPLEX_SINGLE
+                             : (cplx ? ValueType::COMPLEX : ValueType::DOUBLE);
     for (keel::usize ci = 0; ci < cellTotal; ++ci)
         out.cellAt(ci) = Value::matrixND(elemShape.data(), elemNd, elemType, mr);
 
@@ -214,7 +219,9 @@ static Value num2cellDim(const Value &x, keel::ArrayRef<keel::i32> dims,
                 ci += ik * cellStrides[uk];
         }
         Value &cellVal = out.cellAt(ci);
-        if (cplx)
+        if (cplxSingle)
+            cellVal.complexSingleDataMut()[ei] = x.complexSingleData()[lin];
+        else if (cplx)
             cellVal.complexDataMut()[ei] = x.complexData()[lin];
         else
             cellVal.doubleDataMut()[ei] = xv[lin];
@@ -817,19 +824,35 @@ static Value packArrayfunUniform(const keel::Array<Value> &results, const Dims &
         return out;
     }
     bool anyComplex = false;
+    bool allSingleOrCxSingle = true;
     for (keel::usize k = 0; k < n; ++k) {
         if (results[k].isComplex()) {
             anyComplex = true;
-            break;
+            if (results[k].type() != ValueType::COMPLEX_SINGLE)
+                allSingleOrCxSingle = false;
+        } else if (results[k].type() != ValueType::SINGLE) {
+            allSingleOrCxSingle = false;
         }
     }
     if (anyComplex) {
+        if (allSingleOrCxSingle) {
+            Value out = allocMatrixShape(outDims, ValueType::COMPLEX_SINGLE, mr);
+            keel::c32 *od = out.complexSingleDataMut();
+            for (keel::usize k = 0; k < n; ++k) {
+                if (results[k].type() == ValueType::COMPLEX_SINGLE)
+                    od[k] = results[k].complexSingleData()[0];
+                else
+                    od[k] = keel::c32(results[k].singleData()[0], 0.0f);
+            }
+            return out;
+        }
         Value out = allocMatrixShape(outDims, ValueType::COMPLEX, mr);
+        keel::c64 *od = out.complexDataMut();
         for (keel::usize k = 0; k < n; ++k) {
             if (results[k].isComplex())
-                out.complexDataMut()[k] = results[k].complexData()[0];
+                od[k] = results[k].toComplex();
             else
-                out.complexDataMut()[k] = keel::c64(results[k].toScalar(), 0.0);
+                od[k] = keel::c64(results[k].toScalar(), 0.0);
         }
         return out;
     }

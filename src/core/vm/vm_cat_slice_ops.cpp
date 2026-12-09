@@ -21,7 +21,6 @@
 #include <numkit/value/index.hpp>
 #include <keel/vmath.h>
 #include <numkit/builtin/ops.hpp>
-#include <numkit/sys/parallel_for.hpp>
 
 #include "core/vm/vm_internal.hpp"
 
@@ -295,43 +294,34 @@ bool VM::execSlice2DBinOpSet(const Instruction &I, Value *R)
                             }
                         }
                         if (boundsOk) {
-                            auto runSpanF32 = [opKind](const keel::f32 *ap, const keel::f32 *bp,
-                                                       keel::f32 *op, keel::usize len) noexcept {
-                                switch (opKind) {
-                                case 0: for (keel::usize i = 0u; i < len; ++i) op[i] = ap[i] + bp[i]; break;
-                                case 1: for (keel::usize i = 0u; i < len; ++i) op[i] = ap[i] - bp[i]; break;
-                                case 2: for (keel::usize i = 0u; i < len; ++i) op[i] = ap[i] * bp[i]; break;
-                                case 3: for (keel::usize i = 0u; i < len; ++i) op[i] = ap[i] / bp[i]; break;
-                                }
-                            };
-                            auto runSpanF64 = [opKind](const keel::f64 *ap, const keel::f64 *bp,
-                                                       keel::f64 *op, keel::usize len) noexcept {
-                                switch (opKind) {
-                                case 0: keel::vmath::add<keel::f64>(ap, bp, op, len); break;
-                                case 1: keel::vmath::sub<keel::f64>(ap, bp, op, len); break;
-                                case 2: keel::vmath::mul<keel::f64>(ap, bp, op, len); break;
-                                case 3: keel::vmath::div<keel::f64>(ap, bp, op, len); break;
+                            keel::vmath::BinaryOp bop = keel::vmath::BinaryOp::Add;
+                            switch (opKind) {
+                            case 0: bop = keel::vmath::BinaryOp::Add; break;
+                            case 1: bop = keel::vmath::BinaryOp::Sub; break;
+                            case 2: bop = keel::vmath::BinaryOp::Mul; break;
+                            case 3: bop = keel::vmath::BinaryOp::Div; break;
+                            default: return false;
+                            }
+                            auto runSpan = [bop]<typename R>(const R *ap, const R *bp,
+                                                            R *op, keel::usize len) noexcept {
+                                switch (bop) {
+                                case keel::vmath::BinaryOp::Add: keel::vmath::add<R>(ap, bp, op, len); break;
+                                case keel::vmath::BinaryOp::Sub: keel::vmath::sub<R>(ap, bp, op, len); break;
+                                case keel::vmath::BinaryOp::Mul: keel::vmath::mul<R>(ap, bp, op, len); break;
+                                case keel::vmath::BinaryOp::Div: keel::vmath::div<R>(ap, bp, op, len); break;
                                 }
                             };
 
                             if (rank == 1u) {
                                 const keel::usize len = spanLen[0];
                                 if (allDbl) {
-                                    runSpanF64(va.doubleDataFast() + start0[1],
-                                               vb.doubleDataFast() + start0[2],
-                                               dst.doubleDataMutFast() + start0[0], len);
+                                    runSpan(va.doubleDataFast() + start0[1],
+                                            vb.doubleDataFast() + start0[2],
+                                            dst.doubleDataMutFast() + start0[0], len);
                                 } else {
-                                    keel::f32 *dp = dst.singleDataMut() + start0[0];
-                                    const keel::f32 *ap = va.singleData() + start0[1];
-                                    const keel::f32 *bp = vb.singleData() + start0[2];
-                                    if (len >= 65536u) {
-                                        keel::parallel_for(len, 16384u,
-                                            [=](keel::usize s, keel::usize e) noexcept {
-                                                runSpanF32(ap + s, bp + s, dp + s, e - s);
-                                            });
-                                    } else {
-                                        runSpanF32(ap, bp, dp, len);
-                                    }
+                                    runSpan(va.singleData() + start0[1],
+                                            vb.singleData() + start0[2],
+                                            dst.singleDataMut() + start0[0], len);
                                 }
                             } else {
                                 const keel::usize n0 = spanLen[0];
@@ -346,39 +336,35 @@ bool VM::execSlice2DBinOpSet(const Instruction &I, Value *R)
                                     aSt[d]   = aSt[d - 1u]   * dimLimits[rank + d - 1u];
                                     bSt[d]   = bSt[d - 1u]   * dimLimits[2u * rank + d - 1u];
                                 }
-
-                                auto execOuter = [&](auto *dstPtr, const auto *aPtr, const auto *bPtr,
-                                                     auto spanFn) {
-                                    auto worker = [=](keel::usize ub, keel::usize ue) noexcept {
-                                        for (keel::usize u = ub; u < ue; ++u) {
-                                            keel::usize rem = u;
-                                            keel::usize dOff = start0[0];
-                                            keel::usize aOff = start0[rank];
-                                            keel::usize bOff = start0[2u * rank];
-                                            for (keel::usize d = 1u; d < rank; ++d) {
-                                                const keel::usize idx = (d + 1u == rank) ? rem : (rem % spanLen[d]);
-                                                if (d + 1u < rank) rem /= spanLen[d];
-                                                dOff += (start0[d] + idx) * dstSt[d];
-                                                aOff += (start0[rank + d] + idx) * aSt[d];
-                                                bOff += (start0[2u * rank + d] + idx) * bSt[d];
-                                            }
-                                            spanFn(aPtr + aOff, bPtr + bOff, dstPtr + dOff, n0);
-                                        }
-                                    };
-                                    if (n0 < 65536u && n0 * outerCount >= 65536u && outerCount >= 4u) {
-                                        const keel::usize grain = keel::max<keel::usize>(1u, 32768u / n0);
-                                        keel::parallel_for(outerCount, grain, worker);
-                                    } else {
-                                        worker(0u, outerCount);
-                                    }
-                                };
+                                keel::usize dstBase = start0[0];
+                                keel::usize aBase   = start0[rank];
+                                keel::usize bBase   = start0[2u * rank];
+                                for (keel::usize d = 1u; d < rank; ++d) {
+                                    dstBase += start0[d] * dstSt[d];
+                                    aBase   += start0[rank + d] * aSt[d];
+                                    bBase   += start0[2u * rank + d] * bSt[d];
+                                }
+                                const keel::ArrayRef<keel::usize> outerDims(&spanLen[1], rank - 1u);
+                                const keel::ArrayRef<keel::usize> aOuterSt(&aSt[1], rank - 1u);
+                                const keel::ArrayRef<keel::usize> bOuterSt(&bSt[1], rank - 1u);
+                                const keel::ArrayRef<keel::usize> dstOuterSt(&dstSt[1], rank - 1u);
 
                                 if (allDbl) {
-                                    execOuter(dst.doubleDataMutFast(), va.doubleDataFast(),
-                                              vb.doubleDataFast(), runSpanF64);
+                                    keel::vmath::binary_op_strided_outer<keel::f64>(
+                                        bop,
+                                        va.doubleDataFast() + aBase,
+                                        vb.doubleDataFast() + bBase,
+                                        dst.doubleDataMutFast() + dstBase,
+                                        n0, n0, n0, outerCount,
+                                        outerDims, aOuterSt, bOuterSt, dstOuterSt);
                                 } else {
-                                    execOuter(dst.singleDataMut(), va.singleData(),
-                                              vb.singleData(), runSpanF32);
+                                    keel::vmath::binary_op_strided_outer<keel::f32>(
+                                        bop,
+                                        va.singleData() + aBase,
+                                        vb.singleData() + bBase,
+                                        dst.singleDataMut() + dstBase,
+                                        n0, n0, n0, outerCount,
+                                        outerDims, aOuterSt, bOuterSt, dstOuterSt);
                                 }
                             }
 

@@ -13,7 +13,6 @@
 #include <numkit/builtin/ops.hpp>
 #include <numkit/sys/coercions.hpp>
 #include <keel/ref.h>
-#include <numkit/sys/parallel_for.hpp>
 #include <numkit/sys/tensor_dispatch.hpp>
 #include <numkit/value/dims_args.hpp>
 #include <numkit/value/shape_ops.hpp>
@@ -88,9 +87,14 @@ Value binaryDoubleFast(const Value &a, const Value &b, keel::vmath::BinaryOp op,
 inline bool tryGetComplexOperandRaw(const Value &v, const void *&ptr,
                                     keel::vmath::MixedOperandTag &tag) noexcept
 {
-    if (v.isComplex()) {
+    if (v.type() == ValueType::COMPLEX) {
         ptr = v.complexData();
         tag = keel::vmath::MixedOperandTag::Complex;
+        return true;
+    }
+    if (v.type() == ValueType::COMPLEX_SINGLE) {
+        ptr = v.complexSingleData();
+        tag = keel::vmath::MixedOperandTag::Complex32;
         return true;
     }
     if (v.type() == ValueType::DOUBLE) {
@@ -106,22 +110,12 @@ inline bool tryGetComplexOperandRaw(const Value &v, const void *&ptr,
     return false;
 }
 
-inline const void *advanceComplexRaw(const void *p, keel::vmath::MixedOperandTag t, keel::usize off) noexcept
-{
-    switch (t) {
-    case keel::vmath::MixedOperandTag::Complex: return static_cast<const keel::c64 *>(p) + off;
-    case keel::vmath::MixedOperandTag::Double:  return static_cast<const keel::f64 *>(p) + off;
-    case keel::vmath::MixedOperandTag::Single:  return static_cast<const keel::f32 *>(p) + off;
-    }
-    return p;
-}
-
 template <class ScalarOp>
 Value binaryComplexFast(const Value &a, const Value &b, keel::vmath::BinaryOp op,
                         ScalarOp scalarOp, keel::Allocator *p)
 {
-    const bool outSingle = a.isSingleComplex() || a.type() == ValueType::SINGLE ||
-                           b.isSingleComplex() || b.type() == ValueType::SINGLE;
+    const bool outSingle = a.type() == ValueType::COMPLEX_SINGLE || a.type() == ValueType::SINGLE ||
+                           b.type() == ValueType::COMPLEX_SINGLE || b.type() == ValueType::SINGLE;
 
     const void *pa = nullptr;
     const void *pb = nullptr;
@@ -142,20 +136,24 @@ Value binaryComplexFast(const Value &a, const Value &b, keel::vmath::BinaryOp op
             }
             return Value::scalar(res.real(), p);
         }
-        Value cr = Value::complexScalar(res, p);
-        if (outSingle) cr.setSingleComplex(true);
-        return cr;
+        if (outSingle)
+            return Value::complexSingleScalar(keel::as<keel::f32>(res.real()),
+                                              keel::as<keel::f32>(res.imag()), p);
+        return Value::complexScalar(res, p);
     }
 
     if (!a.isScalar() && !b.isScalar() && a.dims() == b.dims()) {
-        auto r = createLikeUninit(a, ValueType::COMPLEX, p);
-        if (outSingle) r.setSingleComplex(true);
         const keel::usize n = a.numel();
+        if (outSingle) {
+            auto r = createLikeUninit(a, ValueType::COMPLEX_SINGLE, p);
+            const bool anyImag = keel::vmath::broadcast_mixed_complex32_2d(
+                op, pa, ta, n, 1u, pb, tb, n, 1u, r.complexSingleDataMut(), n, 1u);
+            return anyImag ? r : sys::narrowComplexIfReal(r, p);
+        }
+        auto r = createLikeUninit(a, ValueType::COMPLEX, p);
         const bool anyImag = keel::vmath::broadcast_mixed_complex_2d(
             op, pa, ta, n, 1u, pb, tb, n, 1u, r.complexDataMut(), n, 1u);
-        if (anyImag)
-            return r;
-        return sys::narrowComplexIfReal(r, p);
+        return anyImag ? r : sys::narrowComplexIfReal(r, p);
     }
 
     Dims outD;
@@ -163,10 +161,8 @@ Value binaryComplexFast(const Value &a, const Value &b, keel::vmath::BinaryOp op
     if (outD.numel() == 0u)
         return createForDims(outD, outSingle ? ValueType::SINGLE : ValueType::DOUBLE, p);
     const auto cb = coalesceValueBroadcast(a.dims(), b.dims(), outD);
-    auto r = createForDimsUninit(outD, ValueType::COMPLEX, p);
-    if (outSingle) r.setSingleComplex(true);
 
-    if (cb.ndim <= 2) {
+    auto run2D = [&](auto *dst, auto fn2d) -> bool {
         keel::usize outR = 1u, outC = 1u;
         keel::usize effAR = 1u, effAC = 1u;
         keel::usize effBR = 1u, effBC = 1u;
@@ -182,64 +178,37 @@ Value binaryComplexFast(const Value &a, const Value &b, keel::vmath::BinaryOp op
             effBR = (cb.stride_b[0] == 1u) ? outR : 1u;
             effBC = (cb.stride_b[1] == 0u) ? 1u : outC;
         }
-        const bool anyImag = keel::vmath::broadcast_mixed_complex_2d(
-            op, pa, ta, effAR, effAC, pb, tb, effBR, effBC, r.complexDataMut(), outR, outC);
-        if (anyImag)
-            return r;
-        return sys::narrowComplexIfReal(r, p);
+        return fn2d(op, pa, ta, effAR, effAC, pb, tb, effBR, effBC, dst, outR, outC);
+    };
+
+    auto runND = [&](auto *dst, auto fnNd) -> bool {
+        keel::usize bufA[Dims::kMaxRank];
+        keel::usize bufB[Dims::kMaxRank];
+        keel::usize bufOut[Dims::kMaxRank];
+        const keel::usize nA = keel::as<keel::usize>(a.dims().ndim());
+        const keel::usize nB = keel::as<keel::usize>(b.dims().ndim());
+        const keel::usize nO = keel::as<keel::usize>(outD.ndim());
+        a.dims().toPaddedArray(keel::MutArrayRef<keel::usize>(bufA, nA), 1u);
+        b.dims().toPaddedArray(keel::MutArrayRef<keel::usize>(bufB, nB), 1u);
+        outD.toPaddedArray(keel::MutArrayRef<keel::usize>(bufOut, nO), 1u);
+        return fnNd(op,
+                    pa, ta, keel::ArrayRef<keel::usize>(bufA, nA),
+                    pb, tb, keel::ArrayRef<keel::usize>(bufB, nB),
+                    dst, keel::ArrayRef<keel::usize>(bufOut, nO));
+    };
+
+    if (outSingle) {
+        auto r = createForDimsUninit(outD, ValueType::COMPLEX_SINGLE, p);
+        const bool anyImag = (cb.ndim <= 2)
+            ? run2D(r.complexSingleDataMut(), keel::vmath::broadcast_mixed_complex32_2d)
+            : runND(r.complexSingleDataMut(), keel::vmath::broadcast_mixed_complex32_nd);
+        return anyImag ? r : sys::narrowComplexIfReal(r, p);
     }
-
-    // Rank >= 3 non-coalescing N-D broadcast: parallel outer slices + SIMD inner span!
-    const keel::usize D0   = cb.dim[0];
-    const keel::usize stA0 = cb.stride_a[0];
-    const keel::usize stB0 = cb.stride_b[0];
-    keel::usize outerSlices = 1u;
-    for (keel::i32 k = 1; k < cb.ndim; ++k) outerSlices *= cb.dim[k];
-    keel::c64 *dst = r.complexDataMut();
-    keel::Atomic<keel::u8> anyImag(0u);
-    const keel::usize total = outerSlices * D0;
-    const keel::usize thresh = (total >= (numkit::detail::kCheapElementwiseThreshold / 2u) && outerSlices >= 2u)
-        ? 2u : (outerSlices + 1u);
-    numkit::detail::parallel_for(outerSlices, thresh,
-        [&](keel::usize s0, keel::usize s1) {
-            bool localImag = false;
-            keel::usize coord[Dims::kMaxRank];
-            keel::usize rem = s0;
-            for (keel::i32 k = 1; k < cb.ndim; ++k) {
-                coord[k] = rem % cb.dim[k];
-                rem /= cb.dim[k];
-            }
-            keel::usize aBase = 0u, bBase = 0u;
-            for (keel::i32 k = 1; k < cb.ndim; ++k) {
-                aBase += coord[k] * cb.stride_a[k];
-                bBase += coord[k] * cb.stride_b[k];
-            }
-            for (keel::usize s = s0; s < s1; ++s) {
-                if (keel::vmath::mixed_complex_span(op,
-                                                    advanceComplexRaw(pa, ta, aBase), ta, stA0,
-                                                    advanceComplexRaw(pb, tb, bBase), tb, stB0,
-                                                    dst + s * D0, D0)) {
-                    localImag = true;
-                }
-                for (keel::i32 k = 1; k < cb.ndim; ++k) {
-                    if (++coord[k] < cb.dim[k]) {
-                        aBase += cb.stride_a[k];
-                        bBase += cb.stride_b[k];
-                        break;
-                    }
-                    coord[k] = 0u;
-                    aBase -= (cb.dim[k] - 1u) * cb.stride_a[k];
-                    bBase -= (cb.dim[k] - 1u) * cb.stride_b[k];
-                }
-            }
-            if (localImag && anyImag.load(keel::MemoryOrder::Relaxed) == 0u)
-                anyImag.store(1u, keel::MemoryOrder::Relaxed);
-        },
-        numkit::detail::kElementwiseMaxWorkers);
-
-    if (anyImag.load(keel::MemoryOrder::Relaxed) != 0u)
-        return r;
-    return sys::narrowComplexIfReal(r, p);
+    auto r = createForDimsUninit(outD, ValueType::COMPLEX, p);
+    const bool anyImag = (cb.ndim <= 2)
+        ? run2D(r.complexDataMut(), keel::vmath::broadcast_mixed_complex_2d)
+        : runND(r.complexDataMut(), keel::vmath::broadcast_mixed_complex_nd);
+    return anyImag ? r : sys::narrowComplexIfReal(r, p);
 }
 
 

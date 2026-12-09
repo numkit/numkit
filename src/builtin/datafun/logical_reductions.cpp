@@ -1,7 +1,7 @@
 // src/builtin/datafun/logical_reductions.cpp
 //
 // Reference-engine parity any() / all() tensor reductions over Value,
-// delegating B x N x O scans to keel::vmath::reduce_any_all_bno_{f64,u8,c64}.
+// delegating B x N x O scans to keel::vmath::reduce_any_all_bno_{f64,u8,c32,c64}.
 
 #include <keel/arena.h>
 #include <keel/core.h>
@@ -18,7 +18,6 @@
 #include <keel/math.h>
 #include <keel/ref.h>
 #include <numkit/sys/coercions.hpp>
-#include <numkit/sys/parallel_for.hpp>
 #include <numkit/sys/tensor_dispatch.hpp>
 #include <numkit/value/argcheck.hpp>
 #include <numkit/value/dims_args.hpp>
@@ -42,7 +41,11 @@ void runLogicalBno(const Value &x, keel::usize B, keel::usize sliceLen, keel::us
         keel::vmath::reduce_any_all_bno_u8(x.logicalData(), B, sliceLen, O, IsAny, dst);
         return;
     }
-    if (x.isComplex()) {
+    if (x.type() == ValueType::COMPLEX_SINGLE) {
+        keel::vmath::reduce_any_all_bno_c32(x.complexSingleData(), B, sliceLen, O, IsAny, dst);
+        return;
+    }
+    if (x.type() == ValueType::COMPLEX) {
         keel::vmath::reduce_any_all_bno_c64(x.complexData(), B, sliceLen, O, IsAny, dst);
         return;
     }

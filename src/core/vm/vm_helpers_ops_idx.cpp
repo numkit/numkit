@@ -298,13 +298,13 @@ bool VM::execIndexSet1DSlow(const Instruction &I, Value *R,
             && dst.heapRefCount() == 1 && rhs.heapRefCount() == 1
             && dst.type() == rhs.type()
             && (dst.type() == ValueType::DOUBLE || dst.type() == ValueType::COMPLEX
+                || dst.type() == ValueType::COMPLEX_SINGLE
                 || dst.type() == ValueType::SINGLE || dst.type() == ValueType::LOGICAL
                 || dst.type() == ValueType::CHAR
                 || dst.type() == ValueType::INT8 || dst.type() == ValueType::INT16
                 || dst.type() == ValueType::INT32 || dst.type() == ValueType::INT64
                 || dst.type() == ValueType::UINT8 || dst.type() == ValueType::UINT16
-                || dst.type() == ValueType::UINT32 || dst.type() == ValueType::UINT64)
-            && dst.isSingleComplex() == rhs.isSingleComplex()) {
+                || dst.type() == ValueType::UINT32 || dst.type() == ValueType::UINT64)) {
             dst.swapHeapBufferUnchecked(rhs);
             return false;
         }

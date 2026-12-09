@@ -26,10 +26,9 @@ bool matchesClassSpec(const Value &val, keel::StringRef cls)
     if (cls.equals_ignore_ascii_case("float"))
         return isFloatType(val.type());
     if (cls.equals_ignore_ascii_case("double"))
-        return val.type() == ValueType::DOUBLE
-               || (val.type() == ValueType::COMPLEX && !val.isSingleComplex());
+        return val.type() == ValueType::DOUBLE || val.type() == ValueType::COMPLEX;
     if (cls.equals_ignore_ascii_case("single"))
-        return val.type() == ValueType::SINGLE || val.isSingleComplex();
+        return val.type() == ValueType::SINGLE || val.type() == ValueType::COMPLEX_SINGLE;
     if (cls.equals_ignore_ascii_case("integer"))
         return isIntegerType(val.type());
     if (cls.equals_ignore_ascii_case("int8"))
@@ -318,8 +317,8 @@ void validateattributes(const Value &val, const Value &classes, const Value &att
         } else if (a.equals_ignore_ascii_case("finite")) {
             if (isNumericOrLogical(val)) {
                 if (val.isComplex()) {
-                    const keel::c64 *cd = val.complexData();
-                    for (keel::usize k = 0; k < val.numel(); ++k) {
+                    const keel::ArrayRef<keel::c64> cd = val.viewComplex(scratch);
+                    for (keel::usize k = 0; k < cd.size(); ++k) {
                         if (!keel::is_finite(cd[k].real()) || !keel::is_finite(cd[k].imag()))
                             throwValidateAttrError(prefix, "to be finite.", "expectedFinite");
                     }
@@ -334,8 +333,8 @@ void validateattributes(const Value &val, const Value &classes, const Value &att
         } else if (a.equals_ignore_ascii_case("nonnan")) {
             if (isNumericOrLogical(val)) {
                 if (val.isComplex()) {
-                    const keel::c64 *cd = val.complexData();
-                    for (keel::usize k = 0; k < val.numel(); ++k) {
+                    const keel::ArrayRef<keel::c64> cd = val.viewComplex(scratch);
+                    for (keel::usize k = 0; k < cd.size(); ++k) {
                         if (keel::is_nan(cd[k].real()) || keel::is_nan(cd[k].imag()))
                             throwValidateAttrError(prefix, "to be non-NaN.", "expectedNonNaN");
                     }
@@ -350,8 +349,8 @@ void validateattributes(const Value &val, const Value &classes, const Value &att
         } else if (a.equals_ignore_ascii_case("nonzero")) {
             if (isNumericOrLogical(val)) {
                 if (val.isComplex()) {
-                    const keel::c64 *cd = val.complexData();
-                    for (keel::usize k = 0; k < val.numel(); ++k) {
+                    const keel::ArrayRef<keel::c64> cd = val.viewComplex(scratch);
+                    for (keel::usize k = 0; k < cd.size(); ++k) {
                         if (cd[k].real() == 0.0 && cd[k].imag() == 0.0)
                             throwValidateAttrError(prefix, "to be nonzero.", "expectedNonZero");
                     }
@@ -366,8 +365,8 @@ void validateattributes(const Value &val, const Value &classes, const Value &att
         } else if (a.equals_ignore_ascii_case("zero")) {
             if (isNumericOrLogical(val)) {
                 if (val.isComplex()) {
-                    const keel::c64 *cd = val.complexData();
-                    for (keel::usize k = 0; k < val.numel(); ++k) {
+                    const keel::ArrayRef<keel::c64> cd = val.viewComplex(scratch);
+                    for (keel::usize k = 0; k < cd.size(); ++k) {
                         if (cd[k].real() != 0.0 || cd[k].imag() != 0.0)
                             throwValidateAttrError(prefix, "to be zero.", "expectedZero");
                     }
@@ -496,17 +495,23 @@ void validateattributes(const Value &val, const Value &classes, const Value &att
             if (isNumericOrLogical(val)) {
                 const keel::usize nr = val.dims().rows();
                 const keel::usize nc = val.dims().cols();
-                const keel::ArrayRef<keel::f64> vd = val.isComplex() ? keel::ArrayRef<keel::f64>{} : getValD();
-                for (keel::usize c = 0; c < nc; ++c) {
-                    for (keel::usize r = 0; r < nr; ++r) {
-                        if (r == c)
-                            continue;
-                        if (val.isComplex()) {
-                            const keel::c64 v = val.complexElem(r, c);
+                if (val.isComplex()) {
+                    const keel::ArrayRef<keel::c64> cd = val.viewComplex(scratch);
+                    for (keel::usize c = 0; c < nc; ++c) {
+                        for (keel::usize r = 0; r < nr; ++r) {
+                            if (r == c) continue;
+                            const keel::c64 v = cd[c * nr + r];
                             if (v.real() != 0.0 || v.imag() != 0.0)
                                 throwValidateAttrError(prefix, "to be diagonal.", "expectedDiag");
-                        } else if (vd[c * nr + r] != 0.0) {
-                            throwValidateAttrError(prefix, "to be diagonal.", "expectedDiag");
+                        }
+                    }
+                } else {
+                    const keel::ArrayRef<keel::f64> vd = getValD();
+                    for (keel::usize c = 0; c < nc; ++c) {
+                        for (keel::usize r = 0; r < nr; ++r) {
+                            if (r == c) continue;
+                            if (vd[c * nr + r] != 0.0)
+                                throwValidateAttrError(prefix, "to be diagonal.", "expectedDiag");
                         }
                     }
                 }

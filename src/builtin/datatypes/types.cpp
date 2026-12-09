@@ -20,7 +20,6 @@
 #include <numkit/sys/coercions.hpp>
 #include <keel/algo.h>
 #include <keel/atomic.h>
-#include <numkit/sys/parallel_for.hpp>
 #include <numkit/sys/tensor_dispatch.hpp>
 #include <numkit/value/dims_args.hpp>
 #include <numkit/value/shape_ops.hpp>
@@ -36,7 +35,8 @@ namespace {
 
 inline bool isNumericComparable(ValueType t) noexcept
 {
-    return t == ValueType::DOUBLE || t == ValueType::SINGLE || t == ValueType::COMPLEX
+    return t == ValueType::DOUBLE || t == ValueType::SINGLE
+        || t == ValueType::COMPLEX || t == ValueType::COMPLEX_SINGLE
         || t == ValueType::LOGICAL || t == ValueType::CHAR || isIntegerType(t);
 }
 
@@ -53,6 +53,22 @@ inline bool int64EqualElem(const Value &a, keel::ArrayRef<keel::f64> av, keel::u
         if (keel::floor(d) != d) return false;
         return static_cast<keel::i64>(d) == s;
     };
+    auto readRealIfZeroImag = [](const Value &v, keel::ArrayRef<keel::f64> vv, keel::usize idx, keel::f64 &outReal) -> bool {
+        if (v.type() == ValueType::COMPLEX) {
+            const keel::c64 c = v.complexData()[idx];
+            if (c.imag() != 0.0) return false;
+            outReal = c.real();
+            return true;
+        }
+        if (v.type() == ValueType::COMPLEX_SINGLE) {
+            const keel::c32 c = v.complexSingleData()[idx];
+            if (c.imag() != 0.0f) return false;
+            outReal = keel::as<keel::f64>(c.real());
+            return true;
+        }
+        outReal = vv[idx];
+        return true;
+    };
     const ValueType ta = a.type(), tb = b.type();
     if (ta == ValueType::INT64 && tb == ValueType::UINT64) {
         const keel::i64 sa = a.int64Data()[ia];
@@ -65,36 +81,20 @@ inline bool int64EqualElem(const Value &a, keel::ArrayRef<keel::f64> av, keel::u
         return sb >= 0 && ua == static_cast<keel::u64>(sb);
     }
     if (ta == ValueType::INT64) {
-        const keel::i64 sa = a.int64Data()[ia];
-        if (tb == ValueType::COMPLEX) {
-            const keel::c64 cb = b.complexData()[ib];
-            return cb.imag() == 0.0 && cmpI64WithF64(sa, cb.real());
-        }
-        return cmpI64WithF64(sa, bv[ib]);
+        keel::f64 rb = 0.0;
+        return readRealIfZeroImag(b, bv, ib, rb) && cmpI64WithF64(a.int64Data()[ia], rb);
     }
     if (ta == ValueType::UINT64) {
-        const keel::u64 ua = a.uint64Data()[ia];
-        if (tb == ValueType::COMPLEX) {
-            const keel::c64 cb = b.complexData()[ib];
-            return cb.imag() == 0.0 && cmpU64WithF64(ua, cb.real());
-        }
-        return cmpU64WithF64(ua, bv[ib]);
+        keel::f64 rb = 0.0;
+        return readRealIfZeroImag(b, bv, ib, rb) && cmpU64WithF64(a.uint64Data()[ia], rb);
     }
     if (tb == ValueType::INT64) {
-        const keel::i64 sb = b.int64Data()[ib];
-        if (ta == ValueType::COMPLEX) {
-            const keel::c64 ca = a.complexData()[ia];
-            return ca.imag() == 0.0 && cmpI64WithF64(sb, ca.real());
-        }
-        return cmpI64WithF64(sb, av[ia]);
+        keel::f64 ra = 0.0;
+        return readRealIfZeroImag(a, av, ia, ra) && cmpI64WithF64(b.int64Data()[ib], ra);
     }
     if (tb == ValueType::UINT64) {
-        const keel::u64 ub = b.uint64Data()[ib];
-        if (ta == ValueType::COMPLEX) {
-            const keel::c64 ca = a.complexData()[ia];
-            return ca.imag() == 0.0 && cmpU64WithF64(ub, ca.real());
-        }
-        return cmpU64WithF64(ub, av[ia]);
+        keel::f64 ra = 0.0;
+        return readRealIfZeroImag(a, av, ia, ra) && cmpU64WithF64(b.uint64Data()[ib], ra);
     }
     return false;
 }
@@ -177,29 +177,31 @@ bool valuesEqual(const Value &a, const Value &b, bool nanEqual, keel::Allocator 
         if (has64) {
             keel::ArenaTemp scratch = keel::get_scratch(mr);
             const keel::ArrayRef<keel::f64> av =
-                (ta != ValueType::INT64 && ta != ValueType::UINT64 && ta != ValueType::COMPLEX)
+                (ta != ValueType::INT64 && ta != ValueType::UINT64 && !a.isComplex())
                     ? a.viewDouble(scratch) : keel::ArrayRef<keel::f64>{};
             const keel::ArrayRef<keel::f64> bv =
-                (tb != ValueType::INT64 && tb != ValueType::UINT64 && tb != ValueType::COMPLEX)
+                (tb != ValueType::INT64 && tb != ValueType::UINT64 && !b.isComplex())
                     ? b.viewDouble(scratch) : keel::ArrayRef<keel::f64>{};
             for (keel::usize i = 0; i < n; ++i) {
                 if (!int64EqualElem(a, av, i, b, bv, i)) return false;
             }
             return true;
         }
-        if (ta == ValueType::COMPLEX || tb == ValueType::COMPLEX) {
+        if (a.isComplex() || b.isComplex()) {
             keel::ArenaTemp scratch = keel::get_scratch(mr);
             const keel::ArrayRef<keel::f64> av =
-                (ta != ValueType::COMPLEX) ? a.viewDouble(scratch) : keel::ArrayRef<keel::f64>{};
+                !a.isComplex() ? a.viewDouble(scratch) : keel::ArrayRef<keel::f64>{};
             const keel::ArrayRef<keel::f64> bv =
-                (tb != ValueType::COMPLEX) ? b.viewDouble(scratch) : keel::ArrayRef<keel::f64>{};
-            const keel::c64 *ca = (ta == ValueType::COMPLEX) ? a.complexData() : nullptr;
-            const keel::c64 *cb = (tb == ValueType::COMPLEX) ? b.complexData() : nullptr;
+                !b.isComplex() ? b.viewDouble(scratch) : keel::ArrayRef<keel::f64>{};
+            const keel::ArrayRef<keel::c64> ca =
+                a.isComplex() ? a.viewComplex(scratch) : keel::ArrayRef<keel::c64>{};
+            const keel::ArrayRef<keel::c64> cb =
+                b.isComplex() ? b.viewComplex(scratch) : keel::ArrayRef<keel::c64>{};
             for (keel::usize i = 0; i < n; ++i) {
-                const keel::f64 ra = ca ? ca[i].real() : av[i];
-                const keel::f64 ia = ca ? ca[i].imag() : 0.0;
-                const keel::f64 rb = cb ? cb[i].real() : bv[i];
-                const keel::f64 ib = cb ? cb[i].imag() : 0.0;
+                const keel::f64 ra = !ca.empty() ? ca[i].real() : av[i];
+                const keel::f64 ia = !ca.empty() ? ca[i].imag() : 0.0;
+                const keel::f64 rb = !cb.empty() ? cb[i].real() : bv[i];
+                const keel::f64 ib = !cb.empty() ? cb[i].imag() : 0.0;
                 const bool rEq = (ra == rb) || (nanEqual && keel::is_nan(ra) && keel::is_nan(rb));
                 const bool iEq = (ia == ib) || (nanEqual && keel::is_nan(ia) && keel::is_nan(ib));
                 if (!rEq || !iEq) return false;
@@ -239,6 +241,21 @@ bool valuesEqual(const Value &a, const Value &b, bool nanEqual, keel::Allocator 
     }
     if (t == ValueType::COMPLEX) {
         const keel::c64 *ca = a.complexData(), *cb = b.complexData();
+        for (keel::usize i = 0; i < n; ++i) {
+            if (ca[i] == cb[i]) continue;
+            if (nanEqual) {
+                bool rEq = (ca[i].real() == cb[i].real())
+                           || (keel::is_nan(ca[i].real()) && keel::is_nan(cb[i].real()));
+                bool iEq = (ca[i].imag() == cb[i].imag())
+                           || (keel::is_nan(ca[i].imag()) && keel::is_nan(cb[i].imag()));
+                if (rEq && iEq) continue;
+            }
+            return false;
+        }
+        return true;
+    }
+    if (t == ValueType::COMPLEX_SINGLE) {
+        const keel::c32 *ca = a.complexSingleData(), *cb = b.complexSingleData();
         for (keel::usize i = 0; i < n; ++i) {
             if (ca[i] == cb[i]) continue;
             if (nanEqual) {
@@ -306,7 +323,7 @@ Value isempty(const Value &x, keel::Allocator *mr)   { return Value::logicalScal
 Value isscalar(const Value &x, keel::Allocator *mr)  { return Value::logicalScalar(x.isScalar(), mr); }
 Value isinteger(const Value &x, keel::Allocator *mr) { return Value::logicalScalar(isIntegerType(x.type()), mr); }
 Value isfloat(const Value &x, keel::Allocator *mr)   { return Value::logicalScalar(isFloatType(x.type()), mr); }
-Value issingle(const Value &x, keel::Allocator *mr)  { return Value::logicalScalar(x.type() == ValueType::SINGLE || x.isSingleComplex(), mr); }
+Value issingle(const Value &x, keel::Allocator *mr)  { return Value::logicalScalar(x.type() == ValueType::SINGLE || x.type() == ValueType::COMPLEX_SINGLE, mr); }
 // nk has no sparse-matrix storage class -- issparse always returns
 // false for any input. Matches reference engine on dense inputs (which is all
 // nk can produce). Covers the FAIL row in PROGRESS for issparse.
@@ -320,8 +337,10 @@ Value isnan(const Value &x, keel::Allocator *mr)
     auto r = createLike(x, ValueType::LOGICAL, p);
     const keel::usize n = x.numel();
     if (n == 0) return r;
-    if (x.isComplex()) {
+    if (x.type() == ValueType::COMPLEX) {
         keel::vmath::is_nan_mask<keel::c64>(x.complexData(), r.logicalDataMut(), n);
+    } else if (x.type() == ValueType::COMPLEX_SINGLE) {
+        keel::vmath::is_nan_mask<keel::c32>(x.complexSingleData(), r.logicalDataMut(), n);
     } else if (x.type() == ValueType::DOUBLE) {
         keel::vmath::is_nan_mask<keel::f64>(x.doubleData(), r.logicalDataMut(), n);
     } else if (x.type() == ValueType::SINGLE) {
@@ -340,8 +359,10 @@ Value isinf(const Value &x, keel::Allocator *mr)
     auto r = createLike(x, ValueType::LOGICAL, p);
     const keel::usize n = x.numel();
     if (n == 0) return r;
-    if (x.isComplex()) {
+    if (x.type() == ValueType::COMPLEX) {
         keel::vmath::is_inf_mask<keel::c64>(x.complexData(), r.logicalDataMut(), n);
+    } else if (x.type() == ValueType::COMPLEX_SINGLE) {
+        keel::vmath::is_inf_mask<keel::c32>(x.complexSingleData(), r.logicalDataMut(), n);
     } else if (x.type() == ValueType::DOUBLE) {
         keel::vmath::is_inf_mask<keel::f64>(x.doubleData(), r.logicalDataMut(), n);
     } else if (x.type() == ValueType::SINGLE) {
@@ -360,8 +381,10 @@ Value isfinite(const Value &x, keel::Allocator *mr)
     auto r = createLike(x, ValueType::LOGICAL, p);
     const keel::usize n = x.numel();
     if (n == 0) return r;
-    if (x.isComplex()) {
+    if (x.type() == ValueType::COMPLEX) {
         keel::vmath::is_finite_mask<keel::c64>(x.complexData(), r.logicalDataMut(), n);
+    } else if (x.type() == ValueType::COMPLEX_SINGLE) {
+        keel::vmath::is_finite_mask<keel::c32>(x.complexSingleData(), r.logicalDataMut(), n);
     } else if (x.type() == ValueType::DOUBLE) {
         keel::vmath::is_finite_mask<keel::f64>(x.doubleData(), r.logicalDataMut(), n);
     } else if (x.type() == ValueType::SINGLE) {
@@ -586,8 +609,10 @@ Value allfinite(const Value &x, keel::Allocator *mr)
             return Value::logicalScalar(keel::is_finite(x.singleData()[0]), mr);
         return Value::logicalScalar(true, mr);
     }
-    if (x.isComplex())
+    if (x.type() == ValueType::COMPLEX)
         return Value::logicalScalar(keel::vmath::all_finite<keel::c64>(x.complexData(), x.numel()), mr);
+    if (x.type() == ValueType::COMPLEX_SINGLE)
+        return Value::logicalScalar(keel::vmath::all_finite<keel::c32>(x.complexSingleData(), x.numel()), mr);
     if (x.type() == ValueType::DOUBLE)
         return Value::logicalScalar(keel::vmath::all_finite<keel::f64>(x.doubleData(), x.numel()), mr);
     if (x.type() == ValueType::SINGLE)
@@ -610,8 +635,10 @@ Value anynan(const Value &x, keel::Allocator *mr)
             return Value::logicalScalar(keel::is_nan(x.singleData()[0]), mr);
         return Value::logicalScalar(false, mr);
     }
-    if (x.isComplex())
+    if (x.type() == ValueType::COMPLEX)
         return Value::logicalScalar(keel::vmath::any_nan<keel::c64>(x.complexData(), x.numel()), mr);
+    if (x.type() == ValueType::COMPLEX_SINGLE)
+        return Value::logicalScalar(keel::vmath::any_nan<keel::c32>(x.complexSingleData(), x.numel()), mr);
     if (x.type() == ValueType::DOUBLE)
         return Value::logicalScalar(keel::vmath::any_nan<keel::f64>(x.doubleData(), x.numel()), mr);
     if (x.type() == ValueType::SINGLE)
@@ -656,8 +683,6 @@ Value classOf(const Value &x, keel::Allocator *mr)
     // OBJECT instances report their registered class name, not "object".
     if (x.isObject())
         return Value::fromString(x.objectClassNameRef(), mr);
-    if (x.isSingleComplex())
-        return Value::fromString("single", mr);
     return Value::fromString(mtypeName(x.type()), mr);
 }
 

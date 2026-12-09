@@ -347,8 +347,8 @@ keel::String formatCyclic(keel::StringRef fmt, keel::ArrayRef<Value> args, keel:
             // The reference engine uses the REAL part of a complex argument for every numeric
             // conversion (sprintf('%g',1+2i) -> "1"); the imaginary part is
             // discarded. Push the real part so formatOnce's toScalar succeeds.
-            if (a.type() == ValueType::COMPLEX)
-                stream.push_back(Value::scalar(a.complexData()[0].real(), p));
+            if (a.isComplex())
+                stream.push_back(Value::scalar(a.toComplex().real(), p));
             else
                 stream.push_back(a);
             continue;
@@ -359,6 +359,8 @@ keel::String formatCyclic(keel::StringRef fmt, keel::ArrayRef<Value> args, keel:
             if (a.type() == ValueType::DOUBLE) v = a.doubleData()[j];
             else if (a.isLogical())        v = a.logicalData()[j] ? 1.0 : 0.0;
             else if (a.type() == ValueType::COMPLEX) v = a.complexData()[j].real();
+            else if (a.type() == ValueType::COMPLEX_SINGLE)
+                v = keel::as<keel::f64>(a.complexSingleData()[j].real());
             else                           v = a(j);
             stream.push_back(Value::scalar(v, p));
         }

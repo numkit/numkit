@@ -17,7 +17,6 @@
 #include <keel/bits.h>
 #include <keel/math.h>
 #include <keel/ref.h>
-#include <numkit/sys/parallel_for.hpp>
 #include <numkit/sys/tensor_dispatch.hpp>
 #include <numkit/value/argcheck.hpp>
 #include <numkit/value/dims_args.hpp>
@@ -96,12 +95,17 @@ Value cumIntegerNative(const Value &x, keel::i32 dim, bool isProd, keel::Allocat
 Value cumComplexAlongDim(const Value &x, keel::i32 d, keel::vmath::CumScanOp op,
                          bool omitNan, const char *fn, keel::Allocator *mr)
 {
-    Value r = allocSameShapeUninit(x, ValueType::COMPLEX, mr, fn);
-    if (x.numel() == 0) return r;
+    Value r = allocSameShapeUninit(x, x.type(), mr, fn);
+    if (x.numel() == 0u) return r;
     const auto ext = numkit::sys::bnoExtentForDim(x.dims(), d);
     if (ext.N == 0u || ext.B == 0u || ext.O == 0u) return r;
-    keel::vmath::cumscan_bno_c64(
-        op, x.complexData(), ext.B, ext.N, ext.O, /*reverse=*/false, omitNan, r.complexDataMut());
+    if (x.type() == ValueType::COMPLEX_SINGLE) {
+        keel::vmath::cumscan_bno_c32(
+            op, x.complexSingleData(), ext.B, ext.N, ext.O, /*reverse=*/false, omitNan, r.complexSingleDataMut());
+    } else {
+        keel::vmath::cumscan_bno_c64(
+            op, x.complexData(), ext.B, ext.N, ext.O, /*reverse=*/false, omitNan, r.complexDataMut());
+    }
     return r;
 }
 
@@ -186,9 +190,10 @@ Value nnz(const Value &x, keel::Allocator *mr)
     keel::usize count = 0u;
     switch (x.type()) {
     case ValueType::LOGICAL: count = keel::vmath::count_nonzero<keel::u8>(x.logicalData(), n); break;
-    case ValueType::DOUBLE:  count = keel::vmath::count_nonzero<keel::f64>(x.doubleData(), n); break;
-    case ValueType::SINGLE:  count = keel::vmath::count_nonzero<keel::f32>(x.singleData(), n); break;
-    case ValueType::COMPLEX: count = keel::vmath::count_nonzero<keel::c64>(x.complexData(), n); break;
+    case ValueType::DOUBLE:         count = keel::vmath::count_nonzero<keel::f64>(x.doubleData(), n); break;
+    case ValueType::SINGLE:         count = keel::vmath::count_nonzero<keel::f32>(x.singleData(), n); break;
+    case ValueType::COMPLEX:        count = keel::vmath::count_nonzero<keel::c64>(x.complexData(), n); break;
+    case ValueType::COMPLEX_SINGLE: count = keel::vmath::count_nonzero<keel::c32>(x.complexSingleData(), n); break;
     case ValueType::INT8:    count = keel::vmath::count_nonzero<keel::i8>(x.int8Data(), n); break;
     case ValueType::INT16:   count = keel::vmath::count_nonzero<keel::i16>(x.int16Data(), n); break;
     case ValueType::INT32:   count = keel::vmath::count_nonzero<keel::i32>(x.int32Data(), n); break;
@@ -226,6 +231,10 @@ Value nonzeros(const Value &x, keel::Allocator *mr)
     case ValueType::COMPLEX: {
         const keel::c64 *p = x.complexData();
         return collectTypedNonzeros<keel::c64>(x, ValueType::COMPLEX, [&](keel::usize i) -> keel::c64 { return p[i]; }, mr);
+    }
+    case ValueType::COMPLEX_SINGLE: {
+        const keel::c32 *p = x.complexSingleData();
+        return collectTypedNonzeros<keel::c32>(x, ValueType::COMPLEX_SINGLE, [&](keel::usize i) -> keel::c32 { return p[i]; }, mr);
     }
     case ValueType::INT8: {
         const keel::i8 *p = x.int8Data();
@@ -271,7 +280,7 @@ Value cumsum(const Value &x, keel::Allocator *mr)
 {
     if (isIntegerType(x.type()))
         return cumIntegerNative(x, 0, /*isProd=*/false, mr);
-    if (x.type() == ValueType::COMPLEX)
+    if (x.isComplex())
         return cumComplexAlongDim(x, sys::firstNonSingletonDim(x), keel::vmath::CumScanOp::Sum, false, "cumsum", mr);
     if (x.isLogical())
         return cumsum(sys::toDoubleArray(x, mr), mr);
@@ -297,7 +306,7 @@ Value cumsum(const Value &x, keel::i32 dim, keel::Allocator *mr)
 {
     if (isIntegerType(x.type()))
         return cumIntegerNative(x, dim, /*isProd=*/false, mr);
-    if (x.type() == ValueType::COMPLEX) {
+    if (x.isComplex()) {
         return cumComplexAlongDim(
             x, dim <= 0 ? sys::firstNonSingletonDim(x) : dim,
             keel::vmath::CumScanOp::Sum, false, "cumsum", mr);
@@ -322,7 +331,7 @@ Value cumprod(const Value &x, keel::i32 dim, keel::Allocator *mr)
 {
     if (isIntegerType(x.type()))
         return cumIntegerNative(x, dim, /*isProd=*/true, mr);
-    if (x.type() == ValueType::COMPLEX) {
+    if (x.isComplex()) {
         return cumComplexAlongDim(
             x, dim <= 0 ? sys::firstNonSingletonDim(x) : dim,
             keel::vmath::CumScanOp::Prod, false, "cumprod", mr);
@@ -336,7 +345,7 @@ Value cummax(const Value &x, keel::i32 dim, keel::Allocator *mr)
 {
     if (x.isLogical() || isIntegerType(x.type()))
         return sys::narrowDoubleToType(cummax(sys::toDoubleArray(x, mr), dim, mr), x.type(), mr);
-    if (x.type() == ValueType::COMPLEX) {
+    if (x.isComplex()) {
         return cumComplexAlongDim(
             x, dim <= 0 ? sys::firstNonSingletonDim(x) : dim,
             keel::vmath::CumScanOp::Max, true, "cummax", mr);
@@ -348,7 +357,7 @@ Value cummin(const Value &x, keel::i32 dim, keel::Allocator *mr)
 {
     if (x.isLogical() || isIntegerType(x.type()))
         return sys::narrowDoubleToType(cummin(sys::toDoubleArray(x, mr), dim, mr), x.type(), mr);
-    if (x.type() == ValueType::COMPLEX) {
+    if (x.isComplex()) {
         return cumComplexAlongDim(
             x, dim <= 0 ? sys::firstNonSingletonDim(x) : dim,
             keel::vmath::CumScanOp::Min, true, "cummin", mr);
@@ -386,6 +395,17 @@ Value diff(const Value &x, keel::i32 n, keel::i32 dim, keel::Allocator *mr)
     if (isInt)
         return diffInteger(x, n, d, mr);
 
+    if (x.type() == ValueType::COMPLEX_SINGLE) {
+        Value cur = x;
+        for (keel::i32 pass = 0; pass < n; ++pass) {
+            const auto &curDims = cur.dims();
+            auto out = makeDiffOutput(curDims, d, 1u, ValueType::COMPLEX_SINGLE, mr);
+            const auto ext = numkit::sys::bnoExtentForDim(curDims, d);
+            keel::vmath::diff_once_bno_c32(cur.complexSingleData(), ext.B, ext.N, ext.O, out.complexSingleDataMut());
+            cur = keel::move(out);
+        }
+        return cur;
+    }
     if (x.type() == ValueType::COMPLEX) {
         Value cur = x;
         for (keel::i32 pass = 0; pass < n; ++pass) {

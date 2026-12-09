@@ -22,7 +22,6 @@
 #include <numkit/value/dims_args.hpp>
 #include <numkit/value/shape_ops.hpp>
 #include <numkit/value/value_factory.hpp>
-#include <numkit/sys/parallel_for.hpp>
 #include <numkit/value/error.hpp>
 #include <numkit/value/value.hpp>
 
@@ -83,25 +82,18 @@ Value abs(const Value &x, Value *hint, keel::Allocator *mr)
     if (isIntegerType(x.type()))
         return absIntegerSaturate(x, mr);
 
-    if (x.isComplex()) {
-        if (x.isSingleComplex()) {
-            Value r = vmath_detail::allocOrSteal(x, ValueType::SINGLE, hint, mr);
-            const keel::usize n = r.numel();
-            if (n == 0)
-                return r;
-            const keel::c64 *src = x.complexData();
-            keel::f32 *dst = r.singleDataMut();
-            numkit::detail::parallel_for(n, vmath_detail::kCxParallelThreshold, [=](keel::usize s, keel::usize e) {
-                for (keel::usize i = s; i < e; ++i)
-                    dst[i] = keel::as<keel::f32>(keel::abs(src[i]));
-            });
-            return r;
-        }
+    if (x.type() == ValueType::COMPLEX_SINGLE) {
+        Value r = vmath_detail::allocOrSteal(x, ValueType::SINGLE, hint, mr);
+        if (r.numel() > 0u)
+            keel::vmath::abs<keel::c32>(x.complexSingleData(), r.singleDataMut(), r.numel());
+        return r;
+    }
+    if (x.type() == ValueType::COMPLEX) {
         if (x.isScalar())
             return Value::scalar(keel::abs(x.toComplex()), mr);
         Value r = vmath_detail::allocOrSteal(x, ValueType::DOUBLE, hint, mr);
-        if (r.numel() > 0)
-            keel::vmath::abs(x.complexData(), r.doubleDataMut(), r.numel());
+        if (r.numel() > 0u)
+            keel::vmath::abs<keel::c64>(x.complexData(), r.doubleDataMut(), r.numel());
         return r;
     }
 
@@ -211,23 +203,21 @@ Value sign(const Value &x, Value *hint, keel::Allocator *mr)
     auto signOp = [](keel::f64 v) {
         return keel::is_nan(v) ? v : (v > 0.0) ? 1.0 : (v < 0.0 ? -1.0 : 0.0);
     };
-    if (x.isComplex()) {
-        auto unit = [](keel::c64 z) -> keel::c64 {
+    if (x.type() == ValueType::COMPLEX_SINGLE) {
+        Value out = vmath_detail::allocOrSteal(x, ValueType::COMPLEX_SINGLE, hint, mr);
+        if (out.numel() > 0u)
+            keel::vmath::sign<keel::c32>(x.complexSingleData(), out.complexSingleDataMut(), out.numel());
+        return out;
+    }
+    if (x.type() == ValueType::COMPLEX) {
+        if (x.isScalar()) {
+            const keel::c64 z = x.toComplex();
             const keel::f64 m = keel::abs(z);
-            return m == 0.0 ? keel::c64(0.0, 0.0) : z / m;
-        };
-        if (x.isScalar() && !x.isSingleComplex())
-            return Value::complexScalar(unit(x.toComplex()), mr);
-        Value out = vmath_detail::allocOrSteal(x, ValueType::COMPLEX, hint, mr, x.isSingleComplex());
-        const keel::usize n = out.numel();
-        if (n == 0)
-            return out;
-        const keel::c64 *src = x.complexData();
-        keel::c64 *dst = out.complexDataMut();
-        numkit::detail::parallel_for(n, vmath_detail::kCxParallelThreshold, [=](keel::usize s, keel::usize e) {
-            for (keel::usize i = s; i < e; ++i)
-                dst[i] = unit(src[i]);
-        });
+            return Value::complexScalar(m == 0.0 ? keel::c64(0.0, 0.0) : z / m, mr);
+        }
+        Value out = vmath_detail::allocOrSteal(x, ValueType::COMPLEX, hint, mr);
+        if (out.numel() > 0u)
+            keel::vmath::sign<keel::c64>(x.complexData(), out.complexDataMut(), out.numel());
         return out;
     }
     if (isIntegerType(x.type())) {

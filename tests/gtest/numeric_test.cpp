@@ -299,4 +299,46 @@ TEST_P(NumericTest, VmathSingleComplexAndFusionParity)
     EXPECT_LT(evalScalar("max(abs(double(rh) - (abs(x) + 0.5)));"), 1e-6);
 }
 
+TEST_P(NumericTest, ComplexSingleEndToEndParity)
+{
+    eval("z = single([1+2i, 3-4i; -1+0.5i, 2+1i]);");
+    eval("w = whos('z');");
+    EXPECT_DOUBLE_EQ(evalScalar("w.bytes;"), 32.0);
+    EXPECT_DOUBLE_EQ(evalScalar("double(strcmp(w.class, 'single'));"), 1.0);
+    EXPECT_DOUBLE_EQ(evalScalar("double(w.complex);"), 1.0);
+    EXPECT_EQ(eval("z;").type(), numkit::ValueType::COMPLEX_SINGLE);
+
+    // Mixed single / complex-single arithmetic and transpose / ctranspose
+    eval("z_plus = z + single(2);");
+    EXPECT_EQ(eval("z_plus;").type(), numkit::ValueType::COMPLEX_SINGLE);
+    EXPECT_LT(evalScalar("max(abs(double(z_plus) - (double(z) + 2)), [], 'all');"), 1e-6);
+    eval("z_prod = z .* single([1 2; 3 4]); z_mat = z * z'; z_tp = z.';");
+    EXPECT_EQ(eval("z_prod;").type(), numkit::ValueType::COMPLEX_SINGLE);
+    EXPECT_EQ(eval("z_mat;").type(), numkit::ValueType::COMPLEX_SINGLE);
+    EXPECT_EQ(eval("z_tp;").type(), numkit::ValueType::COMPLEX_SINGLE);
+
+    // Reductions, transforms, roots, concatenation, indexing, and real narrowing
+    EXPECT_EQ(eval("sum(z);").type(), numkit::ValueType::COMPLEX_SINGLE);
+    EXPECT_EQ(eval("min(z);").type(), numkit::ValueType::COMPLEX_SINGLE);
+    EXPECT_EQ(eval("max(z);").type(), numkit::ValueType::COMPLEX_SINGLE);
+    EXPECT_DOUBLE_EQ(evalScalar("double(all(any(z)));"), 1.0);
+    EXPECT_DOUBLE_EQ(evalScalar("double(all(all(z)));"), 1.0);
+
+    eval("fz = fft(single([1+1i, 2-1i, 3+0.5i, 4]));");
+    EXPECT_EQ(eval("fz;").type(), numkit::ValueType::COMPLEX_SINGLE);
+    EXPECT_LT(evalScalar("max(abs(double(fz) - fft([1+1i, 2-1i, 3+0.5i, 4])));"), 1e-5);
+
+    eval("rz = roots(single([1, 0, 1]));");
+    EXPECT_EQ(eval("rz;").type(), numkit::ValueType::COMPLEX_SINGLE);
+    EXPECT_LT(evalScalar("max(abs(abs(double(rz)) - 1));"), 1e-6);
+
+    eval("zc = [z, single([5; 6])];");
+    EXPECT_EQ(eval("zc;").type(), numkit::ValueType::COMPLEX_SINGLE);
+    EXPECT_EQ(eval("z(1, 2);").type(), numkit::ValueType::COMPLEX_SINGLE);
+
+    eval("zr = z - 1i .* imag(z);");
+    EXPECT_EQ(eval("zr;").type(), numkit::ValueType::SINGLE);
+    EXPECT_DOUBLE_EQ(evalScalar("double(isreal(zr) && isa(zr, 'single'));"), 1.0);
+}
+
 INSTANTIATE_DUAL(NumericTest);

@@ -15,7 +15,6 @@
 #include <keel/radix_sort.h>
 #include <keel/string.h>
 #include <keel/vmath.h>
-#include <numkit/sys/parallel_for.hpp>
 #include <numkit/builtin/elmat.hpp>
 
 #include <numkit/value/value.hpp>
@@ -46,46 +45,39 @@ Value pageTransposeT(const Value &x, ValueType ty, bool conjugate, keel::Allocat
     auto out = (P == 1u)
         ? Value::matrixUninit(N, M, ty, mr)
         : Value::matrix3dUninit(N, M, P, ty, mr);
-    if (M == 0 || N == 0 || P == 0)
+    if (M == 0u || N == 0u || P == 0u)
         return out;
 
-    const T *src = static_cast<const T *>(x.rawData());
-    T *dst       = static_cast<T *>(out.rawDataMut());
-    const keel::usize pageInElems  = M * N;
-    const keel::usize pageOutElems = N * M;
-
-    const keel::usize thresh = (P >= 2u && P * pageInElems >= 16384u) ? 1u : (P + 1u);
-    numkit::detail::parallel_for(P, thresh,
-        [=](keel::usize p0, keel::usize p1) {
-            for (keel::usize p = p0; p < p1; ++p) {
-                const T *sp = src + p * pageInElems;
-                T *dp       = dst + p * pageOutElems;
-                if constexpr (keel::IsSame<T, keel::c64>) {
-                    keel::linalg::blas::transpose_complex_2d<keel::c64>(sp, dp, M, N, conjugate);
-                } else {
-                    (void)conjugate;
-                    keel::linalg::blas::transpose_bytes_2d(sp, dp, M, N, sizeof(T));
-                }
-            }
-        });
+    if constexpr (keel::IsSame<T, keel::c64>) {
+        keel::linalg::blas::transpose_pages_complex_3d<keel::c64>(
+            x.complexData(), out.complexDataMut(), M, N, P, conjugate);
+    } else if constexpr (keel::IsSame<T, keel::c32>) {
+        keel::linalg::blas::transpose_pages_complex_3d<keel::c32>(
+            x.complexSingleData(), out.complexSingleDataMut(), M, N, P, conjugate);
+    } else {
+        (void)conjugate;
+        keel::linalg::blas::transpose_pages_bytes_3d(
+            x.rawData(), out.rawDataMut(), M, N, P, sizeof(T));
+    }
     return out;
 }
 
 Value pageTransposeAny(const Value &x, bool conjugate, keel::Allocator *mr)
 {
     switch (x.type()) {
-    case ValueType::DOUBLE:  return pageTransposeT<keel::f64>(x, ValueType::DOUBLE, conjugate, mr);
-    case ValueType::SINGLE:  return pageTransposeT<keel::f32>(x, ValueType::SINGLE, conjugate, mr);
-    case ValueType::COMPLEX: return pageTransposeT<keel::c64>(x, ValueType::COMPLEX, conjugate, mr);
-    case ValueType::INT8:    return pageTransposeT<keel::i8>(x, ValueType::INT8, conjugate, mr);
-    case ValueType::INT16:   return pageTransposeT<keel::i16>(x, ValueType::INT16, conjugate, mr);
-    case ValueType::INT32:   return pageTransposeT<keel::i32>(x, ValueType::INT32, conjugate, mr);
-    case ValueType::INT64:   return pageTransposeT<keel::i64>(x, ValueType::INT64, conjugate, mr);
-    case ValueType::UINT8:   return pageTransposeT<keel::u8>(x, ValueType::UINT8, conjugate, mr);
-    case ValueType::UINT16:  return pageTransposeT<keel::u16>(x, ValueType::UINT16, conjugate, mr);
-    case ValueType::UINT32:  return pageTransposeT<keel::u32>(x, ValueType::UINT32, conjugate, mr);
-    case ValueType::UINT64:  return pageTransposeT<keel::u64>(x, ValueType::UINT64, conjugate, mr);
-    case ValueType::LOGICAL: return pageTransposeT<keel::u8>(x, ValueType::LOGICAL, conjugate, mr);
+    case ValueType::DOUBLE:         return pageTransposeT<keel::f64>(x, ValueType::DOUBLE, conjugate, mr);
+    case ValueType::SINGLE:         return pageTransposeT<keel::f32>(x, ValueType::SINGLE, conjugate, mr);
+    case ValueType::COMPLEX:        return pageTransposeT<keel::c64>(x, ValueType::COMPLEX, conjugate, mr);
+    case ValueType::COMPLEX_SINGLE: return pageTransposeT<keel::c32>(x, ValueType::COMPLEX_SINGLE, conjugate, mr);
+    case ValueType::INT8:           return pageTransposeT<keel::i8>(x, ValueType::INT8, conjugate, mr);
+    case ValueType::INT16:          return pageTransposeT<keel::i16>(x, ValueType::INT16, conjugate, mr);
+    case ValueType::INT32:          return pageTransposeT<keel::i32>(x, ValueType::INT32, conjugate, mr);
+    case ValueType::INT64:          return pageTransposeT<keel::i64>(x, ValueType::INT64, conjugate, mr);
+    case ValueType::UINT8:          return pageTransposeT<keel::u8>(x, ValueType::UINT8, conjugate, mr);
+    case ValueType::UINT16:         return pageTransposeT<keel::u16>(x, ValueType::UINT16, conjugate, mr);
+    case ValueType::UINT32:         return pageTransposeT<keel::u32>(x, ValueType::UINT32, conjugate, mr);
+    case ValueType::UINT64:         return pageTransposeT<keel::u64>(x, ValueType::UINT64, conjugate, mr);
+    case ValueType::LOGICAL:        return pageTransposeT<keel::u8>(x, ValueType::LOGICAL, conjugate, mr);
     default:
         throw Error("pagetranspose: unsupported input type",
                     0, 0, "pagetranspose", "", "numkit:pagetranspose:badType");
@@ -93,24 +85,10 @@ Value pageTransposeAny(const Value &x, bool conjugate, keel::Allocator *mr)
 }
 
 template <typename T>
-[[nodiscard]] inline T dotMatScalar(const T *xp, const T *yp, keel::usize K,
-                                    bool conjX, bool conjY) noexcept
-{
-    if constexpr (keel::IsSame<T, keel::c64>) {
-        // Note: keel::vmath::dot_conj(u, v) computes sum(u * conj(v)).
-        if (!conjX && !conjY) return keel::vmath::dot<keel::c64>(xp, yp, K);
-        if (conjX && !conjY)  return keel::vmath::dot_conj<keel::c64>(yp, xp, K);
-        if (!conjX && conjY)  return keel::vmath::dot_conj<keel::c64>(xp, yp, K);
-        return keel::conj(keel::vmath::dot<keel::c64>(xp, yp, K));
-    }
-    return keel::vmath::dot<T>(xp, yp, K);
-}
-
-template <typename T>
 inline keel::linalg::MatrixTranspose toPageBlasTrans(TranspOp tr) noexcept
 {
     if (tr == TranspOp::None) return keel::linalg::MatrixTranspose::NoTrans;
-    if constexpr (keel::IsSame<T, keel::c64>) {
+    if constexpr (keel::IsSame<T, keel::c64> || keel::IsSame<T, keel::c32>) {
         return (tr == TranspOp::CTranspose) ? keel::linalg::MatrixTranspose::ConjTrans
                                             : keel::linalg::MatrixTranspose::Trans;
     } else {
@@ -118,71 +96,11 @@ inline keel::linalg::MatrixTranspose toPageBlasTrans(TranspOp tr) noexcept
     }
 }
 
-template <typename T>
-inline void runPageMatmulTrans(const T *xp, keel::usize lda, TranspOp tx,
-                               const T *yp, keel::usize ldb, TranspOp ty,
-                               T *zp, keel::usize M, keel::usize N, keel::usize K,
-                               bool serialWorker = false)
-{
-    (void)serialWorker;
-    if (M == 1u && N == 1u) {
-        zp[0] = dotMatScalar<T>(
-            xp, yp, K, tx == TranspOp::CTranspose, ty == TranspOp::CTranspose);
-        return;
-    }
-    auto makeS = [](keel::f64 v) constexpr noexcept -> T {
-        if constexpr (keel::IsSame<T, keel::c64>) return keel::c64(v, 0.0);
-        else return static_cast<T>(v);
-    };
-    if (M == 1u && ty == TranspOp::None) {
-        if constexpr (keel::IsSame<T, keel::c64>) {
-            if (tx == TranspOp::CTranspose) {
-                keel::ArenaTemp scratch = keel::get_scratch();
-                auto xConj = scratch.alloc_slice<keel::c64>(K);
-                for (keel::usize k = 0u; k < K; ++k) xConj[k] = keel::conj(xp[k]);
-                keel::linalg::blas::gemv<keel::c64>(
-                    keel::linalg::MatrixTranspose::Trans, K, N,
-                    makeS(1.0), yp, ldb, xConj.data(), 1,
-                    makeS(0.0), zp, 1);
-                return;
-            }
-        }
-        keel::linalg::blas::gemv<T>(
-            keel::linalg::MatrixTranspose::Trans, K, N,
-            makeS(1.0), yp, ldb, xp, 1,
-            makeS(0.0), zp, 1);
-        return;
-    }
-    if (N == 1u && ty != TranspOp::CTranspose) {
-        const keel::usize xRows = (tx == TranspOp::None) ? M : K;
-        const keel::usize xCols = (tx == TranspOp::None) ? K : M;
-        keel::linalg::blas::gemv<T>(
-            toPageBlasTrans<T>(tx), xRows, xCols,
-            makeS(1.0), xp, lda, yp, 1,
-            makeS(0.0), zp, 1);
-        return;
-    }
-    keel::linalg::blas::gemm<T>(toPageBlasTrans<T>(tx), toPageBlasTrans<T>(ty),
-                                M, N, K,
-                                makeS(1.0), xp, lda,
-                                yp, ldb,
-                                makeS(0.0), zp, M);
-}
-
 template <typename T> constexpr ValueType pagemtimesElemMType();
-template <> constexpr ValueType pagemtimesElemMType<keel::f64 >() { return ValueType::DOUBLE;  }
-template <> constexpr ValueType pagemtimesElemMType<keel::f32  >() { return ValueType::SINGLE;  }
-template <> constexpr ValueType pagemtimesElemMType<keel::c64>() { return ValueType::COMPLEX; }
-
-template <typename T, typename SrcT>
-void materialisePage(T *dst, const SrcT *src, keel::usize pageOff,
-                     keel::usize rowDim, keel::usize colDim)
-{
-    const keel::usize pageElems = rowDim * colDim;
-    const keel::usize base = pageOff * pageElems;
-    for (keel::usize i = 0; i < pageElems; ++i)
-        dst[i] = static_cast<T>(src[base + i]);
-}
+template <> constexpr ValueType pagemtimesElemMType<keel::f64>() { return ValueType::DOUBLE;         }
+template <> constexpr ValueType pagemtimesElemMType<keel::f32>() { return ValueType::SINGLE;         }
+template <> constexpr ValueType pagemtimesElemMType<keel::c64>() { return ValueType::COMPLEX;        }
+template <> constexpr ValueType pagemtimesElemMType<keel::c32>() { return ValueType::COMPLEX_SINGLE; }
 
 template <typename T>
 Value pagemtimesImpl(const Value &x, TranspOp tx, const Value &y, TranspOp ty, keel::Allocator *mr)
@@ -213,16 +131,16 @@ Value pagemtimesImpl(const Value &x, TranspOp tx, const Value &y, TranspOp ty, k
     const keel::i32 outBatchNd = keel::max(xb, yb);
     keel::usize xBatch[kMaxNd], yBatch[kMaxNd], outBatch[kMaxNd];
     for (keel::i32 i = 0; i < outBatchNd; ++i) {
-        xBatch[i] = (i < xb) ? xd.dim(2 + i) : 1;
-        yBatch[i] = (i < yb) ? yd.dim(2 + i) : 1;
-        if (xBatch[i] != yBatch[i] && xBatch[i] != 1 && yBatch[i] != 1)
+        xBatch[i] = (i < xb) ? xd.dim(2 + i) : 1u;
+        yBatch[i] = (i < yb) ? yd.dim(2 + i) : 1u;
+        if (xBatch[i] != yBatch[i] && xBatch[i] != 1u && yBatch[i] != 1u)
             throw Error("pagemtimes: batch dimensions must broadcast "
                         "(each axis must match or be 1)",
                         0, 0, "pagemtimes", "", "numkit:pagemtimes:dimagree");
         outBatch[i] = keel::max(xBatch[i], yBatch[i]);
     }
 
-    keel::usize batchN = 1;
+    keel::usize batchN = 1u;
     for (keel::i32 i = 0; i < outBatchNd; ++i) batchN *= outBatch[i];
 
     const keel::i32 outNd = 2 + outBatchNd;
@@ -231,109 +149,30 @@ Value pagemtimesImpl(const Value &x, TranspOp tx, const Value &y, TranspOp ty, k
     outDimArr[1] = N;
     for (keel::i32 i = 0; i < outBatchNd; ++i) outDimArr[2 + i] = outBatch[i];
     const Dims outDimsObj(outDimArr, outNd);
-    if (M == 0 || N == 0 || K == 0 || batchN == 0)
+    if (M == 0u || N == 0u || K == 0u || batchN == 0u)
         return createForDims(outDimsObj, pagemtimesElemMType<T>(), mr);
 
     auto z = numkit::createForDimsUninit(outDimsObj, pagemtimesElemMType<T>(), mr);
-
     T *zData = static_cast<T *>(z.rawDataMut());
-    const keel::usize xPageStride = xRowDim * xColDim;
-    const keel::usize yPageStride = yRowDim * yColDim;
-    const keel::usize zPageStride = M * N;
 
-    // Hoist viewComplex / viewDouble once so per-page work never allocates full views.
     keel::ArenaTemp viewScratch = keel::get_scratch(mr);
-    const T *xBaseDirect = nullptr;
-    const T *yBaseDirect = nullptr;
-    const keel::f64 *xBaseDouble = nullptr;
-    const keel::f64 *yBaseDouble = nullptr;
-    if constexpr (keel::IsSame<T, keel::c64>) {
-        xBaseDirect = x.viewComplex(viewScratch).data();
-        yBaseDirect = y.viewComplex(viewScratch).data();
-    } else {
-        if (x.type() == pagemtimesElemMType<T>())
-            xBaseDirect = static_cast<const T *>(x.rawData());
-        else
-            xBaseDouble = x.viewDouble(viewScratch).data();
-        if (y.type() == pagemtimesElemMType<T>())
-            yBaseDirect = static_cast<const T *>(y.rawData());
-        else
-            yBaseDouble = y.viewDouble(viewScratch).data();
-    }
-
+    auto getTypedPtr = [&](const Value &v) -> const T * {
+        if constexpr (keel::IsSame<T, keel::c64>) return v.viewComplex(viewScratch).data();
+        else if constexpr (keel::IsSame<T, keel::c32>) return v.viewComplexSingle(viewScratch).data();
+        else if constexpr (keel::IsSame<T, keel::f32>) return v.viewSingle(viewScratch).data();
+        else return v.viewDouble(viewScratch).data();
+    };
+    const T *xp = getTypedPtr(x);
+    const T *yp = getTypedPtr(y);
     const keel::usize lda = keel::max<keel::usize>(xRowDim, 1u);
     const keel::usize ldb = keel::max<keel::usize>(yRowDim, 1u);
-
-    if (outBatchNd == 0) {
-        keel::ArenaTemp scratch = keel::get_scratch(mr);
-        keel::Array<T> scratchX(scratch.allocator()), scratchY(scratch.allocator());
-        const T *xp = xBaseDirect ? xBaseDirect
-                                  : (scratchX.resize(xPageStride),
-                                     materialisePage(scratchX.data(), xBaseDouble, 0u, xRowDim, xColDim),
-                                     scratchX.data());
-        const T *yp = yBaseDirect ? yBaseDirect
-                                  : (scratchY.resize(yPageStride),
-                                     materialisePage(scratchY.data(), yBaseDouble, 0u, yRowDim, yColDim),
-                                     scratchY.data());
-        runPageMatmulTrans<T>(xp, lda, tx, yp, ldb, ty, zData, M, N, K);
-        return z;
-    }
-
-    keel::usize xBatchStride[kMaxNd], yBatchStride[kMaxNd];
-    {
-        keel::usize sx = 1, sy = 1;
-        for (keel::i32 i = 0; i < outBatchNd; ++i) {
-            xBatchStride[i] = sx;
-            yBatchStride[i] = sy;
-            sx *= xBatch[i];
-            sy *= yBatch[i];
-        }
-    }
-
-    const keel::usize perPageWork = M * N * K;
-    const keel::usize elemScale = keel::IsSame<T, keel::c64> ? 4u : 1u;
-    const bool innerAlreadyParallel = (N >= 32u && perPageWork * elemScale >= 131072u);
-    const bool useParallelPages = (batchN >= 2u)
-        && (batchN * perPageWork * elemScale >= 8192u)
-        && (batchN >= 8u || !innerAlreadyParallel);
-
-    auto execPageRange = [&](keel::usize pStart, keel::usize pEnd, keel::Allocator *sAlloc) {
-        keel::Array<T> scratchX(sAlloc), scratchY(sAlloc);
-        if (!xBaseDirect) scratchX.resize(xPageStride);
-        if (!yBaseDirect) scratchY.resize(yPageStride);
-
-        for (keel::usize pageIdx = pStart; pageIdx < pEnd; ++pageIdx) {
-            keel::usize tmp  = pageIdx;
-            keel::usize xOff = 0u, yOff = 0u;
-            for (keel::i32 i = 0; i < outBatchNd; ++i) {
-                const keel::usize ob = outBatch[i];
-                const keel::usize c  = tmp % ob;
-                tmp /= ob;
-                if (xBatch[i] != 1u) xOff += c * xBatchStride[i];
-                if (yBatch[i] != 1u) yOff += c * yBatchStride[i];
-            }
-            const T *xp = xBaseDirect ? (xBaseDirect + xOff * xPageStride)
-                                      : (materialisePage(scratchX.data(), xBaseDouble, xOff, xRowDim, xColDim),
-                                         scratchX.data());
-            const T *yp = yBaseDirect ? (yBaseDirect + yOff * yPageStride)
-                                      : (materialisePage(scratchY.data(), yBaseDouble, yOff, yRowDim, yColDim),
-                                         scratchY.data());
-            runPageMatmulTrans<T>(xp, lda, tx, yp, ldb, ty,
-                                  zData + pageIdx * zPageStride, M, N, K, useParallelPages);
-        }
-    };
-
-    if (useParallelPages) {
-        numkit::detail::parallel_for(batchN, 1u,
-            [&](keel::usize pStart, keel::usize pEnd) {
-                keel::ArenaTemp wScratch = keel::get_scratch();
-                execPageRange(pStart, pEnd, wScratch.allocator());
-            });
-    } else {
-        keel::ArenaTemp scratch = keel::get_scratch(mr);
-        execPageRange(0u, batchN, scratch.allocator());
-    }
-
+    const keel::usize nb = keel::as<keel::usize>(outBatchNd);
+    keel::linalg::blas::gemm_batched_nd<T>(
+        toPageBlasTrans<T>(tx), toPageBlasTrans<T>(ty),
+        M, N, K,
+        xp, lda, keel::ArrayRef<keel::usize>(xBatch, nb),
+        yp, ldb, keel::ArrayRef<keel::usize>(yBatch, nb),
+        zData, M, keel::ArrayRef<keel::usize>(outBatch, nb));
     return z;
 }
 
@@ -614,17 +453,18 @@ Value pagemtimes(const Value &x, TranspOp tx, const Value &y, TranspOp ty, keel:
     // reference engine type promotion: COMPLEX wins over real; SINGLE wins over
     // DOUBLE. Integer/logical/char inputs are rejected — pagemtimes
     // requires floating or complex inputs.
-    auto isFloatLike = [](ValueType t) {
-        return t == ValueType::DOUBLE || t == ValueType::SINGLE || t == ValueType::COMPLEX;
-    };
-    if (!isFloatLike(x.type()) || !isFloatLike(y.type()))
+    if (!isFloatType(x.type()) || !isFloatType(y.type()))
         throw Error("pagemtimes: inputs must be 'single', 'double', or complex",
                      0, 0, "pagemtimes", "", "numkit:pagemtimes:type");
-    if (x.isComplex() || y.isComplex())
-        return pagemtimesImpl<keel::c64>(x, tx, y, ty, mr);
+    if (x.isComplex() || y.isComplex()) {
+        const bool outSingle = (x.type() == ValueType::COMPLEX_SINGLE || x.type() == ValueType::SINGLE ||
+                                y.type() == ValueType::COMPLEX_SINGLE || y.type() == ValueType::SINGLE);
+        return outSingle ? pagemtimesImpl<keel::c32>(x, tx, y, ty, mr)
+                         : pagemtimesImpl<keel::c64>(x, tx, y, ty, mr);
+    }
     if (x.type() == ValueType::SINGLE || y.type() == ValueType::SINGLE)
-        return pagemtimesImpl<keel::f32  >(x, tx, y, ty, mr);
-    return     pagemtimesImpl<keel::f64 >(x, tx, y, ty, mr);
+        return pagemtimesImpl<keel::f32>(x, tx, y, ty, mr);
+    return pagemtimesImpl<keel::f64>(x, tx, y, ty, mr);
 }
 
 Value pagemtimes(const Value &x, const Value &a1, const Value &a2, const Value &a3, keel::Allocator *mr)

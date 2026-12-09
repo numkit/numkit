@@ -20,7 +20,6 @@
 #include <numkit/core/engine.hpp>
 #include <numkit/value/index.hpp>
 #include <numkit/builtin/ops.hpp>
-#include <numkit/sys/parallel_for.hpp>
 
 #include "core/vm/vm_internal.hpp"
 
@@ -908,6 +907,7 @@ enter_frame:
                                              engine_.mr_);
                 } else if (ix.type() == ValueType::DOUBLE && ix.numel() > 1
                            && (mv.type() == ValueType::DOUBLE || mv.type() == ValueType::COMPLEX
+                               || mv.type() == ValueType::COMPLEX_SINGLE
                                || mv.type() == ValueType::SINGLE || mv.type() == ValueType::LOGICAL)) {
                     R[I.a] = mv.indexGetByDouble(ix, engine_.mr_);
                 } else {
@@ -1063,7 +1063,8 @@ enter_frame:
                     R[I.a] = mv.makeSliceView(Dims(rows, 1u), col * rows, engine_.mr_);
                     break;
                 }
-                if ((mv.isHeapType(ValueType::COMPLEX) || mv.isHeapType(ValueType::SINGLE))
+                if ((mv.isHeapType(ValueType::COMPLEX) || mv.isHeapType(ValueType::COMPLEX_SINGLE)
+                     || mv.isHeapType(ValueType::SINGLE))
                     && mv.heapDims().ndim() <= 2 && R[I.c].isDoubleScalar()) {
                     const auto &hd = mv.heapDims();
                     const keel::usize rows = hd.rows();

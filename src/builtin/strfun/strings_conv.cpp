@@ -84,7 +84,9 @@ keel::String num2strComplexArray(const Value &x, keel::i32 precOverride,
     const keel::usize rows = x.dims().rows();
     const keel::usize cols = x.dims().cols();
     if (rows * cols == 0) return keel::String(alloc);
-    const keel::c64 *d = x.complexData();
+    keel::ArenaTemp scratch = keel::get_scratch(alloc);
+    const keel::ArrayRef<keel::c64> cxv = x.viewComplex(scratch);
+    const keel::c64 *d = cxv.data();
 
     bool anyImag = false, allInt = true;
     keel::f64 maxAbs = 0.0;
@@ -94,7 +96,6 @@ keel::String num2strComplexArray(const Value &x, keel::i32 precOverride,
         maxAbs = keel::max(maxAbs, keel::max(keel::abs(d[i].real()), keel::abs(d[i].imag())));
     }
     if (!anyImag) {
-        keel::ArenaTemp scratch = keel::get_scratch(alloc);
         auto *salloc = scratch.allocator();
         keel::Array<keel::String> cells(salloc);
         cells.reserve(rows * cols);
@@ -258,7 +259,7 @@ static Value charMatrixFromLines(keel::StringRef s, keel::Allocator *mr)
 
 Value num2str(const Value &x, keel::Allocator *mr)
 {
-    if (x.type() == ValueType::COMPLEX) {
+    if (x.isComplex()) {
         if (!x.isScalar()) {
             const keel::String layout = num2strComplexArray(x, -1);
             return charMatrixFromLines(layout.as_ref(), mr);
@@ -292,7 +293,7 @@ Value num2str(const Value &x, keel::Allocator *mr)
 
 Value num2str(const Value &x, keel::i32 N, keel::Allocator *mr)
 {
-    if (x.type() == ValueType::COMPLEX) {
+    if (x.isComplex()) {
         if (!x.isScalar()) {
             keel::i32 n = N; if (n < 1) n = 1;
             const keel::String layout = num2strComplexArray(x, n);
@@ -342,7 +343,7 @@ Value num2str(const Value &x, keel::StringRef fmt,
     // Scalar complex: apply the format to the real and imaginary parts
     // independently and join them re±|im|i (reference-engine num2str(3.14159-2.71828i,
     // '%.3f') -> "3.142-2.718i"). Complex ARRAYS remain a deferred gap.
-    if (x.type() == ValueType::COMPLEX) {
+    if (x.isComplex()) {
         if (!x.isScalar()) {
             // FMT form on a complex array: format both parts per element
             // and reuse the same column-aligned layout via the scalar N-form
@@ -350,8 +351,9 @@ Value num2str(const Value &x, keel::StringRef fmt,
             const keel::usize rows = x.dims().rows();
             const keel::usize cols = x.dims().cols();
             if (rows * cols == 0) return Value::fromString("", mr);
-            const keel::c64 *d = x.complexData();
             keel::ArenaTemp scratch = keel::get_scratch(mr);
+            const keel::ArrayRef<keel::c64> cxv = x.viewComplex(scratch);
+            const keel::c64 *d = cxv.data();
             auto *salloc = scratch.allocator();
             keel::Array<keel::String> cells(rows * cols, salloc);
             keel::Array<keel::usize> w(cols, keel::usize{0}, salloc);
@@ -480,16 +482,18 @@ Value int2str(const Value &x, keel::Allocator *mr)
     // num2str FMT path (per-row layout + common-blank-column strip).
     if (!x.isEmpty() && !x.isScalar() && !x.dims().is3D()) {
         const keel::usize n = x.numel();
-        const bool cplx = (x.type() == ValueType::COMPLEX);
+        const bool cplx = x.isComplex();
         keel::ArenaTemp scratch = keel::get_scratch(mr);
         const keel::ArrayRef<keel::f64> xv =
             cplx ? keel::ArrayRef<keel::f64>{} : x.viewDouble(scratch);
+        const keel::ArrayRef<keel::c64> cxv =
+            cplx ? x.viewComplex(scratch) : keel::ArrayRef<keel::c64>{};
         Value rounded = Value::matrix(x.dims().rows(), x.dims().cols(),
                                       ValueType::DOUBLE, mr);
         keel::f64 *rd = rounded.doubleDataMut();
         keel::f64 maxabs = 0.0;
         for (keel::usize i = 0; i < n; ++i) {
-            const keel::f64 vi = cplx ? x.complexData()[i].real() : xv[i];
+            const keel::f64 vi = cplx ? cxv[i].real() : xv[i];
             keel::f64 r = keel::is_finite(vi) ? keel::round(vi) : vi;
             if (r == 0.0) r = 0.0;   // normalise -0 -> 0
             rd[i] = r;
@@ -503,8 +507,7 @@ Value int2str(const Value &x, keel::Allocator *mr)
     }
     if (x.isEmpty()) return Value::fromString("", mr);
 
-    const keel::f64 v = (x.type() == ValueType::COMPLEX) ? x.toComplex().real()
-                                                      : x.toScalar();
+    const keel::f64 v = x.isComplex() ? x.toComplex().real() : x.toScalar();
     if (keel::is_nan(v))
         return Value::fromString("NaN", mr);
     if (keel::is_inf(v))
@@ -790,8 +793,10 @@ Value mat2str(const Value &x, keel::i32 precision, keel::Allocator *mr)
     // when other elements of the same array are complex. E.g.
     // mat2str(complex([5 3],[0 4])) -> "[5 3+4i]" (NOT "[5+0i 3+4i]"); an
     // all-zero-imag complex array therefore prints fully real ("[1 2]").
-    if (x.type() == ValueType::COMPLEX) {
-        const keel::c64 *cd = x.complexData();
+    if (x.isComplex()) {
+        keel::ArenaTemp scratch = keel::get_scratch(mr);
+        const keel::ArrayRef<keel::c64> cxv = x.viewComplex(scratch);
+        const keel::c64 *cd = cxv.data();
         const keel::usize n = x.numel();
         auto appendFmtC = [&](keel::String &dst, const keel::c64 &z) {
             const keel::f64 im = z.imag();

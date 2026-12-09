@@ -15,7 +15,6 @@
 #include <keel/atomic.h>
 #include <keel/bits.h>
 #include <keel/ref.h>
-#include <numkit/sys/parallel_for.hpp>
 #include <numkit/sys/tensor_dispatch.hpp>
 #include <numkit/value/argcheck.hpp>
 #include <numkit/value/dims_args.hpp>
@@ -211,13 +210,23 @@ keel::ArrayRef<keel::u8> viewLogicalChecked(const Value &v, keel::ArenaTemp &scr
             if (keel::is_nan(d[i])) throwLogicalNanError();
         return v.viewLogicalBytes(scratch);
     }
-    if (v.isComplex()) {
+    if (v.type() == ValueType::COMPLEX) {
         const keel::c64 *d = v.complexData();
         auto out = scratch.alloc_slice<keel::u8>(n);
         for (keel::usize i = 0; i < n; ++i) {
             if (keel::is_nan(d[i].real()) || keel::is_nan(d[i].imag()))
                 throwLogicalNanError();
             out[i] = (d[i].real() != 0.0 || d[i].imag() != 0.0) ? 1u : 0u;
+        }
+        return out.as_ref();
+    }
+    if (v.type() == ValueType::COMPLEX_SINGLE) {
+        const keel::c32 *d = v.complexSingleData();
+        auto out = scratch.alloc_slice<keel::u8>(n);
+        for (keel::usize i = 0; i < n; ++i) {
+            if (keel::is_nan(d[i].real()) || keel::is_nan(d[i].imag()))
+                throwLogicalNanError();
+            out[i] = (d[i].real() != 0.0f || d[i].imag() != 0.0f) ? 1u : 0u;
         }
         return out.as_ref();
     }
@@ -338,12 +347,22 @@ Value power(const Value &a, const Value &b, keel::Allocator *mr)
                      b.isChar() ? sys::toDoubleArray(b, p) : b, p);
     if (a.isScalar() && b.isScalar()) {
         if (a.isComplex() || b.isComplex()) {
-            auto [ca, cb] = promoteToComplex(a, b, p);
-            return Value::complexScalar(keel::pow(ca.toComplex(), cb.toComplex()), p);
+            const bool outSingle = (a.type() == ValueType::COMPLEX_SINGLE || a.type() == ValueType::SINGLE ||
+                                    b.type() == ValueType::COMPLEX_SINGLE || b.type() == ValueType::SINGLE);
+            const keel::c64 res = keel::pow(a.toComplex(), b.toComplex());
+            if (outSingle)
+                return Value::complexSingleScalar(keel::as<keel::f32>(res.real()),
+                                                  keel::as<keel::f32>(res.imag()), p);
+            return Value::complexScalar(res, p);
         }
         const keel::f64 base = a.toScalar(), e = b.toScalar();
-        if (base < 0.0 && e != keel::floor(e))
-            return Value::complexScalar(keel::pow(keel::c64(base, 0.0), e), p);
+        if (base < 0.0 && e != keel::floor(e)) {
+            const keel::c64 res = keel::pow(keel::c64(base, 0.0), e);
+            if (a.type() == ValueType::SINGLE || b.type() == ValueType::SINGLE)
+                return Value::complexSingleScalar(keel::as<keel::f32>(res.real()),
+                                                  keel::as<keel::f32>(res.imag()), p);
+            return Value::complexScalar(res, p);
+        }
         return Value::scalar(keel::pow(base, e), p);
     }
     if (b.isScalar() && !a.isScalar()
@@ -433,42 +452,70 @@ Value elementPower(const Value &a, const Value &b, keel::Allocator *mr)
                             b.isChar() ? sys::toDoubleArray(b, p) : b, p);
     if (a.isComplex() || b.isComplex()) {
         if (!(a.isScalar() && b.isScalar())) {
-            const bool outSingle = a.isSingleComplex() || a.type() == ValueType::SINGLE ||
-                                   b.isSingleComplex() || b.type() == ValueType::SINGLE;
-            auto finishCx = [&](Value &&r) -> Value {
-                if (outSingle && r.isComplex())
-                    r.setSingleComplex(true);
-                if (keel::vmath::all_imag_zero(r.complexData(), r.numel()))
-                    return narrowComplex(keel::move(r), p);
-                return keel::move(r);
-            };
-            if (a.isComplex() && b.isScalar()) {
-                const keel::c64 sb = b.toComplexScalar();
-                if (sb.imag() == 0.0) {
-                    const keel::f64 er = sb.real();
-                    if (er == 2.0)  return times(a, a, p);
-                    if (er == 3.0)  return times(times(a, a, p), a, p);
-                    if (er == -1.0) return rdivide(Value::scalar(1.0, p), a, p);
-                    if (er == 0.5) {
-                        auto r = createLikeUninit(a, ValueType::COMPLEX, p);
-                        keel::vmath::sqrt(a.complexData(), r.complexDataMut(), a.numel());
-                        return finishCx(keel::move(r));
+            const bool outSingle = a.type() == ValueType::COMPLEX_SINGLE || a.type() == ValueType::SINGLE ||
+                                   b.type() == ValueType::COMPLEX_SINGLE || b.type() == ValueType::SINGLE;
+            keel::ArenaTemp scratch = keel::get_scratch(p);
+            if (outSingle) {
+                if (a.isComplex() && b.isScalar()) {
+                    const keel::c32 sb = b.toComplexSingle();
+                    if (sb.imag() == 0.0f) {
+                        const keel::f32 er = sb.real();
+                        if (er == 2.0f)  return times(a, a, p);
+                        if (er == 3.0f)  return times(times(a, a, p), a, p);
+                        if (er == -1.0f) return rdivide(Value::scalar(1.0, p), a, p);
+                        if (er == 0.5f) {
+                            const auto av = a.viewComplexSingle(scratch);
+                            auto r = createLikeUninit(a, ValueType::COMPLEX_SINGLE, p);
+                            keel::vmath::sqrt<keel::c32>(av.data(), r.complexSingleDataMut(), a.numel());
+                            return sys::narrowComplexIfReal(r, p);
+                        }
                     }
+                    const auto av = a.viewComplexSingle(scratch);
+                    auto r = createLikeUninit(a, ValueType::COMPLEX_SINGLE, p);
+                    keel::vmath::pow_scalar<keel::c32>(av.data(), sb, r.complexSingleDataMut(), a.numel());
+                    return sys::narrowComplexIfReal(r, p);
                 }
-                auto r = createLikeUninit(a, ValueType::COMPLEX, p);
-                keel::vmath::pow_scalar(a.complexData(), sb, r.complexDataMut(), a.numel());
-                return finishCx(keel::move(r));
-            }
-            if (a.isScalar() && b.isComplex()) {
-                auto r = createLikeUninit(b, ValueType::COMPLEX, p);
-                const keel::c64 sa = a.toComplexScalar();
-                keel::vmath::scalar_pow(sa, b.complexData(), r.complexDataMut(), b.numel());
-                return finishCx(keel::move(r));
-            }
-            if (a.isComplex() && b.isComplex() && a.dims() == b.dims()) {
-                auto r = createLikeUninit(a, ValueType::COMPLEX, p);
-                keel::vmath::pow(a.complexData(), b.complexData(), r.complexDataMut(), a.numel());
-                return finishCx(keel::move(r));
+                if (a.isScalar() && b.isComplex()) {
+                    const auto bv = b.viewComplexSingle(scratch);
+                    auto r = createLikeUninit(b, ValueType::COMPLEX_SINGLE, p);
+                    keel::vmath::scalar_pow<keel::c32>(a.toComplexSingle(), bv.data(), r.complexSingleDataMut(), b.numel());
+                    return sys::narrowComplexIfReal(r, p);
+                }
+                if (a.isComplex() && b.isComplex() && a.dims() == b.dims()) {
+                    const auto av = a.viewComplexSingle(scratch);
+                    const auto bv = b.viewComplexSingle(scratch);
+                    auto r = createLikeUninit(a, ValueType::COMPLEX_SINGLE, p);
+                    keel::vmath::pow<keel::c32>(av.data(), bv.data(), r.complexSingleDataMut(), a.numel());
+                    return sys::narrowComplexIfReal(r, p);
+                }
+            } else {
+                if (a.isComplex() && b.isScalar()) {
+                    const keel::c64 sb = b.toComplexScalar();
+                    if (sb.imag() == 0.0) {
+                        const keel::f64 er = sb.real();
+                        if (er == 2.0)  return times(a, a, p);
+                        if (er == 3.0)  return times(times(a, a, p), a, p);
+                        if (er == -1.0) return rdivide(Value::scalar(1.0, p), a, p);
+                        if (er == 0.5) {
+                            auto r = createLikeUninit(a, ValueType::COMPLEX, p);
+                            keel::vmath::sqrt<keel::c64>(a.complexData(), r.complexDataMut(), a.numel());
+                            return sys::narrowComplexIfReal(r, p);
+                        }
+                    }
+                    auto r = createLikeUninit(a, ValueType::COMPLEX, p);
+                    keel::vmath::pow_scalar<keel::c64>(a.complexData(), sb, r.complexDataMut(), a.numel());
+                    return sys::narrowComplexIfReal(r, p);
+                }
+                if (a.isScalar() && b.isComplex()) {
+                    auto r = createLikeUninit(b, ValueType::COMPLEX, p);
+                    keel::vmath::scalar_pow<keel::c64>(a.toComplexScalar(), b.complexData(), r.complexDataMut(), b.numel());
+                    return sys::narrowComplexIfReal(r, p);
+                }
+                if (a.isComplex() && b.isComplex() && a.dims() == b.dims()) {
+                    auto r = createLikeUninit(a, ValueType::COMPLEX, p);
+                    keel::vmath::pow<keel::c64>(a.complexData(), b.complexData(), r.complexDataMut(), a.numel());
+                    return sys::narrowComplexIfReal(r, p);
+                }
             }
         }
         return elementwiseComplex(

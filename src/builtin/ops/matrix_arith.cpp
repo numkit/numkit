@@ -13,7 +13,6 @@
 #include <numkit/builtin/ops.hpp>
 #include <numkit/sys/coercions.hpp>
 #include <keel/ref.h>
-#include <numkit/sys/parallel_for.hpp>
 #include <numkit/sys/tensor_dispatch.hpp>
 #include <numkit/value/dims_args.hpp>
 #include <numkit/value/shape_ops.hpp>
@@ -28,7 +27,20 @@ namespace numkit::builtin {
 namespace {
 inline Value narrowIfReal(const Value &val, keel::Allocator *mr)
 {
-    if (!val.isComplex()) return val;
+    if (val.type() == ValueType::COMPLEX_SINGLE) {
+        const keel::c32 *cd = val.complexSingleData();
+        const keel::usize num = val.numel();
+        for (keel::usize i = 0u; i < num; ++i) {
+            if (keel::abs(cd[i].imag()) > 1e-6f * (1.0f + keel::abs(cd[i].real())))
+                return val;
+        }
+        if (num == 0u)
+            return Value::like(val, ValueType::SINGLE, mr);
+        Value out = Value::likeUninit(val, ValueType::SINGLE, mr);
+        keel::vmath::real<keel::c32>(cd, out.singleDataMut(), num);
+        return out;
+    }
+    if (val.type() != ValueType::COMPLEX) return val;
     const keel::c64 *cd = val.complexData();
     const keel::usize num = val.numel();
     for (keel::usize i = 0; i < num; ++i) {
@@ -233,44 +245,31 @@ Value mtimesTransposed(const Value &a, keel::u8 transA, const Value &b, keel::u8
     const keel::usize K = Ka;
 
     if (a.isComplex() || b.isComplex()) {
-        const bool outSingle = a.isSingleComplex() || a.type() == ValueType::SINGLE ||
-                               b.isSingleComplex() || b.type() == ValueType::SINGLE;
-        if (M == 0u || N == 0u || K == 0u) {
-            auto z = Value::matrix(M, N, outSingle ? ValueType::SINGLE : ValueType::DOUBLE, p);
-            return z;
-        }
+        const bool outSingle = a.type() == ValueType::COMPLEX_SINGLE || a.type() == ValueType::SINGLE ||
+                               b.type() == ValueType::COMPLEX_SINGLE || b.type() == ValueType::SINGLE;
+        if (M == 0u || N == 0u || K == 0u)
+            return Value::matrix(M, N, outSingle ? ValueType::SINGLE : ValueType::DOUBLE, p);
         keel::ArenaTemp scratch = keel::get_scratch(p);
-        keel::Array<keel::c64> scratchA(scratch.allocator()), scratchB(scratch.allocator());
-        auto getCxPtr = [](const Value &v, keel::Array<keel::c64> &buf) -> const keel::c64 * {
-            if (v.isComplex()) return v.complexData();
-            const keel::usize n = v.numel();
-            buf.resize(n);
-            keel::c64 *dst = buf.data();
-            if (v.type() == ValueType::DOUBLE) {
-                const keel::f64 *src = v.doubleData();
-                numkit::detail::parallel_for(n, numkit::detail::kCheapElementwiseThreshold / 2u,
-                    [=](keel::usize s, keel::usize e) {
-                        for (keel::usize i = s; i < e; ++i) dst[i] = keel::c64(src[i], 0.0);
-                    }, numkit::detail::kElementwiseMaxWorkers);
-            } else if (v.type() == ValueType::SINGLE) {
-                const keel::f32 *src = v.singleData();
-                numkit::detail::parallel_for(n, numkit::detail::kCheapElementwiseThreshold / 2u,
-                    [=](keel::usize s, keel::usize e) {
-                        for (keel::usize i = s; i < e; ++i) dst[i] = keel::c64(keel::as<keel::f64>(src[i]), 0.0);
-                    }, numkit::detail::kElementwiseMaxWorkers);
-            } else {
-                v.copyAsComplex({dst, n});
-            }
-            return dst;
-        };
-        const keel::c64 *ap = getCxPtr(a, scratchA);
-        const keel::c64 *bp = getCxPtr(b, scratchB);
+        if (outSingle) {
+            const keel::ArrayRef<keel::c32> av = a.viewComplexSingle(scratch);
+            const keel::ArrayRef<keel::c32> bv = b.viewComplexSingle(scratch);
+            auto r = Value::complexSingleMatrixUninit(M, N, p);
+            keel::linalg::blas::gemm<keel::c32>(toBlasTransCx(transA), toBlasTransCx(transB),
+                                                M, N, K,
+                                                keel::c32(1.0f, 0.0f), av.data(), aR,
+                                                bv.data(), bR,
+                                                keel::c32(0.0f, 0.0f), r.complexSingleDataMut(), M);
+            if (keel::vmath::all_imag_zero(r.complexSingleData(), M * N))
+                return narrowComplex(keel::move(r), p);
+            return r;
+        }
+        const keel::ArrayRef<keel::c64> av = a.viewComplex(scratch);
+        const keel::ArrayRef<keel::c64> bv = b.viewComplex(scratch);
         auto r = Value::complexMatrixUninit(M, N, p);
-        if (outSingle) r.setSingleComplex(true);
         keel::linalg::blas::gemm<keel::c64>(toBlasTransCx(transA), toBlasTransCx(transB),
                                             M, N, K,
-                                            keel::c64(1.0, 0.0), ap, aR,
-                                            bp, bR,
+                                            keel::c64(1.0, 0.0), av.data(), aR,
+                                            bv.data(), bR,
                                             keel::c64(0.0, 0.0), r.complexDataMut(), M);
         if (keel::vmath::all_imag_zero(r.complexData(), M * N))
             return narrowComplex(keel::move(r), p);
@@ -375,13 +374,25 @@ Value mtimesAccumulate(Value &acc, bool isAdd,
                                                     1.0f, acc.singleDataMut(), M);
                 return keel::move(acc);
             }
-            if (acc.isComplex() && a.isComplex() && b.isComplex()) {
+            if (acc.type() == ValueType::COMPLEX
+                && a.type() == ValueType::COMPLEX && b.type() == ValueType::COMPLEX) {
                 keel::linalg::blas::gemm<keel::c64>(toBlasTransCx(transA), toBlasTransCx(transB),
                                                     M, N, K,
                                                     keel::c64(isAdd ? 1.0 : -1.0, 0.0), a.complexData(), aR,
                                                     b.complexData(), bR,
                                                     keel::c64(1.0, 0.0), acc.complexDataMut(), M);
                 if (keel::vmath::all_imag_zero(acc.complexData(), M * N))
+                    return narrowComplex(keel::move(acc), p);
+                return keel::move(acc);
+            }
+            if (acc.type() == ValueType::COMPLEX_SINGLE
+                && a.type() == ValueType::COMPLEX_SINGLE && b.type() == ValueType::COMPLEX_SINGLE) {
+                keel::linalg::blas::gemm<keel::c32>(toBlasTransCx(transA), toBlasTransCx(transB),
+                                                    M, N, K,
+                                                    keel::c32(isAdd ? 1.0f : -1.0f, 0.0f), a.complexSingleData(), aR,
+                                                    b.complexSingleData(), bR,
+                                                    keel::c32(1.0f, 0.0f), acc.complexSingleDataMut(), M);
+                if (keel::vmath::all_imag_zero(acc.complexSingleData(), M * N))
                     return narrowComplex(keel::move(acc), p);
                 return keel::move(acc);
             }
@@ -461,9 +472,16 @@ Value mldivide(const Value &a, const Value &b, keel::Allocator *mr)
                         b.isChar() ? sys::toDoubleArray(b, p) : b, p);
     if (a.isScalar() && b.isScalar()) {
         if (a.isComplex() || b.isComplex()) {
-            keel::c64 ca = a.isComplex() ? a.complexData()[0] : keel::c64(a.doubleData()[0], 0.0);
-            keel::c64 cb = b.isComplex() ? b.complexData()[0] : keel::c64(b.doubleData()[0], 0.0);
-            keel::c64 res = cb / ca;
+            const bool outSingle = (a.type() == ValueType::COMPLEX_SINGLE || a.type() == ValueType::SINGLE ||
+                                    b.type() == ValueType::COMPLEX_SINGLE || b.type() == ValueType::SINGLE);
+            const keel::c64 ca = a.toComplex();
+            const keel::c64 cb = b.toComplex();
+            const keel::c64 res = cb / ca;
+            if (outSingle) {
+                return narrowIfReal(
+                    Value::complexSingleScalar(keel::as<keel::f32>(res.real()),
+                                               keel::as<keel::f32>(res.imag()), p), p);
+            }
             return narrowIfReal(Value::complexScalar(res.real(), res.imag(), p), p);
         }
         return Value::scalar(b.toScalar() / a.toScalar(), p);

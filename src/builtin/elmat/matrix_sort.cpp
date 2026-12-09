@@ -26,7 +26,6 @@
 #include <numkit/value/dims_args.hpp>
 #include <numkit/value/shape_ops.hpp>
 #include <numkit/value/value_factory.hpp>
-#include <numkit/sys/parallel_for.hpp>
 #include <numkit/sys/reductions.hpp>
 #include <numkit/value/error.hpp>
 #include <numkit/value/value.hpp>
@@ -42,7 +41,7 @@ using CharStorage = keel::Conditional<keel::IsSigned<char>, keel::i8, keel::u8>;
 inline keel::u32 sortWorkers() noexcept
 {
 #if defined(NUMKIT_WITH_THREADS)
-    return numkit::detail::kElementwiseMaxWorkers;
+    return 6u;
 #else
     return 1u;
 #endif
@@ -123,6 +122,23 @@ sortRowsImpl(const Value &x, const keel::i32 *cols, keel::usize nCols, keel::All
 {
     validateSortRowsArgs(x, cols, nCols);
 
+    if (x.type() == ValueType::COMPLEX_SINGLE) {
+        const keel::usize R = x.dims().rows();
+        const keel::usize C = x.dims().cols();
+        if (R == 0u)
+            return keel::make_tuple(x, Value::matrix(0u, 1u, ValueType::DOUBLE, mr));
+        keel::ArenaTemp scratch = keel::get_scratch(mr);
+        auto perm = scratch.alloc_slice<keel::usize>(R);
+        keel::vmath::sortrows_perm_c32(
+            x.complexSingleData(), R, C,
+            keel::ArrayRef<keel::i32>(cols, nCols), perm.data());
+        auto out = Value::matrixUninit(R, C, ValueType::COMPLEX_SINGLE, mr);
+        keel::vmath::gather_rows_colmajor(
+            x.complexSingleData(), R, C, perm.data(), R, out.complexSingleDataMut());
+        auto idx = Value::matrixUninit(R, 1u, ValueType::DOUBLE, mr);
+        keel::vmath::indices_0_to_1_f64(perm.data(), idx.doubleDataMut(), R);
+        return keel::make_tuple(keel::move(out), keel::move(idx));
+    }
     if (x.type() == ValueType::COMPLEX) {
         const keel::usize R = x.dims().rows();
         const keel::usize C = x.dims().cols();
@@ -170,13 +186,19 @@ sortComplex(const Value &x, keel::i32 dim, bool descend, NanPlace nanPlace, keel
         ? numkit::sys::bnoExtentForDim(x.dims(), sortDim1)
         : numkit::sys::BnoExtent{x.numel(), 1u, 1u};
 
-    auto r = x.dims().is3D() ? Value::matrix3dUninit(R, C, P, ValueType::COMPLEX, mr)
-                             : Value::matrixUninit(R, C, ValueType::COMPLEX, mr);
+    auto r = x.dims().is3D() ? Value::matrix3dUninit(R, C, P, x.type(), mr)
+                             : Value::matrixUninit(R, C, x.type(), mr);
     auto idx = x.dims().is3D() ? Value::matrix3dUninit(R, C, P, ValueType::DOUBLE, mr)
                                : Value::matrixUninit(R, C, ValueType::DOUBLE, mr);
-    keel::vmath::sort_complex_bno(
-        x.complexData(), ext.B, ext.N, ext.O, descend, toVmathNanPlace(nanPlace),
-        r.complexDataMut(), idx.doubleDataMut());
+    if (x.type() == ValueType::COMPLEX_SINGLE) {
+        keel::vmath::sort_complex_bno(
+            x.complexSingleData(), ext.B, ext.N, ext.O, descend, toVmathNanPlace(nanPlace),
+            r.complexSingleDataMut(), idx.doubleDataMut());
+    } else {
+        keel::vmath::sort_complex_bno(
+            x.complexData(), ext.B, ext.N, ext.O, descend, toVmathNanPlace(nanPlace),
+            r.complexDataMut(), idx.doubleDataMut());
+    }
     return keel::make_tuple(keel::move(r), keel::move(idx));
 }
 
@@ -233,9 +255,10 @@ Value diag(const Value &x, keel::i32 k, keel::Allocator *mr)
                     0, 0, "diag", "", "numkit:diag:badType");
 
     switch (t) {
-    case ValueType::DOUBLE:  return diagDispatchTyped<keel::f64>(x, k, t, mr);
-    case ValueType::SINGLE:  return diagDispatchTyped<keel::f32>(x, k, t, mr);
-    case ValueType::COMPLEX: return diagDispatchTyped<keel::c64>(x, k, t, mr);
+    case ValueType::DOUBLE:         return diagDispatchTyped<keel::f64>(x, k, t, mr);
+    case ValueType::SINGLE:         return diagDispatchTyped<keel::f32>(x, k, t, mr);
+    case ValueType::COMPLEX:        return diagDispatchTyped<keel::c64>(x, k, t, mr);
+    case ValueType::COMPLEX_SINGLE: return diagDispatchTyped<keel::c32>(x, k, t, mr);
     case ValueType::INT8:    return diagDispatchTyped<keel::i8>(x, k, t, mr);
     case ValueType::INT16:   return diagDispatchTyped<keel::i16>(x, k, t, mr);
     case ValueType::INT32:   return diagDispatchTyped<keel::i32>(x, k, t, mr);
@@ -268,7 +291,7 @@ Value sortValues(const Value &x, keel::i32 dim, bool descend,
 {
     if (x.isScalar())
         return x;
-    if (x.type() == ValueType::COMPLEX) {
+    if (x.isComplex()) {
         auto [sortedC, idxUnused] = sortComplex(x, dim, descend, nanPlace, mr);
         (void)idxUnused;
         return sortedC;
@@ -324,7 +347,7 @@ keel::Tuple<Value, Value> sort(const Value &x, keel::i32 dim, bool descend,
 {
     if (x.isScalar())
         return keel::make_tuple(x, Value::scalar(1.0, mr));
-    if (x.type() == ValueType::COMPLEX)
+    if (x.isComplex())
         return sortComplex(x, dim, descend, nanPlace, mr);
 
     const keel::usize R = x.dims().rows(), C = x.dims().cols();
@@ -389,7 +412,7 @@ void sort(const Value &x, keel::ArrayRef<Value> opts, keel::MutArrayRef<Value> o
     if (outs.size() <= 1u) {
         if (vt == ValueType::DOUBLE || vt == ValueType::SINGLE ||
             isIntegerType(vt) || vt == ValueType::LOGICAL ||
-            vt == ValueType::CHAR || vt == ValueType::COMPLEX) {
+            vt == ValueType::CHAR || vt == ValueType::COMPLEX || vt == ValueType::COMPLEX_SINGLE) {
             if (!outs.empty())
                 outs[0] = sortValues(x, dim, descend, nanPlace, mr);
             return;
@@ -577,6 +600,12 @@ void find(const Value &x, keel::usize k, bool fromLast, keel::MutArrayRef<Value>
             Value valV = mk(ValueType::COMPLEX);
             const keel::c64 *src = x.complexData();
             keel::c64 *vd = valV.complexDataMut();
+            for (keel::usize t = 0u; t < count; ++t) vd[t] = src[lin[start + t]];
+            outs[2] = keel::move(valV);
+        } else if (x.type() == ValueType::COMPLEX_SINGLE) {
+            Value valV = mk(ValueType::COMPLEX_SINGLE);
+            const keel::c32 *src = x.complexSingleData();
+            keel::c32 *vd = valV.complexSingleDataMut();
             for (keel::usize t = 0u; t < count; ++t) vd[t] = src[lin[start + t]];
             outs[2] = keel::move(valV);
         } else {

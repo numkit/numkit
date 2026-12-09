@@ -36,8 +36,9 @@ Value toString(const Value &x, keel::Allocator *mr)
         }
         auto result = Value::stringArray(x.dims().rows(), x.dims().cols(), p);
         if (x.isComplex()) {
-            const keel::c64 *cd = x.complexData();
-            for (keel::usize i = 0; i < x.numel(); ++i) {
+            keel::ArenaTemp scratch = keel::get_scratch(p);
+            const keel::ArrayRef<keel::c64> cd = x.viewComplex(scratch);
+            for (keel::usize i = 0; i < cd.size(); ++i) {
                 if (cd[i].imag() != 0.0) {
                     throw Error("Cannot convert complex with nonzero imaginary part to string",
                                 0, 0, "string", "", "numkit:string:complexImag");
@@ -125,7 +126,7 @@ Value toChar(const Value &x, keel::Allocator *mr)
         }
         return out;
     }
-    if (x.type() == ValueType::COMPLEX) {
+    if (x.isComplex()) {
         throw Error("char: complex values cannot be converted to char",
                     0, 0, "char", "", "numkit:char:complexInput");
     }

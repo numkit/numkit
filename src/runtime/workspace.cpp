@@ -428,9 +428,7 @@ void rt_whos(keel::ArrayRef<Value> args, keel::usize nargout,
             Value sz = Value::matrix(1, keel::as<keel::usize>(nd), ValueType::DOUBLE, mr);
             for (keel::i32 k = 0; k < nd; ++k)
                 sz.doubleDataMut()[k] = keel::as<keel::f64>(d.dim(k));
-            keel::StringRef classStr = entry.val->isSingleComplex()
-                ? keel::StringRef("single")
-                : keel::StringRef(mtypeName(entry.val->type()));
+            keel::StringRef classStr = keel::StringRef(mtypeName(entry.val->type()));
             Value nest = Value::structure(mr);
             nest.field("function") = Value::fromString("", mr);
             nest.field("level") = Value::scalar(0.0, mr);
@@ -440,7 +438,7 @@ void rt_whos(keel::ArrayRef<Value> args, keel::usize nargout,
             sa.setField(idx, "class", Value::fromString(classStr, mr));
             sa.setField(idx, "global", Value::logicalScalar(env->isGlobal(entry.name), mr));
             sa.setField(idx, "sparse", Value::logicalScalar(false, mr));
-            sa.setField(idx, "complex", Value::logicalScalar(entry.val->isComplex() || entry.val->isSingleComplex(), mr));
+            sa.setField(idx, "complex", Value::logicalScalar(entry.val->isComplex(), mr));
             sa.setField(idx, "nesting", keel::move(nest));
             sa.setField(idx, "persistent", Value::logicalScalar(env->isPersistent(entry.name), mr));
         }
@@ -459,9 +457,7 @@ void rt_whos(keel::ArrayRef<Value> args, keel::usize nargout,
                 ? keel::format("{}x{}x{}", d.rows(), d.cols(), d.pages())
                 : keel::format("{}x{}", d.rows(), d.cols());
             keel::String bytesStr = keel::format("{}", val->deepBytes());
-            keel::StringRef classStr = val->isSingleComplex()
-                ? keel::StringRef("single")
-                : keel::StringRef(mtypeName(val->type()));
+            keel::StringRef classStr = keel::StringRef(mtypeName(val->type()));
             keel::StringRef attrStr;
             if (env->isGlobal(n))
                 attrStr = "global";

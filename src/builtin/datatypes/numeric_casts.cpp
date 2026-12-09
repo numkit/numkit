@@ -21,7 +21,6 @@
 #include <numkit/sys/coercions.hpp>
 #include <keel/algo.h>
 #include <keel/atomic.h>
-#include <numkit/sys/parallel_for.hpp>
 #include <numkit/sys/tensor_dispatch.hpp>
 #include <numkit/value/dims_args.hpp>
 #include <numkit/value/shape_ops.hpp>
@@ -46,29 +45,23 @@ Value numericConstructor(ValueType targetType, const Value &x, keel::Allocator *
     argcheck::require(x, mtypeName(targetType), "x", 1, argcheck::kNumericLogicalChar);
     if (x.isComplex()) {
         if (targetType == ValueType::SINGLE) {
-            if (x.isSingleComplex())
+            if (x.type() == ValueType::COMPLEX_SINGLE)
                 return x;
             const keel::usize n = x.numel();
-            Value r = (n == 0) ? createLike(x, ValueType::COMPLEX, mr)
-                               : createLikeUninit(x, ValueType::COMPLEX, mr);
-            r.setSingleComplex(true);
-            const keel::c64 *src = x.complexData();
-            keel::c64 *dstC = r.complexDataMut();
-            for (keel::usize i = 0; i < n; ++i) {
-                dstC[i] = keel::c64(keel::as<keel::f64>(keel::as<keel::f32>(src[i].real())),
-                                    keel::as<keel::f64>(keel::as<keel::f32>(src[i].imag())));
-            }
+            if (n == 0u)
+                return createLike(x, ValueType::COMPLEX_SINGLE, mr);
+            Value r = createLikeUninit(x, ValueType::COMPLEX_SINGLE, mr);
+            keel::vmath::narrow_c64_to_c32(x.complexData(), r.complexSingleDataMut(), n);
             return r;
         }
         if (targetType == ValueType::DOUBLE) {
-            if (!x.isSingleComplex())
+            if (x.type() == ValueType::COMPLEX)
                 return x;
             const keel::usize n = x.numel();
-            Value r = (n == 0) ? createLike(x, ValueType::COMPLEX, mr)
-                               : createLikeUninit(x, ValueType::COMPLEX, mr);
-            r.setSingleComplex(false);
-            if (n > 0)
-                keel::mem_copy(r.complexDataMut(), x.complexData(), n * sizeof(keel::c64));
+            if (n == 0u)
+                return createLike(x, ValueType::COMPLEX, mr);
+            Value r = createLikeUninit(x, ValueType::COMPLEX, mr);
+            keel::vmath::widen_c32_to_c64(x.complexSingleData(), r.complexDataMut(), n);
             return r;
         }
     }
@@ -192,7 +185,7 @@ Value logical(const Value &x, keel::Allocator *mr)
         keel::vmath::nonzero_to_u8<keel::f64>(x.doubleData(), r.logicalDataMut(), n);
     } else if (x.type() == ValueType::SINGLE) {
         keel::vmath::nonzero_to_u8<keel::f32>(x.singleData(), r.logicalDataMut(), n);
-    } else if (x.isComplex()) {
+    } else if (x.type() == ValueType::COMPLEX) {
         const keel::c64 *cd = x.complexData();
         keel::u8 *dst = r.logicalDataMut();
         for (keel::usize i = 0u; i < n; ++i) {
@@ -200,6 +193,15 @@ Value logical(const Value &x, keel::Allocator *mr)
                 throw Error("Complex values cannot be converted to logicals",
                             0, 0, "logical", "", "numkit:logical:complex");
             dst[i] = cd[i].real() != 0.0 ? 1u : 0u;
+        }
+    } else if (x.type() == ValueType::COMPLEX_SINGLE) {
+        const keel::c32 *cd = x.complexSingleData();
+        keel::u8 *dst = r.logicalDataMut();
+        for (keel::usize i = 0u; i < n; ++i) {
+            if (cd[i].imag() != 0.0f)
+                throw Error("Complex values cannot be converted to logicals",
+                            0, 0, "logical", "", "numkit:logical:complex");
+            dst[i] = cd[i].real() != 0.0f ? 1u : 0u;
         }
     } else {
         keel::ArenaTemp scratch = keel::get_scratch(p);
@@ -241,9 +243,7 @@ Value cast(const Value &v, const Value &targetOrLike, const Value &proto, keel::
     if (target == "like") {
         if (proto.isUnset())
             argcheck::checkNargin(2u, 3u, "cast");
-        const keel::StringRef cname = proto.isSingleComplex()
-                                          ? keel::StringRef("single")
-                                          : keel::StringRef(mtypeName(proto.type()));
+        const keel::StringRef cname(mtypeName(proto.type()));
         Value r = cast(v, cname, mr);
         if (proto.isComplex() && !r.isComplex())
             r = complex(r, mr);
@@ -388,30 +388,32 @@ Value eps(const Value &x, keel::Allocator *mr)
 {
     if (x.isText())
         return eps(keel::StringRef(x.toString()), mr);
-    if (x.isComplex()) {
+    if (x.type() == ValueType::COMPLEX_SINGLE) {
         if (x.isEmpty())
-            return createLike(x, x.isSingleComplex() ? ValueType::SINGLE : ValueType::DOUBLE, mr);
+            return createLike(x, ValueType::SINGLE, mr);
         const keel::usize n = x.numel();
-        if (x.isSingleComplex()) {
-            if (n == 1) {
-                const auto c = x.toComplex();
-                return typedScalar<keel::f32>(ValueType::SINGLE,
-                    keel::ulp(keel::hypot(keel::as<keel::f32>(c.real()), keel::as<keel::f32>(c.imag()))), mr);
-            }
-            Value r = createLikeUninit(x, ValueType::SINGLE, mr);
-            const keel::c64 *src = x.complexData();
-            keel::f32 *dst = r.singleDataMut();
-            for (keel::usize i = 0; i < n; ++i)
-                dst[i] = keel::ulp(keel::hypot(keel::as<keel::f32>(src[i].real()),
-                                               keel::as<keel::f32>(src[i].imag())));
-            return r;
+        if (n == 1u) {
+            const keel::c32 c = x.toComplexSingle();
+            return typedScalar<keel::f32>(ValueType::SINGLE,
+                keel::ulp(keel::hypot(c.real(), c.imag())), mr);
         }
+        Value r = createLikeUninit(x, ValueType::SINGLE, mr);
+        const keel::c32 *src = x.complexSingleData();
+        keel::f32 *dst = r.singleDataMut();
+        for (keel::usize i = 0u; i < n; ++i)
+            dst[i] = keel::ulp(keel::hypot(src[i].real(), src[i].imag()));
+        return r;
+    }
+    if (x.type() == ValueType::COMPLEX) {
+        if (x.isEmpty())
+            return createLike(x, ValueType::DOUBLE, mr);
+        const keel::usize n = x.numel();
         if (x.isScalar())
             return Value::scalar(keel::ulp(keel::abs(x.toComplex())), mr);
         Value r = createLikeUninit(x, ValueType::DOUBLE, mr);
         const keel::c64 *src = x.complexData();
         keel::f64 *dst = r.doubleDataMut();
-        for (keel::usize i = 0; i < n; ++i)
+        for (keel::usize i = 0u; i < n; ++i)
             dst[i] = keel::ulp(keel::abs(src[i]));
         return r;
     }

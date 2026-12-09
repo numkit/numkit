@@ -33,7 +33,6 @@
 #include <numkit/value/argcheck.hpp>
 #include <numkit/value/dims_args.hpp>
 #include <numkit/value/value_factory.hpp>
-#include <numkit/sys/parallel_for.hpp>
 #include <numkit/sys/reductions.hpp>
 
 namespace numkit::builtin {

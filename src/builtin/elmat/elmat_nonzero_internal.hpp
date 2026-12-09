@@ -11,9 +11,11 @@ namespace numkit::builtin::detail {
 template <typename T>
 inline bool isNonzeroElemT(const T *p, keel::usize i) { return p[i] != T{0}; }
 
-inline bool isNonzeroComplex(const keel::c64 *p, keel::usize i)
+template <typename C>
+inline bool isNonzeroComplex(const C *p, keel::usize i)
 {
-    return p[i].real() != 0.0 || p[i].imag() != 0.0;
+    using R = typename C::ValueType;
+    return p[i].real() != R(0) || p[i].imag() != R(0);
 }
 
 template <typename Visit>
@@ -38,6 +40,11 @@ void forEachNonzero(const Value &x, Visit visit)
     }
     case ValueType::COMPLEX: {
         const keel::c64 *p = x.complexData();
+        for (keel::usize i = 0; i < n; ++i) if (isNonzeroComplex(p, i)) visit(i);
+        break;
+    }
+    case ValueType::COMPLEX_SINGLE: {
+        const keel::c32 *p = x.complexSingleData();
         for (keel::usize i = 0; i < n; ++i) if (isNonzeroComplex(p, i)) visit(i);
         break;
     }

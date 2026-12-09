@@ -59,129 +59,68 @@ bool execTransAffine(const Value *ops, keel::usize n, Value &out,
     }
     // complex array: f(a.*z ± b). Complex is total (no domain decline); expm1
     // (= exp(z)-1) is now supported per-op, so it fuses like the rest.
-    {
-        keel::c64 cscale, coffset;
+    auto tryCxTransAffine = [&]<class C>(C) -> bool {
+        constexpr ValueType cxVt = keel::IsSame<C, keel::c32> ? ValueType::COMPLEX_SINGLE : ValueType::COMPLEX;
+        C cscale, coffset;
         bool affine = false;
         const Value *cx = nullptr;
-        if (bindInnerCx(ops, n, kind, cscale, coffset, affine, cx)) {
-            allocOrStealFused(out, *cx, ValueType::COMPLEX, mr);
-            keel::vmath::fused_trans_affine_cx(cx->complexData(), cscale, coffset, affine, fn,
-                                               out.complexDataMut(), cx->numel());
+        if (bindInnerCxT<C>(ops, n, kind, cscale, coffset, affine, cx)) {
+            allocOrStealFused(out, *cx, cxVt, mr);
+            keel::vmath::fused_trans_affine_cx(cx->data<C>(), cscale, coffset, affine, fn,
+                                               out.dataMut<C>(), cx->numel());
             return true;
         }
-    }
+        return false;
+    };
+    if (tryCxTransAffine(keel::c64{}) || tryCxTransAffine(keel::c32{}))
+        return true;
+
     // Complex coefficient + real array for exp(cscale * x + coffset): Euler sincos!
     if (fn == keel::vmath::UnaryOp::Exp) {
-        auto bindRealArrCxCoeff = [&](keel::c64 &cscale, keel::c64 &coffset, const Value *&rx) -> bool {
-            auto isRealArr = [](const Value &v) noexcept -> bool {
-                return (v.type() == ValueType::DOUBLE || v.type() == ValueType::SINGLE)
-                    && !v.isComplex() && v.numel() >= kFusionMinElems;
+        auto tryExpCxReal = [&]<class R>(R) -> bool {
+            using C = keel::vmath::ComplexOf<R>;
+            constexpr ValueType reVt = keel::IsSame<R, keel::f32> ? ValueType::SINGLE : ValueType::DOUBLE;
+            constexpr ValueType cxVt = keel::IsSame<R, keel::f32> ? ValueType::COMPLEX_SINGLE : ValueType::COMPLEX;
+            auto isRealArr = [&](const Value &v) noexcept -> bool {
+                return v.type() == reVt && v.numel() >= kFusionMinElems;
             };
-            auto bindProd = [&](const Value &c0, const Value &c1) -> bool {
-                if (isRealArr(c1) && c0.isScalar() && c0.isComplex() && !c0.isSingleComplex()) {
-                    cscale = c0.toComplex(); rx = &c1; return true;
-                }
-                if (isRealArr(c0) && c1.isScalar() && c1.isComplex() && !c1.isSingleComplex()) {
-                    cscale = c1.toComplex(); rx = &c0; return true;
-                }
-                return false;
-            };
-            if (kind == InnerKind::Product && n == 2 && bindProd(ops[0], ops[1])) {
-                coffset = keel::c64(0.0, 0.0);
-                return true;
-            }
-            if ((kind == InnerKind::ProductAdd || kind == InnerKind::ProductSub) && n == 3) {
-                keel::c64 off;
-                if (asComplexScalar(ops[2], off) && bindProd(ops[0], ops[1])) {
-                    coffset = (kind == InnerKind::ProductSub) ? -off : off;
+            auto isCoeff = [&](const Value &v, C &cs) noexcept -> bool {
+                if (!v.isScalar() || !v.isComplex()) return false;
+                if constexpr (keel::IsSame<R, keel::f64>) {
+                    if (v.type() != ValueType::COMPLEX) return false;
+                    cs = v.toComplex();
+                    return true;
+                } else {
+                    cs = v.toComplexSingle();
                     return true;
                 }
+            };
+            C cscale{}, coffset{};
+            const Value *rx = nullptr;
+            auto bindProd = [&](const Value &c0, const Value &c1) noexcept -> bool {
+                if (isRealArr(c1) && isCoeff(c0, cscale)) { rx = &c1; return true; }
+                if (isRealArr(c0) && isCoeff(c1, cscale)) { rx = &c0; return true; }
+                return false;
+            };
+            bool ok = false;
+            if (kind == InnerKind::Product && n == 2 && bindProd(ops[0], ops[1])) {
+                coffset = C{};
+                ok = true;
+            } else if ((kind == InnerKind::ProductAdd || kind == InnerKind::ProductSub) && n == 3) {
+                C off{};
+                if (asCxScalarT<C>(ops[2], off) && bindProd(ops[0], ops[1])) {
+                    coffset = (kind == InnerKind::ProductSub) ? -off : off;
+                    ok = true;
+                }
             }
-            return false;
+            if (!ok) return false;
+            allocOrStealFused(out, *rx, cxVt, mr);
+            keel::vmath::fused_exp_complex_affine_real<R>(
+                rx->data<R>(), cscale, coffset, out.dataMut<C>(), rx->numel());
+            return true;
         };
-        keel::c64 cscale{}, coffset{};
-        const Value *rx = nullptr;
-        if (bindRealArrCxCoeff(cscale, coffset, rx)) {
-            const keel::usize N = rx->numel();
-            const bool isSgl = (rx->type() == ValueType::SINGLE);
-            allocOrStealFused(out, *rx, ValueType::COMPLEX, mr);
-            out.setSingleComplex(isSgl);
-            keel::c64 *dst = out.complexDataMut();
-            constexpr keel::usize kEulerTile = 256u;
-            if (!isSgl && cscale.real() == 0.0 && coffset.real() == 0.0) {
-                const keel::f64 *src = rx->doubleData();
-                const keel::f64 w    = cscale.imag();
-                const keel::f64 b0   = coffset.imag();
-                numkit::detail::parallel_for(N, numkit::detail::kTranscendentalThreshold,
-                    [=](keel::usize s, keel::usize e) {
-                        keel::f64 th[kEulerTile], sn[kEulerTile], cs[kEulerTile];
-                        for (keel::usize base = s; base < e; base += kEulerTile) {
-                            const keel::usize blk = keel::min<keel::usize>(kEulerTile, e - base);
-                            bool allFin = true;
-                            for (keel::usize k = 0u; k < blk; ++k) {
-                                const keel::f64 t = w * src[base + k] + b0;
-                                th[k] = t;
-                                if (!keel::is_finite(t)) allFin = false;
-                            }
-                            if (allFin) {
-                                keel::vmath::sincos<keel::f64>(th, sn, cs, blk);
-                                for (keel::usize k = 0u; k < blk; ++k)
-                                    dst[base + k] = keel::c64(cs[k], sn[k]);
-                            } else {
-                                for (keel::usize k = 0u; k < blk; ++k)
-                                    dst[base + k] = keel::exp(keel::c64(0.0, th[k]));
-                            }
-                        }
-                    });
-                return true;
-            }
-            if (!isSgl) {
-                const keel::f64 *src = rx->doubleData();
-                numkit::detail::parallel_for(N, numkit::detail::kTranscendentalThreshold,
-                    [=](keel::usize s, keel::usize e) {
-                        keel::c64 tile[kEulerTile];
-                        for (keel::usize base = s; base < e; base += kEulerTile) {
-                            const keel::usize blk = keel::min<keel::usize>(kEulerTile, e - base);
-                            for (keel::usize k = 0u; k < blk; ++k) {
-                                const keel::f64 xv = src[base + k];
-                                tile[k] = keel::c64(cscale.real() * xv + coffset.real(),
-                                                    cscale.imag() * xv + coffset.imag());
-                            }
-                            keel::vmath::exp<keel::c64>(tile, dst + base, blk);
-                        }
-                    });
-                return true;
-            }
-            // SINGLE real array with pure-imaginary scalar:
-            if (cscale.real() == 0.0 && coffset.real() == 0.0) {
-                const keel::f32 *src = rx->singleData();
-                const keel::f32 w    = keel::as<keel::f32>(cscale.imag());
-                const keel::f32 b0   = keel::as<keel::f32>(coffset.imag());
-                numkit::detail::parallel_for(N, numkit::detail::kTranscendentalThreshold,
-                    [=](keel::usize s, keel::usize e) {
-                        keel::f32 th[kEulerTile], sn[kEulerTile], cs[kEulerTile];
-                        for (keel::usize base = s; base < e; base += kEulerTile) {
-                            const keel::usize blk = keel::min<keel::usize>(kEulerTile, e - base);
-                            bool allFin = true;
-                            for (keel::usize k = 0u; k < blk; ++k) {
-                                const keel::f32 t = w * src[base + k] + b0;
-                                th[k] = t;
-                                if (!keel::is_finite(t)) allFin = false;
-                            }
-                            if (allFin) {
-                                keel::vmath::sincos<keel::f32>(th, sn, cs, blk);
-                                for (keel::usize k = 0u; k < blk; ++k)
-                                    dst[base + k] = keel::c64(keel::as<keel::f64>(cs[k]),
-                                                              keel::as<keel::f64>(sn[k]));
-                            } else {
-                                for (keel::usize k = 0u; k < blk; ++k)
-                                    dst[base + k] = keel::exp(keel::c64(0.0, keel::as<keel::f64>(th[k])));
-                            }
-                        }
-                    });
-                return true;
-            }
-        }
+        if (tryExpCxReal(keel::f64{}) || tryExpCxReal(keel::f32{}))
+            return true;
     }
     return false;
 }
@@ -223,17 +162,19 @@ bool execTransDiv(const Value *ops, keel::usize n, Value &out,
             return true;
         }
     }
-    {     // complex f(z./d) / f((z-c)./d) — total, incl. expm1 = exp(z)-1
-        keel::c64 csub, cdiv;
+    auto tryCxTransDiv = [&]<class C>(C) -> bool {
+        constexpr ValueType cxVt = keel::IsSame<C, keel::c32> ? ValueType::COMPLEX_SINGLE : ValueType::COMPLEX;
+        C csub, cdiv;
         const Value *cx = nullptr;
-        if (bindDivInnerCx(ops, n, csub, cdiv, cx)) {
-            allocOrStealFused(out, *cx, ValueType::COMPLEX, mr);
-            keel::vmath::fused_trans_shift_div_cx(cx->complexData(), csub, cdiv, fn,
-                                                  out.complexDataMut(), cx->numel());
+        if (bindDivInnerCxT<C>(ops, n, csub, cdiv, cx)) {
+            allocOrStealFused(out, *cx, cxVt, mr);
+            keel::vmath::fused_trans_shift_div_cx(cx->data<C>(), csub, cdiv, fn,
+                                                  out.dataMut<C>(), cx->numel());
             return true;
         }
-    }
-    return false;
+        return false;
+    };
+    return tryCxTransDiv(keel::c64{}) || tryCxTransDiv(keel::c32{});
 }
 
 // ---- abs(X).^2 and real(sum(conj(A) .* B, dim)) --------------------------
@@ -283,23 +224,12 @@ bool execAbsSq(const Value *ops, keel::usize n, Value &out, keel::Allocator *mr)
     if (n != 1) return false;
     const Value &x = ops[0];
     if (x.isEmpty() || x.isScalar()) return false;
-    if (x.isSingleComplex()) {
+    if (x.type() == ValueType::COMPLEX_SINGLE) {
         allocOrStealFused(out, x, ValueType::SINGLE, mr);
-        const keel::c64 *src = x.complexData();
-        keel::f32 *dst       = out.singleDataMut();
-        const keel::usize len = x.numel();
-        numkit::detail::parallel_for(len, numkit::detail::kElementwiseThreshold,
-            [=](keel::usize s, keel::usize e) {
-                for (keel::usize i = s; i < e; ++i) {
-                    const keel::f32 re = keel::as<keel::f32>(src[i].real());
-                    const keel::f32 im = keel::as<keel::f32>(src[i].imag());
-                    dst[i] = re * re + im * im;
-                }
-            },
-            numkit::detail::kElementwiseMaxWorkers);
+        keel::vmath::fused_abs_sq_cx(x.complexSingleData(), out.singleDataMut(), x.numel());
         return true;
     }
-    if (x.isComplex()) {
+    if (x.type() == ValueType::COMPLEX) {
         allocOrStealFused(out, x, ValueType::DOUBLE, mr);
         keel::vmath::fused_abs_sq_cx(x.complexData(), out.doubleDataMut(), x.numel());
         return true;
@@ -338,7 +268,7 @@ keel::Optional<keel::Array<const ASTNode *>> matchAbsSqSumDim(const ASTNode *nod
 bool execAbsSqSumDim(const Value *ops, keel::usize n, Value &out, keel::Allocator *mr) {
     if (n != 1 && n != 2) return false;
     const Value &x = ops[0];
-    if (x.isEmpty() || x.isSingleComplex() || x.dims().is3D() || x.dims().ndim() != 2)
+    if (x.isEmpty() || x.type() == ValueType::COMPLEX_SINGLE || x.dims().is3D() || x.dims().ndim() != 2)
         return false;
     if (!x.isComplex() && x.type() != ValueType::DOUBLE)
         return false;
@@ -423,109 +353,54 @@ bool execEulerExpProd(const Value *ops, keel::usize n, Value &out,
                       keel::Allocator *mr, bool isStar) {
     if (n != 2) return false;
     const Value &A = ops[0], &B = ops[1];
-    if (A.isEmpty() || B.isEmpty() || A.isSingleComplex() || B.isSingleComplex())
+    if (A.isEmpty() || B.isEmpty())
         return false;
 
-    constexpr keel::usize kEulerTile = 256u;
-
-    auto runScalarTimesArray = [&](keel::c64 csc, const Value &arr) -> bool {
+    auto runScalarTimesArray = [&](const Value &sc, const Value &arr) -> bool {
         if (arr.numel() < kFusionMinElems) return false;
-        if (arr.type() == ValueType::DOUBLE && !arr.isComplex()) {
+        if (arr.type() == ValueType::DOUBLE) {
+            if (sc.type() != ValueType::COMPLEX) return false;
             allocOrStealFused(out, arr, ValueType::COMPLEX, mr);
-            keel::c64 *dst       = out.complexDataMut();
-            const keel::f64 *src = arr.doubleData();
-            const keel::usize N  = arr.numel();
-            if (csc.real() == 0.0) {
-                const keel::f64 w = csc.imag();
-                numkit::detail::parallel_for(N, numkit::detail::kTranscendentalThreshold,
-                    [=](keel::usize s, keel::usize e) {
-                        keel::f64 th[kEulerTile], sn[kEulerTile], cs[kEulerTile];
-                        for (keel::usize base = s; base < e; base += kEulerTile) {
-                            const keel::usize blk = keel::min<keel::usize>(kEulerTile, e - base);
-                            bool allFin = true;
-                            for (keel::usize k = 0u; k < blk; ++k) {
-                                const keel::f64 t = w * src[base + k];
-                                th[k] = t;
-                                if (!keel::is_finite(t)) allFin = false;
-                            }
-                            if (allFin) {
-                                keel::vmath::sincos<keel::f64>(th, sn, cs, blk);
-                                for (keel::usize k = 0u; k < blk; ++k)
-                                    dst[base + k] = keel::c64(cs[k], sn[k]);
-                            } else {
-                                for (keel::usize k = 0u; k < blk; ++k)
-                                    dst[base + k] = keel::exp(keel::c64(0.0, th[k]));
-                            }
-                        }
-                    },
-                    numkit::detail::kElementwiseMaxWorkers);
-                return true;
-            }
-            numkit::detail::parallel_for(N, numkit::detail::kTranscendentalThreshold,
-                [=](keel::usize s, keel::usize e) {
-                    keel::c64 tile[kEulerTile];
-                    for (keel::usize base = s; base < e; base += kEulerTile) {
-                        const keel::usize blk = keel::min<keel::usize>(kEulerTile, e - base);
-                        for (keel::usize k = 0u; k < blk; ++k) {
-                            const keel::f64 xv = src[base + k];
-                            tile[k] = keel::c64(csc.real() * xv, csc.imag() * xv);
-                        }
-                        keel::vmath::exp<keel::c64>(tile, dst + base, blk);
-                    }
-                },
-                numkit::detail::kElementwiseMaxWorkers);
+            keel::vmath::fused_exp_complex_affine_real<keel::f64>(
+                arr.doubleData(), sc.toComplex(), keel::c64{}, out.complexDataMut(), arr.numel());
             return true;
         }
-        if (arr.type() == ValueType::SINGLE && !arr.isComplex() && csc.real() == 0.0) {
-            allocOrStealFused(out, arr, ValueType::COMPLEX, mr);
-            out.setSingleComplex(true);
-            keel::c64 *dst       = out.complexDataMut();
-            const keel::f32 *src = arr.singleData();
-            const keel::usize N  = arr.numel();
-            const keel::f32 w    = keel::as<keel::f32>(csc.imag());
-            numkit::detail::parallel_for(N, numkit::detail::kTranscendentalThreshold,
-                [=](keel::usize s, keel::usize e) {
-                    keel::f32 th[kEulerTile], sn[kEulerTile], cs[kEulerTile];
-                    for (keel::usize base = s; base < e; base += kEulerTile) {
-                        const keel::usize blk = keel::min<keel::usize>(kEulerTile, e - base);
-                        bool allFin = true;
-                        for (keel::usize k = 0u; k < blk; ++k) {
-                            const keel::f32 t = w * src[base + k];
-                            th[k] = t;
-                            if (!keel::is_finite(t)) allFin = false;
-                        }
-                        if (allFin) {
-                            keel::vmath::sincos<keel::f32>(th, sn, cs, blk);
-                            for (keel::usize k = 0u; k < blk; ++k)
-                                dst[base + k] = keel::c64(keel::as<keel::f64>(cs[k]),
-                                                          keel::as<keel::f64>(sn[k]));
-                        } else {
-                            for (keel::usize k = 0u; k < blk; ++k)
-                                dst[base + k] = keel::exp(keel::c64(0.0, keel::as<keel::f64>(th[k])));
-                        }
-                    }
-                });
+        if (arr.type() == ValueType::SINGLE) {
+            if (!sc.isComplex()) return false;
+            allocOrStealFused(out, arr, ValueType::COMPLEX_SINGLE, mr);
+            keel::vmath::fused_exp_complex_affine_real<keel::f32>(
+                arr.singleData(), sc.toComplexSingle(), keel::c32{}, out.complexSingleDataMut(), arr.numel());
             return true;
         }
-        if (arr.isComplex()) {
+        if (arr.type() == ValueType::COMPLEX) {
+            keel::c64 csc{};
+            if (!asComplexScalar(sc, csc)) return false;
             allocOrStealFused(out, arr, ValueType::COMPLEX, mr);
-            keel::vmath::fused_trans_affine_cx(arr.complexData(), csc, keel::c64(0.0, 0.0), /*affine=*/true,
-                                               keel::vmath::UnaryOp::Exp, out.complexDataMut(), arr.numel());
+            keel::vmath::fused_trans_affine_cx(
+                arr.complexData(), csc, keel::c64{}, /*affine=*/true,
+                keel::vmath::UnaryOp::Exp, out.complexDataMut(), arr.numel());
+            return true;
+        }
+        if (arr.type() == ValueType::COMPLEX_SINGLE) {
+            keel::c32 csc{};
+            if (!asComplexSingleScalar(sc, csc)) return false;
+            allocOrStealFused(out, arr, ValueType::COMPLEX_SINGLE, mr);
+            keel::vmath::fused_trans_affine_cx(
+                arr.complexSingleData(), csc, keel::c32{}, /*affine=*/true,
+                keel::vmath::UnaryOp::Exp, out.complexSingleDataMut(), arr.numel());
             return true;
         }
         return false;
     };
 
-    if (A.isScalar() && A.isComplex())
-        return runScalarTimesArray(A.toComplex(), B);
-    if (B.isScalar() && B.isComplex())
-        return runScalarTimesArray(B.toComplex(), A);
-    if (A.isScalar() && isRealDoubleScalar(A) && B.isComplex())
-        return runScalarTimesArray(keel::c64(A.toScalar(), 0.0), B);
-    if (B.isScalar() && isRealDoubleScalar(B) && A.isComplex())
-        return runScalarTimesArray(keel::c64(B.toScalar(), 0.0), A);
+    if (A.isScalar() && (A.isComplex() || A.type() == ValueType::DOUBLE || A.type() == ValueType::SINGLE)
+        && (B.isComplex() || A.isComplex()))
+        if (runScalarTimesArray(A, B)) return true;
+    if (B.isScalar() && (B.isComplex() || B.type() == ValueType::DOUBLE || B.type() == ValueType::SINGLE)
+        && (A.isComplex() || B.isComplex()))
+        if (runScalarTimesArray(B, A)) return true;
 
-    // Outer product `[M x 1]` * `[1 x N]` (for both `*` and `.*` when at least one is COMPLEX!)
+    // Outer product `[M x 1]` * `[1 x N]` (for both `*` and `.*` when at least one is COMPLEX/COMPLEX_SINGLE!)
     if (A.dims().ndim() <= 2 && B.dims().ndim() <= 2
         && A.dims().rows() > 1u && A.dims().cols() == 1u
         && B.dims().rows() == 1u && B.dims().cols() > 1u
@@ -533,79 +408,34 @@ bool execEulerExpProd(const Value *ops, keel::usize n, Value &out,
         const keel::usize M = A.dims().rows();
         const keel::usize N = B.dims().cols();
         if (M * N < kFusionMinElems) return false;
-        const bool aOk = A.isComplex() || A.type() == ValueType::DOUBLE;
-        const bool bOk = B.isComplex() || B.type() == ValueType::DOUBLE;
-        if (!aOk || !bOk) return false;
 
-        if (out.isHeapType(ValueType::COMPLEX) && !out.isSingleComplex()
-            && out.heapRefCount() == 1 && out.dims().ndim() == 2
-            && out.dims().rows() == M && out.dims().cols() == N
-            && out.rawData() != A.rawData() && out.rawData() != B.rawData()) {
-            // reuse out
-        } else {
-            out = Value::matrixUninit(M, N, ValueType::COMPLEX, mr);
-        }
-        keel::c64 *dst = out.complexDataMut();
+        auto runOuter = [&]<class C>(C) -> bool {
+            using R = keel::vmath::RealOf<C>;
+            constexpr ValueType cxVt = keel::IsSame<C, keel::c32> ? ValueType::COMPLEX_SINGLE : ValueType::COMPLEX;
+            constexpr ValueType reVt = keel::IsSame<C, keel::c32> ? ValueType::SINGLE : ValueType::DOUBLE;
+            const bool aOk = (A.type() == cxVt || A.type() == reVt);
+            const bool bOk = (B.type() == cxVt || B.type() == reVt);
+            if (!aOk || !bOk) return false;
+            if (A.type() != cxVt && B.type() != cxVt) return false;
 
-        // Fast path: `[M x 1]` pure-imaginary COMPLEX * `[1 x N]` real DOUBLE (e.g. reconstruct_sscan!)
-        if (A.isComplex() && B.type() == ValueType::DOUBLE && !B.isComplex()) {
-            const keel::c64 *ac = A.complexData();
-            const keel::f64 *br = B.doubleData();
-            bool pureIm = true;
-            for (keel::usize i = 0u; i < M; ++i) {
-                if (ac[i].real() != 0.0) { pureIm = false; break; }
+            if (out.isHeapType(cxVt)
+                && out.heapRefCount() == 1 && out.dims().ndim() == 2
+                && out.dims().rows() == M && out.dims().cols() == N
+                && out.rawData() != A.rawData() && out.rawData() != B.rawData()) {
+                // reuse out
+            } else {
+                out = Value::matrixUninit(M, N, cxVt, mr);
             }
-            if (pureIm) {
-                numkit::detail::parallel_for(N, 1u,
-                    [=](keel::usize j0, keel::usize j1) {
-                        keel::f64 th[kEulerTile], sn[kEulerTile], cs[kEulerTile];
-                        for (keel::usize j = j0; j < j1; ++j) {
-                            const keel::f64 rj  = br[j];
-                            keel::c64 *col      = dst + j * M;
-                            for (keel::usize base = 0u; base < M; base += kEulerTile) {
-                                const keel::usize blk = keel::min<keel::usize>(kEulerTile, M - base);
-                                bool allFin = true;
-                                for (keel::usize k = 0u; k < blk; ++k) {
-                                    const keel::f64 t = ac[base + k].imag() * rj;
-                                    th[k] = t;
-                                    if (!keel::is_finite(t)) allFin = false;
-                                }
-                                if (allFin) {
-                                    keel::vmath::sincos<keel::f64>(th, sn, cs, blk);
-                                    for (keel::usize k = 0u; k < blk; ++k)
-                                        col[base + k] = keel::c64(cs[k], sn[k]);
-                                } else {
-                                    for (keel::usize k = 0u; k < blk; ++k)
-                                        col[base + k] = keel::exp(keel::c64(0.0, th[k]));
-                                }
-                            }
-                        }
-                    });
-                return true;
-            }
-        }
-        // General complex outer product exp(a_col * b_row)
-        const keel::c64 *ac = A.isComplex() ? A.complexData() : nullptr;
-        const keel::f64 *ar = A.isComplex() ? nullptr         : A.doubleData();
-        const keel::c64 *bc = B.isComplex() ? B.complexData() : nullptr;
-        const keel::f64 *br = B.isComplex() ? nullptr         : B.doubleData();
-        numkit::detail::parallel_for(N, 1u,
-            [=](keel::usize j0, keel::usize j1) {
-                keel::c64 tile[kEulerTile];
-                for (keel::usize j = j0; j < j1; ++j) {
-                    const keel::c64 bj = bc ? bc[j] : keel::c64(br[j], 0.0);
-                    keel::c64 *col     = dst + j * M;
-                    for (keel::usize base = 0u; base < M; base += kEulerTile) {
-                        const keel::usize blk = keel::min<keel::usize>(kEulerTile, M - base);
-                        for (keel::usize k = 0u; k < blk; ++k) {
-                            const keel::c64 ai = ac ? ac[base + k] : keel::c64(ar[base + k], 0.0);
-                            tile[k] = ai * bj;
-                        }
-                        keel::vmath::exp<keel::c64>(tile, col + base, blk);
-                    }
-                }
-            });
-        return true;
+            const C *ac = (A.type() == cxVt) ? A.data<C>() : nullptr;
+            const R *ar = (A.type() == reVt) ? A.data<R>() : nullptr;
+            const C *bc = (B.type() == cxVt) ? B.data<C>() : nullptr;
+            const R *br = (B.type() == reVt) ? B.data<R>() : nullptr;
+            keel::vmath::fused_exp_outer_prod_2d<C>(ac, ar, bc, br, out.dataMut<C>(), M, N);
+            return true;
+        };
+
+        if (runOuter(keel::c64{}) || runOuter(keel::c32{}))
+            return true;
     }
 
     (void)isStar;
@@ -636,90 +466,48 @@ keel::Optional<keel::Array<const ASTNode *>> matchMulConj(const ASTNode *node, b
 bool execMulConj(const Value *ops, keel::usize n, Value &out, keel::Allocator *mr) {
     if (n != 2) return false;
     const Value &U = ops[0], &V = ops[1];
-    if (!V.isComplex() || U.isSingleComplex() || V.isSingleComplex() || U.isEmpty() || V.isEmpty())
+    if (!V.isComplex() || U.isEmpty() || V.isEmpty())
         return false;
 
-    // 1. Same-shape COMPLEX .* conj(COMPLEX)
-    if (U.isComplex() && U.dims() == V.dims() && U.numel() >= kFusionMinElems) {
-        const keel::c64 *pu = U.complexData();
-        const keel::c64 *pv = V.complexData();
-        const keel::usize len = U.numel();
-        // Self-conjugate product `Z .* conj(Z)` / `conj(Z) .* Z` -> direct real mag_sqr!
-        if (pu == pv) {
-            allocOrStealFused(out, U, ValueType::DOUBLE, mr);
-            keel::vmath::fused_abs_sq_cx(pu, out.doubleDataMut(), len);
-            return true;
-        }
-        allocOrStealFused(out, U, ValueType::COMPLEX, mr, &V);
-        keel::c64 *dst = out.complexDataMut();
-        numkit::detail::parallel_for(len, numkit::detail::kElementwiseThreshold,
-            [=](keel::usize s, keel::usize e) {
-#if defined(__clang__)
-#pragma clang fp contract(off)
-#endif
-                for (keel::usize i = s; i < e; ++i) {
-                    const keel::f64 ur = pu[i].real(), ui = pu[i].imag();
-                    const keel::f64 vr = pv[i].real(), vi = pv[i].imag();
-                    dst[i] = keel::c64(ur * vr + ui * vi, ui * vr - ur * vi);
-                }
-            },
-            numkit::detail::kElementwiseMaxWorkers);
-        return true;
-    }
+    auto runMulConj = [&]<class C>(C) -> bool {
+        using R = keel::vmath::RealOf<C>;
+        constexpr ValueType cxVt = keel::IsSame<C, keel::c32> ? ValueType::COMPLEX_SINGLE : ValueType::COMPLEX;
+        constexpr ValueType reVt = keel::IsSame<C, keel::c32> ? ValueType::SINGLE : ValueType::DOUBLE;
+        if (V.type() != cxVt) return false;
 
-    // 2. Leading-column vector broadcast: U is `[M, ...]` (COMPLEX or DOUBLE) and V is `[M, 1]` COMPLEX
-    //    (e.g., `FMC .* conj(carrier)` on 2D or 3D `[Nt x Ntx x Nrx]` arrays!).
-    const keel::usize M = V.dims().rows();
-    if (M >= 16u && V.dims().ndim() <= 2 && V.dims().cols() == 1u
-        && U.dims().dim(0) == M && U.numel() >= kFusionMinElems) {
-        const keel::usize numCols = U.numel() / M;
-        const keel::c64 *pv = V.complexData();
-        if (U.isComplex()) {
-            allocOrStealFused(out, U, ValueType::COMPLEX, mr, &V);
-            const keel::c64 *pu = U.complexData();
-            keel::c64 *dst      = out.complexDataMut();
-            numkit::detail::parallel_for(numCols, 1u,
-                [=](keel::usize c0, keel::usize c1) {
-#if defined(__clang__)
-#pragma clang fp contract(off)
-#endif
-                    for (keel::usize c = c0; c < c1; ++c) {
-                        const keel::c64 *uc = pu + c * M;
-                        keel::c64 *dc       = dst + c * M;
-                        for (keel::usize i = 0u; i < M; ++i) {
-                            const keel::f64 ur = uc[i].real(), ui = uc[i].imag();
-                            const keel::f64 vr = pv[i].real(), vi = pv[i].imag();
-                            dc[i] = keel::c64(ur * vr + ui * vi, ui * vr - ur * vi);
-                        }
-                    }
-                },
-                numkit::detail::kElementwiseMaxWorkers);
+        // 1. Same-shape COMPLEX/COMPLEX_SINGLE .* conj(COMPLEX/COMPLEX_SINGLE)
+        if (U.type() == cxVt && U.dims() == V.dims() && U.numel() >= kFusionMinElems) {
+            const C *pu = U.data<C>();
+            const C *pv = V.data<C>();
+            const keel::usize len = U.numel();
+            if (pu == pv) {
+                allocOrStealFused(out, U, reVt, mr);
+                keel::vmath::fused_abs_sq_cx(pu, out.dataMut<R>(), len);
+                return true;
+            }
+            allocOrStealFused(out, U, cxVt, mr, &V);
+            keel::vmath::fused_mul_conj_2d<C>(
+                pu, nullptr, len, 1u, pv, len, 1u, false, out.dataMut<C>(), len, 1u);
             return true;
         }
-        if (U.type() == ValueType::DOUBLE) {
-            allocOrStealFused(out, U, ValueType::COMPLEX, mr);
-            const keel::f64 *pu = U.doubleData();
-            keel::c64 *dst      = out.complexDataMut();
-            numkit::detail::parallel_for(numCols, 1u,
-                [=](keel::usize c0, keel::usize c1) {
-#if defined(__clang__)
-#pragma clang fp contract(off)
-#endif
-                    for (keel::usize c = c0; c < c1; ++c) {
-                        const keel::f64 *uc = pu + c * M;
-                        keel::c64 *dc       = dst + c * M;
-                        for (keel::usize i = 0u; i < M; ++i) {
-                            const keel::f64 u = uc[i];
-                            dc[i] = keel::c64(u * pv[i].real(), -u * pv[i].imag());
-                        }
-                    }
-                },
-                numkit::detail::kElementwiseMaxWorkers);
-            return true;
-        }
-    }
 
-    return false;
+        // 2. Leading-column vector broadcast: U is `[M, ...]` and V is `[M, 1]`
+        const keel::usize M = V.dims().rows();
+        if (M >= 16u && V.dims().ndim() <= 2 && V.dims().cols() == 1u
+            && U.dims().dim(0) == M && U.numel() >= kFusionMinElems
+            && (U.type() == cxVt || U.type() == reVt)) {
+            const keel::usize numCols = U.numel() / M;
+            allocOrStealFused(out, U, cxVt, mr, &V);
+            const C *uCx = (U.type() == cxVt) ? U.data<C>() : nullptr;
+            const R *uRe = (U.type() == reVt) ? U.data<R>() : nullptr;
+            keel::vmath::fused_mul_conj_2d<C>(
+                uCx, uRe, M, numCols, V.data<C>(), M, 1u, false, out.dataMut<C>(), M, numCols);
+            return true;
+        }
+        return false;
+    };
+
+    return runMulConj(keel::c64{}) || runMulConj(keel::c32{});
 }
 
 // Match real(sum(conj(A) .* B, dim)) or real(sum(A .* conj(B), dim)) (optional dim).
@@ -761,7 +549,7 @@ bool execRealSumConjMul(const Value *ops, keel::usize n, Value &out, keel::Alloc
     const Value &b = ops[1];
     if (a.isEmpty() || b.isEmpty() || a.dims() != b.dims()) return false;
     if (a.dims().is3D() || a.dims().ndim() != 2) return false;
-    if (a.isSingleComplex() || b.isSingleComplex()) return false;
+    if (a.type() == ValueType::COMPLEX_SINGLE || b.type() == ValueType::COMPLEX_SINGLE) return false;
 
     const keel::usize R = a.dims().rows();
     const keel::usize C = a.dims().cols();
@@ -946,7 +734,7 @@ void registerFusionRulesStage2(Engine &engine) {
                 out = Value::complexScalar(0.0, 0.0, mr);
                 return true;
             }
-            if (out.isHeapType(ValueType::COMPLEX) && !out.isSingleComplex()
+            if (out.isHeapType(ValueType::COMPLEX)
                 && out.heapRefCount() == 1 && out.dims() == targetD) {
                 keel::mem_zero(out.complexDataMut(), targetD.numel() * sizeof(keel::c64));
                 return true;
@@ -981,8 +769,11 @@ void registerFusionRulesStage2(Engine &engine) {
             if (n != 4u) return false;
             const Value &a0 = ops[0], &b0 = ops[1], &a1 = ops[2], &b1 = ops[3];
             for (keel::usize k = 0u; k < 4u; ++k) {
-                if (ops[k].isEmpty() || ops[k].isSingleComplex()) return false;
-                if (!ops[k].isComplex() && ops[k].type() != ValueType::DOUBLE) return false;
+                if (ops[k].isEmpty()) return false;
+                const ValueType vt = ops[k].type();
+                if (vt != ValueType::DOUBLE && vt != ValueType::SINGLE
+                    && vt != ValueType::COMPLEX && vt != ValueType::COMPLEX_SINGLE)
+                    return false;
             }
             const Dims *shape = nullptr;
             for (keel::usize k = 0u; k < 4u; ++k) {
@@ -994,88 +785,84 @@ void registerFusionRulesStage2(Engine &engine) {
             if (!shape || shape->numel() < kFusionMinElems) return false;
             const keel::usize len = shape->numel();
             const bool anyCx = a0.isComplex() || b0.isComplex() || a1.isComplex() || b1.isComplex();
-            if (!anyCx) {
-                const keel::f64 s0 = a0.isScalar() ? a0.toScalar() : 0.0;
-                const keel::f64 t0 = b0.isScalar() ? b0.toScalar() : 0.0;
-                const keel::f64 s1 = a1.isScalar() ? a1.toScalar() : 0.0;
-                const keel::f64 t1 = b1.isScalar() ? b1.toScalar() : 0.0;
-                const keel::f64 *pa0 = a0.isScalar() ? nullptr : a0.doubleData();
-                const keel::f64 *pb0 = b0.isScalar() ? nullptr : b0.doubleData();
-                const keel::f64 *pa1 = a1.isScalar() ? nullptr : a1.doubleData();
-                const keel::f64 *pb1 = b1.isScalar() ? nullptr : b1.doubleData();
-                if (!out.isHeapDouble() || out.heapRefCount() != 1 || out.dims() != *shape
-                    || out.rawData() == pa0 || out.rawData() == pb0
-                    || out.rawData() == pa1 || out.rawData() == pb1) {
-                    out = numkit::createForDimsUninit(*shape, ValueType::DOUBLE, mr);
-                }
-                keel::f64 *dst = out.doubleDataMut();
-                numkit::detail::parallel_for(len, numkit::detail::kCheapElementwiseThreshold,
-                    [=](keel::usize s, keel::usize e) {
-#if defined(__clang__)
-#pragma clang fp contract(off)
-#endif
-                        for (keel::usize i = s; i < e; ++i) {
-                            const keel::f64 u0 = pa0 ? pa0[i] : s0;
-                            const keel::f64 v0 = pb0 ? pb0[i] : t0;
-                            const keel::f64 u1 = pa1 ? pa1[i] : s1;
-                            const keel::f64 v1 = pb1 ? pb1[i] : t1;
-                            const keel::f64 p0 = u0 * v0;
-                            const keel::f64 p1 = u1 * v1;
-                            dst[i] = isSub ? (p0 - p1) : (p0 + p1);
-                        }
-                    },
-                    numkit::detail::kElementwiseMaxWorkers);
-                return true;
-            }
-            auto readCx = [](const Value &v) noexcept -> keel::c64 {
-                return v.isComplex() ? v.toComplex() : keel::c64(v.toScalar(), 0.0);
-            };
-            const keel::c64 sc0 = a0.isScalar() ? readCx(a0) : keel::c64{};
-            const keel::c64 tc0 = b0.isScalar() ? readCx(b0) : keel::c64{};
-            const keel::c64 sc1 = a1.isScalar() ? readCx(a1) : keel::c64{};
-            const keel::c64 tc1 = b1.isScalar() ? readCx(b1) : keel::c64{};
-            const keel::c64 *ca0 = (!a0.isScalar() && a0.isComplex())  ? a0.complexData() : nullptr;
-            const keel::f64 *ra0 = (!a0.isScalar() && !a0.isComplex()) ? a0.doubleData()  : nullptr;
-            const keel::c64 *cb0 = (!b0.isScalar() && b0.isComplex())  ? b0.complexData() : nullptr;
-            const keel::f64 *rb0 = (!b0.isScalar() && !b0.isComplex()) ? b0.doubleData()  : nullptr;
-            const keel::c64 *ca1 = (!a1.isScalar() && a1.isComplex())  ? a1.complexData() : nullptr;
-            const keel::f64 *ra1 = (!a1.isScalar() && !a1.isComplex()) ? a1.doubleData()  : nullptr;
-            const keel::c64 *cb1 = (!b1.isScalar() && b1.isComplex())  ? b1.complexData() : nullptr;
-            const keel::f64 *rb1 = (!b1.isScalar() && !b1.isComplex()) ? b1.doubleData()  : nullptr;
+            const bool anySgl = (a0.type() == ValueType::SINGLE || a0.type() == ValueType::COMPLEX_SINGLE)
+                             || (b0.type() == ValueType::SINGLE || b0.type() == ValueType::COMPLEX_SINGLE)
+                             || (a1.type() == ValueType::SINGLE || a1.type() == ValueType::COMPLEX_SINGLE)
+                             || (b1.type() == ValueType::SINGLE || b1.type() == ValueType::COMPLEX_SINGLE);
 
-            if (!out.isHeapType(ValueType::COMPLEX) || out.isSingleComplex()
-                || out.heapRefCount() != 1 || out.dims() != *shape
-                || out.rawData() == a0.rawData() || out.rawData() == b0.rawData()
-                || out.rawData() == a1.rawData() || out.rawData() == b1.rawData()) {
-                out = numkit::createForDimsUninit(*shape, ValueType::COMPLEX, mr);
-            }
-            keel::c64 *dst = out.complexDataMut();
-            numkit::detail::parallel_for(len, numkit::detail::kCheapElementwiseThreshold,
-                [=](keel::usize s, keel::usize e) {
-#if defined(__clang__)
-#pragma clang fp contract(off)
-#endif
-                    if (ra0 && cb0 && ra1 && cb1) {
-                        // Hot `sample_at_delay` / `shift_fractional` shape: `(1-a) .* sig0 + a .* sig1`!
-                        for (keel::usize i = s; i < e; ++i) {
-                            const keel::c64 p0 = ra0[i] * cb0[i];
-                            const keel::c64 p1 = ra1[i] * cb1[i];
-                            dst[i] = isSub ? (p0 - p1) : (p0 + p1);
-                        }
-                    } else {
-                        for (keel::usize i = s; i < e; ++i) {
-                            const keel::c64 u0 = ca0 ? ca0[i] : (ra0 ? keel::c64(ra0[i], 0.0) : sc0);
-                            const keel::c64 v0 = cb0 ? cb0[i] : (rb0 ? keel::c64(rb0[i], 0.0) : tc0);
-                            const keel::c64 u1 = ca1 ? ca1[i] : (ra1 ? keel::c64(ra1[i], 0.0) : sc1);
-                            const keel::c64 v1 = cb1 ? cb1[i] : (rb1 ? keel::c64(rb1[i], 0.0) : tc1);
-                            const keel::c64 p0 = u0 * v0;
-                            const keel::c64 p1 = u1 * v1;
-                            dst[i] = isSub ? (p0 - p1) : (p0 + p1);
-                        }
+            if (!anyCx) {
+                auto runReal = [&]<class R>(R) -> bool {
+                    constexpr ValueType reVt = keel::IsSame<R, keel::f32> ? ValueType::SINGLE : ValueType::DOUBLE;
+                    for (keel::usize k = 0u; k < 4u; ++k) {
+                        if (!ops[k].isScalar() && ops[k].type() != reVt) return false;
                     }
-                },
-                numkit::detail::kElementwiseMaxWorkers);
-            return true;
+                    auto readReSc = [](const Value &v) noexcept -> R {
+                        return (v.type() == ValueType::SINGLE) ? keel::as<R>(v.singleData()[0])
+                                                               : keel::as<R>(v.toScalar());
+                    };
+                    const R s0 = a0.isScalar() ? readReSc(a0) : R{0};
+                    const R t0 = b0.isScalar() ? readReSc(b0) : R{0};
+                    const R s1 = a1.isScalar() ? readReSc(a1) : R{0};
+                    const R t1 = b1.isScalar() ? readReSc(b1) : R{0};
+                    const R *pa0 = a0.isScalar() ? nullptr : a0.data<R>();
+                    const R *pb0 = b0.isScalar() ? nullptr : b0.data<R>();
+                    const R *pa1 = a1.isScalar() ? nullptr : a1.data<R>();
+                    const R *pb1 = b1.isScalar() ? nullptr : b1.data<R>();
+                    if (!out.isHeapType(reVt) || out.heapRefCount() != 1 || out.dims() != *shape
+                        || out.rawData() == pa0 || out.rawData() == pb0
+                        || out.rawData() == pa1 || out.rawData() == pb1) {
+                        out = numkit::createForDimsUninit(*shape, reVt, mr);
+                    }
+                    keel::vmath::fused_dot2_real<R>(
+                        pa0, s0, pb0, t0, pa1, s1, pb1, t1, isSub, out.dataMut<R>(), len);
+                    return true;
+                };
+                return anySgl ? runReal(keel::f32{}) : runReal(keel::f64{});
+            }
+
+            auto runCx = [&]<class C>(C) -> bool {
+                using R = keel::vmath::RealOf<C>;
+                constexpr ValueType cxVt = keel::IsSame<C, keel::c32> ? ValueType::COMPLEX_SINGLE : ValueType::COMPLEX;
+                constexpr ValueType reVt = keel::IsSame<C, keel::c32> ? ValueType::SINGLE : ValueType::DOUBLE;
+                for (keel::usize k = 0u; k < 4u; ++k) {
+                    if (!ops[k].isScalar() && ops[k].type() != cxVt && ops[k].type() != reVt)
+                        return false;
+                }
+                auto readCx = [](const Value &v) noexcept -> C {
+                    if constexpr (keel::IsSame<C, keel::c32>) {
+                        if (v.isComplex()) return v.toComplexSingle();
+                        if (v.type() == ValueType::SINGLE) return C(v.singleData()[0], 0.0f);
+                        return C(keel::as<keel::f32>(v.toScalar()), 0.0f);
+                    } else {
+                        return v.isComplex() ? v.toComplex() : C(v.toScalar(), 0.0);
+                    }
+                };
+                const C sc0 = a0.isScalar() ? readCx(a0) : C{};
+                const C tc0 = b0.isScalar() ? readCx(b0) : C{};
+                const C sc1 = a1.isScalar() ? readCx(a1) : C{};
+                const C tc1 = b1.isScalar() ? readCx(b1) : C{};
+                const C *ca0 = (!a0.isScalar() && a0.type() == cxVt) ? a0.data<C>() : nullptr;
+                const R *ra0 = (!a0.isScalar() && a0.type() == reVt) ? a0.data<R>() : nullptr;
+                const C *cb0 = (!b0.isScalar() && b0.type() == cxVt) ? b0.data<C>() : nullptr;
+                const R *rb0 = (!b0.isScalar() && b0.type() == reVt) ? b0.data<R>() : nullptr;
+                const C *ca1 = (!a1.isScalar() && a1.type() == cxVt) ? a1.data<C>() : nullptr;
+                const R *ra1 = (!a1.isScalar() && a1.type() == reVt) ? a1.data<R>() : nullptr;
+                const C *cb1 = (!b1.isScalar() && b1.type() == cxVt) ? b1.data<C>() : nullptr;
+                const R *rb1 = (!b1.isScalar() && b1.type() == reVt) ? b1.data<R>() : nullptr;
+
+                if (!out.isHeapType(cxVt)
+                    || out.heapRefCount() != 1 || out.dims() != *shape
+                    || out.rawData() == a0.rawData() || out.rawData() == b0.rawData()
+                    || out.rawData() == a1.rawData() || out.rawData() == b1.rawData()) {
+                    out = numkit::createForDimsUninit(*shape, cxVt, mr);
+                }
+                (void)keel::vmath::fused_dot2_mixed_cx<C>(
+                    ca0, ra0, sc0, cb0, rb0, tc0,
+                    ca1, ra1, sc1, cb1, rb1, tc1,
+                    isSub, out.dataMut<C>(), len);
+                return true;
+            };
+            return anySgl ? runCx(keel::c32{}) : runCx(keel::c64{});
         };
         addNarrowing(engine, keel::move(ewiseBlend));
     }

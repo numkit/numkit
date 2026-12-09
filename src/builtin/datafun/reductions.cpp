@@ -37,7 +37,6 @@
 #include <numkit/value/shape_ops.hpp>
 #include <numkit/value/value_factory.hpp>
 #include <numkit/value/vecdim.hpp>
-#include <numkit/sys/parallel_for.hpp>
 #include <numkit/sys/reductions.hpp>
 
 namespace numkit::builtin {
@@ -129,7 +128,7 @@ inline Value allocReducedDoubleUninit(const Value &x, keel::i32 d, keel::Allocat
 inline keel::u32 reductionWorkers() noexcept
 {
 #if defined(NUMKIT_WITH_THREADS)
-    return numkit::detail::kElementwiseMaxWorkers;
+    return 6u;
 #else
     return 1u;
 #endif
@@ -167,6 +166,8 @@ Value tryFastSumMeanAlongDimND(const Value &x, keel::i32 d, bool isMean, keel::A
 
 Value sum(const Value &x, keel::Allocator *mr)
 {
+    if (x.isComplex())
+        return sum(x, keel::ArrayRef<Value>{}, mr);
     if (x.isEmpty())
         return reduce(x, [](keel::f64 a, keel::f64 b) { return a + b; }, 0.0, mr);
     if (x.isScalar() || x.dims().isVector()) {
@@ -182,6 +183,10 @@ Value sum(const Value &x, keel::Allocator *mr)
 Value sum(const Value &x, keel::i32 dim, keel::Allocator *mr)
 {
     if (dim <= 0) return sum(x, mr);
+    if (x.isComplex()) {
+        const Value dArg = Value::scalar(keel::as<keel::f64>(dim), mr);
+        return sum(x, keel::ArrayRef<Value>(&dArg, 1u), mr);
+    }
     const keel::i32 d = numkit::sys::resolveDim(x, dim, "sum");
     {
         Value fast = tryFastSumMeanAlongDimND(x, d, /*isMean=*/false, mr);
@@ -198,6 +203,8 @@ Value sum(const Value &x, keel::i32 dim, keel::Allocator *mr)
 
 Value prod(const Value &x, keel::Allocator *mr)
 {
+    if (x.isComplex())
+        return prod(x, keel::ArrayRef<Value>{}, mr);
     if (x.isEmpty() || x.isScalar() || x.dims().isVector())
         return reduce(x, [](keel::f64 a, keel::f64 b) { return a * b; }, 1.0, mr);
     return prod(x, numkit::sys::firstNonSingletonDim(x), mr);
@@ -206,6 +213,10 @@ Value prod(const Value &x, keel::Allocator *mr)
 Value prod(const Value &x, keel::i32 dim, keel::Allocator *mr)
 {
     if (dim <= 0) return prod(x, mr);
+    if (x.isComplex()) {
+        const Value dArg = Value::scalar(keel::as<keel::f64>(dim), mr);
+        return prod(x, keel::ArrayRef<Value>(&dArg, 1u), mr);
+    }
     const keel::i32 d = numkit::sys::resolveDim(x, dim, "prod");
     return numkit::sys::applyAlongDim(x, d,
         [](keel::usize, keel::f64 *slice, keel::usize n) {
@@ -217,6 +228,8 @@ Value prod(const Value &x, keel::i32 dim, keel::Allocator *mr)
 
 Value mean(const Value &x, keel::Allocator *mr)
 {
+    if (x.isComplex())
+        return mean(x, keel::ArrayRef<Value>{}, mr);
     if (x.isEmpty())
         return reduce(x, [](keel::f64 a, keel::f64 b) { return a + b; }, 0.0, mr, /*meanMode=*/true);
     if (x.isScalar() || x.dims().isVector()) {
@@ -236,6 +249,10 @@ Value mean(const Value &x, keel::Allocator *mr)
 Value mean(const Value &x, keel::i32 dim, keel::Allocator *mr)
 {
     if (dim <= 0) return mean(x, mr);
+    if (x.isComplex()) {
+        const Value dArg = Value::scalar(keel::as<keel::f64>(dim), mr);
+        return mean(x, keel::ArrayRef<Value>(&dArg, 1u), mr);
+    }
     const keel::i32 d = numkit::sys::resolveDim(x, dim, "mean");
     {
         Value fast = tryFastSumMeanAlongDimND(x, d, /*isMean=*/true, mr);
@@ -281,6 +298,8 @@ ValueType resolveNativeOutType(ValueType inType, const char *fn)
         // reference engine: 'native' is only defined for numeric (non-logical) inputs.
         throw Error(keel::format("{}: 'native' is not defined for logical/char inputs", fn),
                     0, 0, fn, "", keel::format_small<96>("numkit:{}:nativeType", fn));
+    case ValueType::COMPLEX_SINGLE:
+        return ValueType::COMPLEX_SINGLE;
     case ValueType::COMPLEX:
         return ValueType::COMPLEX;
     default:
@@ -328,49 +347,13 @@ void typedReduceAlongDim(const Value &x, keel::i32 redDim, T *dst,
     for (keel::i32 i = 0; i < redAxis; ++i) B *= d.dim(i);
     keel::usize O = 1;
     for (keel::i32 i = redAxis + 1; i < d.ndim(); ++i) O *= d.dim(i);
-    const keel::usize total = B * sliceLen * O;
 
-    if (B == 1) {
-        const keel::usize thresh = (total >= 65536u && O >= 2u) ? 2u : (O + 1u);
-        numkit::detail::parallel_for(O, thresh,
-            [&](keel::usize o0, keel::usize o1) {
-                for (keel::usize o = o0; o < o1; ++o) {
-                    const keel::usize baseOff = o * sliceLen;
-                    keel::f64 acc = init;
-                    for (keel::usize k = 0; k < sliceLen; ++k)
-                        acc = accumOp(acc, xv[baseOff + k]);
-                    dst[o] = finalize(acc, sliceLen);
-                }
-            },
-            numkit::detail::kElementwiseMaxWorkers);
-        return;
-    }
-
-    constexpr keel::usize kStrip = 128u;
-    const keel::usize nStrips = (B + kStrip - 1u) / kStrip;
-    const keel::usize nTasks  = O * nStrips;
-    const keel::usize thresh  = (total >= 65536u && nTasks >= 2u) ? 2u : (nTasks + 1u);
-    numkit::detail::parallel_for(nTasks, thresh,
-        [&](keel::usize t0, keel::usize t1) {
-            keel::f64 accBuf[kStrip];
-            for (keel::usize t = t0; t < t1; ++t) {
-                const keel::usize o   = t / nStrips;
-                const keel::usize s   = t % nStrips;
-                const keel::usize b0  = s * kStrip;
-                const keel::usize len = keel::min(kStrip, B - b0);
-                for (keel::usize i = 0u; i < len; ++i) accBuf[i] = init;
-                const keel::usize oBase = o * sliceLen * B + b0;
-                for (keel::usize k = 0u; k < sliceLen; ++k) {
-                    const keel::usize rowOff = oBase + k * B;
-                    for (keel::usize i = 0u; i < len; ++i)
-                        accBuf[i] = accumOp(accBuf[i], xv[rowOff + i]);
-                }
-                T *outPtr = dst + o * B + b0;
-                for (keel::usize i = 0u; i < len; ++i)
-                    outPtr[i] = finalize(accBuf[i], sliceLen);
-            }
-        },
-        numkit::detail::kElementwiseMaxWorkers);
+    keel::vmath::reduce_bno_op<keel::f64, T>(
+        xv.data(), B, sliceLen, O, dst, keel::usize{65536},
+        [init]() noexcept { return init; },
+        accumOp,
+        [sliceLen, finalize](keel::f64 acc) noexcept { return finalize(acc, sliceLen); },
+        reductionWorkers());
 }
 
 inline Value allocReduceOutput(const Value &x, keel::i32 redDim, ValueType outType, keel::Allocator *mr)
@@ -485,24 +468,30 @@ Value reduceAllElementsScalar(const Value &x, ValueType outType, keel::Allocator
     return makeNativeScalar<T>(finalize(acc, n), outType, mr);
 }
 
-inline Value allocComplexReduceOutput(const Value &x, keel::i32 redDim, keel::Allocator *mr)
+inline Value allocComplexReduceOutput(const Value &x, keel::i32 redDim,
+                                       ValueType outType, keel::Allocator *mr)
 {
     if (x.dims().ndim() >= 4 && redDim >= 1 && redDim <= x.dims().ndim()) {
         keel::ArenaTemp scratch = keel::get_scratch(mr);
         auto shape = numkit::sys::outShapeForDimND(x, redDim, scratch.allocator());
-        return Value::matrixNDUninit(shape.data(), keel::as<keel::i32>(shape.size()), ValueType::COMPLEX, mr);
+        return Value::matrixNDUninit(shape.data(), keel::as<keel::i32>(shape.size()), outType, mr);
     }
     auto outShape = numkit::sys::outShapeForDim(x, redDim);
-    return createMatrixUninit(outShape, ValueType::COMPLEX, mr);
+    return createMatrixUninit(outShape, outType, mr);
 }
 
-template <typename AccumOp, typename Finalize>
-void complexReduceAlongDim(const Value &x, keel::i32 redDim, keel::c64 *dst,
-                           keel::c64 init, AccumOp accumOp, Finalize finalize)
+inline Value makeComplexOutScalar(keel::c64 v, ValueType outType, keel::Allocator *mr)
 {
-    keel::ArenaTemp scratch = keel::get_scratch();
-    const keel::ArrayRef<keel::c64> cxv = x.viewComplex(scratch);
-    const keel::c64 *rawCx = cxv.data();
+    if (outType == ValueType::COMPLEX_SINGLE)
+        return Value::complexSingleScalar(keel::as<keel::f32>(v.real()),
+                                            keel::as<keel::f32>(v.imag()), mr);
+    return Value::complexScalar(v, mr);
+}
+
+template <typename OutC, typename AccumOp, typename Finalize>
+void complexReduceAlongDimT(const Value &x, keel::i32 redDim, OutC *dst,
+                            keel::c64 init, AccumOp accumOp, Finalize finalize)
+{
     const auto &d = x.dims();
     const keel::i32 redAxis = redDim - 1;
     const keel::usize sliceLen = d.dim(redAxis);
@@ -510,102 +499,102 @@ void complexReduceAlongDim(const Value &x, keel::i32 redDim, keel::c64 *dst,
     for (keel::i32 i = 0; i < redAxis; ++i) B *= d.dim(i);
     keel::usize O = 1;
     for (keel::i32 i = redAxis + 1; i < d.ndim(); ++i) O *= d.dim(i);
-    const keel::usize total = B * sliceLen * O;
 
-    if (B == 1) {
-        const keel::usize thresh = (total >= 32768u && O >= 2u) ? 2u : (O + 1u);
-        numkit::detail::parallel_for(O, thresh,
-            [&](keel::usize o0, keel::usize o1) {
-                for (keel::usize o = o0; o < o1; ++o) {
-                    const keel::usize baseOff = o * sliceLen;
-                    keel::c64 acc = init;
-                    const keel::c64 *col = rawCx + baseOff;
-                    for (keel::usize k = 0; k < sliceLen; ++k)
-                        acc = accumOp(acc, col[k]);
-                    dst[o] = finalize(acc, sliceLen);
-                }
+    auto toOutC = [](keel::c64 v) noexcept -> OutC {
+        if constexpr (keel::IsSame<OutC, keel::c32>)
+            return keel::c32(keel::as<keel::f32>(v.real()), keel::as<keel::f32>(v.imag()));
+        else
+            return v;
+    };
+
+    if (x.type() == ValueType::COMPLEX_SINGLE) {
+        keel::vmath::reduce_bno_op<keel::c32, OutC>(
+            x.complexSingleData(), B, sliceLen, O, dst, keel::usize{32768},
+            [init]() noexcept { return init; },
+            [accumOp](keel::c64 acc, keel::c32 v) noexcept {
+                return accumOp(acc, keel::c64(keel::as<keel::f64>(v.real()),
+                                              keel::as<keel::f64>(v.imag())));
             },
-            numkit::detail::kElementwiseMaxWorkers);
+            [sliceLen, finalize, toOutC](keel::c64 acc) noexcept {
+                return toOutC(finalize(acc, sliceLen));
+            },
+            reductionWorkers());
         return;
     }
 
-    constexpr keel::usize kStrip = 128u;
-    const keel::usize nStrips = (B + kStrip - 1u) / kStrip;
-    const keel::usize nTasks  = O * nStrips;
-    const keel::usize thresh  = (total >= 32768u && nTasks >= 2u) ? 2u : (nTasks + 1u);
-    numkit::detail::parallel_for(nTasks, thresh,
-        [&](keel::usize t0, keel::usize t1) {
-            keel::c64 accBuf[kStrip];
-            for (keel::usize t = t0; t < t1; ++t) {
-                const keel::usize o   = t / nStrips;
-                const keel::usize s   = t % nStrips;
-                const keel::usize b0  = s * kStrip;
-                const keel::usize len = keel::min(kStrip, B - b0);
-                for (keel::usize i = 0u; i < len; ++i) accBuf[i] = init;
-                const keel::usize oBase = o * sliceLen * B + b0;
-                const keel::c64 *pBase = rawCx + oBase;
-                for (keel::usize k = 0u; k < sliceLen; ++k) {
-                    const keel::c64 *row = pBase + k * B;
-                    for (keel::usize i = 0u; i < len; ++i)
-                        accBuf[i] = accumOp(accBuf[i], row[i]);
-                }
-                keel::c64 *outPtr = dst + o * B + b0;
-                for (keel::usize i = 0u; i < len; ++i)
-                    outPtr[i] = finalize(accBuf[i], sliceLen);
-            }
+    keel::ArenaTemp scratch = keel::get_scratch();
+    const keel::ArrayRef<keel::c64> cxv = x.viewComplex(scratch);
+    keel::vmath::reduce_bno_op<keel::c64, OutC>(
+        cxv.data(), B, sliceLen, O, dst, keel::usize{32768},
+        [init]() noexcept { return init; },
+        accumOp,
+        [sliceLen, finalize, toOutC](keel::c64 acc) noexcept {
+            return toOutC(finalize(acc, sliceLen));
         },
-        numkit::detail::kElementwiseMaxWorkers);
+        reductionWorkers());
 }
 
 template <typename AccumOp, typename Finalize>
-Value reduceComplexAll(const Value &x, keel::Allocator *mr,
+Value reduceComplexAll(const Value &x, ValueType outType, keel::Allocator *mr,
                        keel::c64 init, AccumOp accumOp, Finalize finalize)
 {
     if (x.isEmpty() && x.dims().ndim() < 4)
-        return Value::matrix(0, 0, ValueType::COMPLEX, mr);
+        return Value::matrix(0, 0, outType, mr);
     if (x.isScalar() || x.dims().isVector()) {
         keel::ArenaTemp scratch = keel::get_scratch(mr);
         const keel::ArrayRef<keel::c64> cxv = x.viewComplex(scratch);
         keel::c64 acc = init;
         for (keel::usize i = 0; i < cxv.size(); ++i)
             acc = accumOp(acc, cxv[i]);
-        return Value::complexScalar(finalize(acc, cxv.size()), mr);
+        return makeComplexOutScalar(finalize(acc, cxv.size()), outType, mr);
     }
     const keel::i32 redDim = numkit::sys::firstNonSingletonDim(x);
-    Value out = allocComplexReduceOutput(x, redDim, mr);
-    complexReduceAlongDim(x, redDim, out.complexDataMut(), init, accumOp, finalize);
+    Value out = allocComplexReduceOutput(x, redDim, outType, mr);
+    if (outType == ValueType::COMPLEX_SINGLE)
+        complexReduceAlongDimT(x, redDim, out.complexSingleDataMut(), init, accumOp, finalize);
+    else
+        complexReduceAlongDimT(x, redDim, out.complexDataMut(), init, accumOp, finalize);
     return out;
 }
 
 template <typename AccumOp, typename Finalize>
-Value reduceComplexAlongDim(const Value &x, keel::i32 dim, keel::Allocator *mr,
+Value reduceComplexAlongDim(const Value &x, keel::i32 dim, ValueType outType, keel::Allocator *mr,
                             keel::c64 init, AccumOp accumOp, Finalize finalize)
 {
     if (x.isEmpty() && x.dims().ndim() < 4)
-        return Value::matrix(0, 0, ValueType::COMPLEX, mr);
+        return Value::matrix(0, 0, outType, mr);
     if (x.isScalar() || x.dims().isVector()) {
         if (dim != numkit::sys::firstNonSingletonDim(x)) {
             const keel::usize n = x.numel();
             if (!x.dims().isVector())
-                return Value::complexScalar(x.toComplexScalar(), mr);
-            Value out = createMatrix({x.dims().rows(), x.dims().cols(), 0},
-                                     ValueType::COMPLEX, mr);
-            keel::c64 *dst = out.complexDataMut();
+                return makeComplexOutScalar(x.toComplexScalar(), outType, mr);
+            Value out = createMatrix({x.dims().rows(), x.dims().cols(), 0}, outType, mr);
             keel::ArenaTemp scratch = keel::get_scratch(mr);
             const keel::ArrayRef<keel::c64> cxv = x.viewComplex(scratch);
-            for (keel::usize i = 0; i < n; ++i)
-                dst[i] = cxv[i];
+            if (outType == ValueType::COMPLEX_SINGLE) {
+                keel::c32 *dst = out.complexSingleDataMut();
+                for (keel::usize i = 0; i < n; ++i)
+                    dst[i] = keel::c32(keel::as<keel::f32>(cxv[i].real()),
+                                       keel::as<keel::f32>(cxv[i].imag()));
+            } else {
+                keel::c64 *dst = out.complexDataMut();
+                for (keel::usize i = 0; i < n; ++i)
+                    dst[i] = cxv[i];
+            }
             return out;
         }
-        return reduceComplexAll(x, mr, init, accumOp, finalize);
+        return reduceComplexAll(x, outType, mr, init, accumOp, finalize);
     }
-    Value out = allocComplexReduceOutput(x, dim, mr);
-    complexReduceAlongDim(x, dim, out.complexDataMut(), init, accumOp, finalize);
+    Value out = allocComplexReduceOutput(x, dim, outType, mr);
+    if (outType == ValueType::COMPLEX_SINGLE)
+        complexReduceAlongDimT(x, dim, out.complexSingleDataMut(), init, accumOp, finalize);
+    else
+        complexReduceAlongDimT(x, dim, out.complexDataMut(), init, accumOp, finalize);
     return out;
 }
 
 template <typename AccumOp, typename Finalize>
-Value reduceComplexAllElementsScalar(const Value &x, keel::Allocator *mr,
+Value reduceComplexAllElementsScalar(const Value &x, ValueType outType, keel::Allocator *mr,
                                      keel::c64 init, AccumOp accumOp, Finalize finalize)
 {
     keel::ArenaTemp scratch = keel::get_scratch(mr);
@@ -614,17 +603,18 @@ Value reduceComplexAllElementsScalar(const Value &x, keel::Allocator *mr,
     const keel::usize n = cxv.size();
     for (keel::usize i = 0; i < n; ++i)
         acc = accumOp(acc, cxv[i]);
-    return Value::complexScalar(finalize(acc, n), mr);
+    return makeComplexOutScalar(finalize(acc, n), outType, mr);
 }
 
 template <typename Op>
-Value runComplexReduction(const Value &x, keel::i32 dim, keel::Allocator *mr, bool isAll = false)
+Value runComplexReduction(const Value &x, keel::i32 dim, ValueType outType,
+                          keel::Allocator *mr, bool isAll = false)
 {
     Value r = isAll
-        ? reduceComplexAllElementsScalar(x, mr, Op::cInit(), Op::cAccum, Op::cFinalize)
+        ? reduceComplexAllElementsScalar(x, outType, mr, Op::cInit(), Op::cAccum, Op::cFinalize)
         : (dim > 0)
-              ? reduceComplexAlongDim(x, dim, mr, Op::cInit(), Op::cAccum, Op::cFinalize)
-              : reduceComplexAll(x, mr, Op::cInit(), Op::cAccum, Op::cFinalize);
+              ? reduceComplexAlongDim(x, dim, outType, mr, Op::cInit(), Op::cAccum, Op::cFinalize)
+              : reduceComplexAll(x, outType, mr, Op::cInit(), Op::cAccum, Op::cFinalize);
     return numkit::narrowComplex(keel::move(r), mr);
 }
 
@@ -821,7 +811,7 @@ inline bool isComplexNaN(keel::c64 c)
 }
 
 template <typename Op>
-Value runComplexNanReduction(const Value &x, keel::i32 dim, keel::Allocator *mr,
+Value runComplexNanReduction(const Value &x, keel::i32 dim, ValueType outType, keel::Allocator *mr,
                              bool isAll = false)
 {
     keel::ArenaTemp scratch = keel::get_scratch(mr);
@@ -847,11 +837,10 @@ Value runComplexNanReduction(const Value &x, keel::i32 dim, keel::Allocator *mr,
     };
 
     if (isAll || x.isScalar() || x.dims().isVector())
-        return Value::complexScalar(reduceRange(0, 1, x.numel()), mr);
+        return makeComplexOutScalar(reduceRange(0, 1, x.numel()), outType, mr);
 
     const keel::i32 d = (dim > 0) ? dim : numkit::sys::firstNonSingletonDim(x);
-    Value out = allocComplexReduceOutput(x, d, mr);
-    keel::c64 *dst = out.complexDataMut();
+    Value out = allocComplexReduceOutput(x, d, outType, mr);
 
     const auto &dd = x.dims();
     const keel::i32 redAxis = d - 1;
@@ -861,15 +850,23 @@ Value runComplexNanReduction(const Value &x, keel::i32 dim, keel::Allocator *mr,
     keel::usize O = 1;
     for (keel::i32 i = redAxis + 1; i < dd.ndim(); ++i) O *= dd.dim(i);
 
+    auto writeOut = [&](keel::usize idx, keel::c64 v) {
+        if (outType == ValueType::COMPLEX_SINGLE)
+            out.complexSingleDataMut()[idx] = keel::c32(keel::as<keel::f32>(v.real()),
+                                                        keel::as<keel::f32>(v.imag()));
+        else
+            out.complexDataMut()[idx] = v;
+    };
+
     if (B == 1) {
         for (keel::usize o = 0; o < O; ++o)
-            dst[o] = reduceRange(o * sliceLen, 1, sliceLen);
+            writeOut(o, reduceRange(o * sliceLen, 1, sliceLen));
     } else {
         for (keel::usize o = 0; o < O; ++o)
             for (keel::usize b = 0; b < B; ++b)
-                dst[o * B + b] = reduceRange(o * sliceLen * B + b, B, sliceLen);
+                writeOut(o * B + b, reduceRange(o * sliceLen * B + b, B, sliceLen));
     }
-    return out;
+    return numkit::narrowComplex(keel::move(out), mr);
 }
 
 struct ReductionFlags {
@@ -938,9 +935,13 @@ Value dispatchReductionOpts(const Value &first, keel::ArrayRef<Value> opts, cons
     const ValueType inT = first.type();
 
     auto run = [&](const Value &x, keel::i32 dim, bool isAll) -> Value {
-        if (inT == ValueType::COMPLEX) {
-            return f.omitNan ? runComplexNanReduction<Op>(x, dim, mr, isAll)
-                             : runComplexReduction<Op>(x, dim, mr, isAll);
+        if (inT == ValueType::COMPLEX || inT == ValueType::COMPLEX_SINGLE) {
+            const ValueType cxOutType =
+                (inT == ValueType::COMPLEX_SINGLE && f.outMode != OutTypeMode::Double)
+                    ? ValueType::COMPLEX_SINGLE
+                    : ValueType::COMPLEX;
+            return f.omitNan ? runComplexNanReduction<Op>(x, dim, cxOutType, mr, isAll)
+                             : runComplexReduction<Op>(x, dim, cxOutType, mr, isAll);
         }
         auto resolveOut = [&]() -> ValueType {
             if (f.outMode == OutTypeMode::Native) return resolveNativeOutType(inT, fn);

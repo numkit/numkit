@@ -312,3 +312,74 @@ TEST(OpsCoreApiTest, PromotedValueApisAcrossAllBuiltinDomains)
 
     EXPECT_EQ(nb::num2str(Value::scalar(42.0)).toString(), "42");
 }
+
+TEST(OpsCoreApiTest, ComplexSingleNativeStorageAndOps)
+{
+    EXPECT_EQ(numkit::elementSize(ValueType::COMPLEX_SINGLE), 8u);
+    EXPECT_STREQ(numkit::mtypeName(ValueType::COMPLEX_SINGLE), "single");
+
+    const Value zs = nb::single(Value::complexScalar(1.5, -2.5));
+    EXPECT_EQ(zs.type(), ValueType::COMPLEX_SINGLE);
+    EXPECT_TRUE(zs.isComplex());
+    EXPECT_EQ(zs.rawBytes(), 8u);
+    EXPECT_FLOAT_EQ(zs.complexSingleData()[0].real(), 1.5f);
+    EXPECT_FLOAT_EQ(zs.complexSingleData()[0].imag(), -2.5f);
+
+    Value reS = Value::matrix(1u, 3u, ValueType::SINGLE);
+    Value imS = Value::matrix(1u, 3u, ValueType::SINGLE);
+    reS.singleDataMut()[0] = 3.0f;  reS.singleDataMut()[1] = -1.0f; reS.singleDataMut()[2] = 0.0f;
+    imS.singleDataMut()[0] = 4.0f;  imS.singleDataMut()[1] = 2.0f;  imS.singleDataMut()[2] = -5.0f;
+
+    const Value zv = nb::complex(reS, imS);
+    EXPECT_EQ(zv.type(), ValueType::COMPLEX_SINGLE);
+    EXPECT_EQ(zv.rawBytes(), 24u);
+
+    const Value rv = nb::real(zv);
+    const Value iv = nb::imag(zv);
+    const Value av = nb::abs(zv);
+    EXPECT_EQ(rv.type(), ValueType::SINGLE);
+    EXPECT_EQ(iv.type(), ValueType::SINGLE);
+    EXPECT_EQ(av.type(), ValueType::SINGLE);
+    EXPECT_FLOAT_EQ(av.singleData()[0], 5.0f);
+
+    const Value cv = nb::conj(zv);
+    const Value sv = nb::sign(zv);
+    EXPECT_EQ(cv.type(), ValueType::COMPLEX_SINGLE);
+    EXPECT_FLOAT_EQ(cv.complexSingleData()[0].imag(), -4.0f);
+    EXPECT_EQ(sv.type(), ValueType::COMPLEX_SINGLE);
+    EXPECT_NEAR(sv.complexSingleData()[0].real(), 0.6f, 1e-6f);
+    EXPECT_NEAR(sv.complexSingleData()[0].imag(), 0.8f, 1e-6f);
+
+    const Value added = nb::plus(zv, Value::scalar(2.0));
+    const Value scaled = nb::times(zv, zs);
+    EXPECT_EQ(added.type(), ValueType::COMPLEX_SINGLE);
+    EXPECT_EQ(scaled.type(), ValueType::COMPLEX_SINGLE);
+
+    Value colS = Value::matrix(3u, 1u, ValueType::COMPLEX_SINGLE);
+    colS.complexSingleDataMut()[0] = keel::c32(1.0f, 0.0f);
+    colS.complexSingleDataMut()[1] = keel::c32(2.0f, 1.0f);
+    colS.complexSingleDataMut()[2] = keel::c32(0.0f, -1.0f);
+    EXPECT_EQ(nb::mtimes(zv, colS).type(), ValueType::COMPLEX_SINGLE);
+
+    EXPECT_EQ(nb::sum(zv).type(), ValueType::COMPLEX_SINGLE);
+    auto [minV, minI] = nb::min(zv);
+    auto [maxV, maxI] = nb::max(zv);
+    EXPECT_EQ(minV.type(), ValueType::COMPLEX_SINGLE);
+    EXPECT_EQ(maxV.type(), ValueType::COMPLEX_SINGLE);
+    (void)minI;
+    (void)maxI;
+
+    EXPECT_TRUE(nb::any(zv, 0).toBool());
+    EXPECT_TRUE(nb::all(zv, 0).toBool());
+
+    Value sortOuts[2];
+    nb::sort(zv, keel::ArrayRef<Value>{}, keel::MutArrayRef<Value>(sortOuts, 2u));
+    EXPECT_EQ(sortOuts[0].type(), ValueType::COMPLEX_SINGLE);
+    EXPECT_EQ(nb::cumsum(zv).type(), ValueType::COMPLEX_SINGLE);
+    EXPECT_EQ(nb::diff(zv).type(), ValueType::COMPLEX_SINGLE);
+
+    // Narrow back to SINGLE when imaginary components cancel to zero
+    const Value canceled = nb::plus(zv, cv);
+    EXPECT_EQ(canceled.type(), ValueType::SINGLE);
+    EXPECT_FLOAT_EQ(canceled.singleData()[0], 6.0f);
+}

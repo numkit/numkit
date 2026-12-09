@@ -143,9 +143,8 @@ void rt_class(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> 
     if (args.empty())
         throw numkit::Error("class requires an argument");
     outs[0] = Value::fromString(
-        args[0].isObject()          ? args[0].objectClassNameRef()
-        : args[0].isSingleComplex() ? keel::StringRef("single")
-                                    : keel::StringRef(mtypeName(args[0].type())),
+        args[0].isObject() ? args[0].objectClassNameRef()
+                           : keel::StringRef(mtypeName(args[0].type())),
         ctx.engine->allocator());
 }
 
@@ -171,10 +170,9 @@ void rt_isa(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> ou
             result = true;
     } else {
         const ValueType t = x.type();
-        const keel::StringRef tn =
-            x.isSingleComplex() ? keel::StringRef("single") : keel::StringRef(mtypeName(t));
+        const keel::StringRef tn = keel::StringRef(mtypeName(t));
         const bool isFloat = (t == ValueType::DOUBLE || t == ValueType::SINGLE
-                              || t == ValueType::COMPLEX);
+                              || t == ValueType::COMPLEX || t == ValueType::COMPLEX_SINGLE);
         const bool isInt = (t == ValueType::INT8 || t == ValueType::INT16
                             || t == ValueType::INT32 || t == ValueType::INT64
                             || t == ValueType::UINT8 || t == ValueType::UINT16

@@ -27,7 +27,6 @@
 #include <numkit/value/dims_args.hpp>
 #include <numkit/value/shape_ops.hpp>
 #include <numkit/value/value_factory.hpp>
-#include <numkit/sys/parallel_for.hpp>
 #include <numkit/value/error.hpp>
 #include <numkit/value/value.hpp>
 
@@ -47,31 +46,25 @@ inline bool canStealHint(const Value &x, ValueType outType, const Value *hint) n
 }
 
 inline Value allocOrSteal(const Value &x, ValueType outType, Value *hint,
-                          keel::Allocator *mr, bool singleCx = false)
+                          keel::Allocator *mr)
 {
-    if (x.numel() == 0) {
-        Value r = createLike(x, outType, mr);
-        if (outType == ValueType::COMPLEX && singleCx)
-            r.setSingleComplex(true);
-        return r;
-    }
-    if (canStealHint(x, outType, hint)) {
-        Value r = keel::move(*hint);
-        if (outType == ValueType::COMPLEX)
-            r.setSingleComplex(singleCx);
-        return r;
-    }
-    Value r = createLikeUninit(x, outType, mr);
-    if (outType == ValueType::COMPLEX && singleCx)
-        r.setSingleComplex(true);
-    return r;
+    if (x.numel() == 0u)
+        return createLike(x, outType, mr);
+    if (canStealHint(x, outType, hint))
+        return keel::move(*hint);
+    return createLikeUninit(x, outType, mr);
 }
 
 inline Value finishComplexResult(Value &&r, keel::Allocator *mr)
 {
     const keel::usize n = r.numel();
-    if (n == 0)
+    if (n == 0u)
         return keel::move(r);
+    if (r.type() == ValueType::COMPLEX_SINGLE) {
+        if (!keel::vmath::all_imag_zero(r.complexSingleData(), n))
+            return keel::move(r);
+        return narrowComplex(keel::move(r), mr);
+    }
     if (!keel::vmath::all_imag_zero(r.complexData(), n))
         return keel::move(r);
     return narrowComplex(keel::move(r), mr);
@@ -81,20 +74,36 @@ template <typename ComplexScalarFn>
 inline Value dispatchComplexScalarLoop(const Value &x, Value *hint,
                                        ComplexScalarFn cxScalarFn, keel::Allocator *mr)
 {
-    const bool singleCx = x.isSingleComplex();
-    if (x.isScalar() && !singleCx)
+    if (x.type() == ValueType::COMPLEX_SINGLE) {
+        if (x.isScalar()) {
+            const keel::c64 w = cxScalarFn(x.toComplex());
+            return narrowComplex(
+                Value::complexSingleScalar(keel::as<keel::f32>(w.real()),
+                                           keel::as<keel::f32>(w.imag()), mr),
+                mr);
+        }
+        Value r = allocOrSteal(x, ValueType::COMPLEX_SINGLE, hint, mr);
+        const keel::usize n = r.numel();
+        if (n == 0u)
+            return r;
+        sys::runValueUnaryMap(
+            x.complexSingleData(), r.complexSingleDataMut(), n,
+            [cxScalarFn](const keel::c32 &z) -> keel::c32 {
+                const keel::c64 w = cxScalarFn(
+                    keel::c64(keel::as<keel::f64>(z.real()), keel::as<keel::f64>(z.imag())));
+                return keel::c32(keel::as<keel::f32>(w.real()), keel::as<keel::f32>(w.imag()));
+            },
+            kCxParallelThreshold);
+        return finishComplexResult(keel::move(r), mr);
+    }
+    if (x.isScalar())
         return narrowComplex(Value::complexScalar(cxScalarFn(x.toComplex()), mr), mr);
 
-    Value r = allocOrSteal(x, ValueType::COMPLEX, hint, mr, singleCx);
+    Value r = allocOrSteal(x, ValueType::COMPLEX, hint, mr);
     const keel::usize n = r.numel();
-    if (n == 0)
+    if (n == 0u)
         return r;
-    const keel::c64 *src = x.complexData();
-    keel::c64 *dst = r.complexDataMut();
-    numkit::detail::parallel_for(n, kCxParallelThreshold, [=](keel::usize s, keel::usize e) {
-        for (keel::usize i = s; i < e; ++i)
-            dst[i] = cxScalarFn(src[i]);
-    });
+    sys::runValueUnaryMap(x.complexData(), r.complexDataMut(), n, cxScalarFn, kCxParallelThreshold);
     return finishComplexResult(keel::move(r), mr);
 }
 
@@ -103,13 +112,20 @@ inline Value dispatchComplexBatch(const Value &x, Value *hint,
                                   ComplexBatchFn cxBatchFn, ComplexScalarFn cxScalarFn,
                                   keel::Allocator *mr)
 {
-    const bool singleCx = x.isSingleComplex();
-    if (x.isScalar() && !singleCx)
+    if (x.type() == ValueType::COMPLEX_SINGLE) {
+        Value r = allocOrSteal(x, ValueType::COMPLEX_SINGLE, hint, mr);
+        const keel::usize n = r.numel();
+        if (n == 0u)
+            return r;
+        cxBatchFn(x.complexSingleData(), r.complexSingleDataMut(), n);
+        return finishComplexResult(keel::move(r), mr);
+    }
+    if (x.isScalar())
         return narrowComplex(Value::complexScalar(cxScalarFn(x.toComplex()), mr), mr);
 
-    Value r = allocOrSteal(x, ValueType::COMPLEX, hint, mr, singleCx);
+    Value r = allocOrSteal(x, ValueType::COMPLEX, hint, mr);
     const keel::usize n = r.numel();
-    if (n == 0)
+    if (n == 0u)
         return r;
     cxBatchFn(x.complexData(), r.complexDataMut(), n);
     return finishComplexResult(keel::move(r), mr);
@@ -173,35 +189,35 @@ inline Value dispatchTotalSimdCxUnary(const Value &x, Value *hint,
 template <typename RealToCxFn>
 inline Value promoteRealArrayToComplex(const Value &x, RealToCxFn realToCxFn, keel::Allocator *mr)
 {
-    const bool singleCx = (x.type() == ValueType::SINGLE);
-    if (x.isScalar() && !singleCx)
+    if (x.type() == ValueType::SINGLE) {
+        Value cx = createLikeUninit(x, ValueType::COMPLEX_SINGLE, mr);
+        const keel::usize n = cx.numel();
+        if (n == 0u)
+            return cx;
+        sys::runValueUnaryMap(
+            x.singleData(), cx.complexSingleDataMut(), n,
+            [realToCxFn](keel::f32 v) -> keel::c32 {
+                const keel::c64 w = realToCxFn(keel::as<keel::f64>(v));
+                return keel::c32(keel::as<keel::f32>(w.real()), keel::as<keel::f32>(w.imag()));
+            },
+            kCxParallelThreshold);
+        return cx;
+    }
+    if (x.isScalar())
         return Value::complexScalar(realToCxFn(x.toScalar()), mr);
 
     Value cx = createLikeUninit(x, ValueType::COMPLEX, mr);
-    if (singleCx)
-        cx.setSingleComplex(true);
     const keel::usize n = cx.numel();
-    if (n == 0)
+    if (n == 0u)
         return cx;
 
     keel::c64 *dst = cx.complexDataMut();
     if (x.type() == ValueType::DOUBLE) {
-        const keel::f64 *src = x.doubleData();
-        numkit::detail::parallel_for(n, kCxParallelThreshold, [=](keel::usize s, keel::usize e) {
-            for (keel::usize i = s; i < e; ++i)
-                dst[i] = realToCxFn(src[i]);
-        });
-    } else if (x.type() == ValueType::SINGLE) {
-        const keel::f32 *src = x.singleData();
-        numkit::detail::parallel_for(n, kCxParallelThreshold, [=](keel::usize s, keel::usize e) {
-            for (keel::usize i = s; i < e; ++i)
-                dst[i] = realToCxFn(keel::as<keel::f64>(src[i]));
-        });
+        sys::runValueUnaryMap(x.doubleData(), dst, n, realToCxFn, kCxParallelThreshold);
     } else {
         keel::ArenaTemp scratch = keel::get_scratch(mr);
         const keel::ArrayRef<keel::f64> xv = x.viewDouble(scratch);
-        for (keel::usize i = 0; i < n; ++i)
-            dst[i] = realToCxFn(xv[i]);
+        sys::runValueUnaryMap(xv.data(), dst, n, realToCxFn, kCxParallelThreshold);
     }
     return cx;
 }
@@ -333,72 +349,27 @@ inline Value runVmathBroadcastTyped(const Value &aShape, const T *pa,
     validateBroadcastDimsOrThrow(aShape, bShape, outD, "line 265");
     Value r = createForDimsUninit(outD, outVT, mr);
     T *dst = static_cast<T *>(r.rawDataMut());
-    const auto cb = coalesceValueBroadcast(aShape.dims(), bShape.dims(), outD);
-    if (cb.ndim == 0) {
-        binFn(pa, pb, dst, 1u);
-        return r;
-    }
-    const keel::usize N0  = cb.dim[0];
-    const keel::usize sA0 = cb.stride_a[0];
-    const keel::usize sB0 = cb.stride_b[0];
-    if (cb.ndim == 1) {
-        if (N0 >= kVmathBroadcastParThreshold) {
-            numkit::detail::parallel_for(N0, kVmathBroadcastParThreshold,
-                [=](keel::usize s, keel::usize e) {
-                    runVmathSpan<T>(binFn, pa + s * sA0, sA0, pb + s * sB0, sB0, dst + s, e - s);
-                },
-                numkit::detail::kElementwiseMaxWorkers);
-        } else {
-            runVmathSpan<T>(binFn, pa, sA0, pb, sB0, dst, N0);
-        }
-        return r;
-    }
-    if (cb.ndim == 2) {
-        const keel::usize N1  = cb.dim[1];
-        const keel::usize sA1 = cb.stride_a[1];
-        const keel::usize sB1 = cb.stride_b[1];
-        const keel::usize total = N0 * N1;
-        const keel::usize thresh = (total >= kVmathBroadcastParThreshold && N1 >= 2u) ? 2u : (N1 + 1u);
-        numkit::detail::parallel_for(N1, thresh,
-            [=](keel::usize c0, keel::usize c1) {
-                for (keel::usize c = c0; c < c1; ++c) {
-                    runVmathSpan<T>(binFn, pa + c * sA1, sA0, pb + c * sB1, sB0, dst + c * N0, N0);
-                }
-            },
-            numkit::detail::kElementwiseMaxWorkers);
-        return r;
-    }
-
-    keel::usize outerCount = 1u;
-    for (keel::i32 k = 1; k < cb.ndim; ++k) outerCount *= cb.dim[k];
-    const keel::usize total = outerCount * N0;
-    const keel::usize thresh = (total >= kVmathBroadcastParThreshold && outerCount >= 2u) ? 2u : (outerCount + 1u);
-    numkit::detail::parallel_for(outerCount, thresh,
-        [=](keel::usize u0, keel::usize u1) {
-            keel::usize coords[Dims::kMaxRank];
-            keel::usize rem = u0;
-            keel::usize aOff = 0u, bOff = 0u;
-            for (keel::i32 k = 1; k < cb.ndim; ++k) {
-                const keel::usize idx = rem % cb.dim[k];
-                rem /= cb.dim[k];
-                coords[k] = idx;
-                aOff += idx * cb.stride_a[k];
-                bOff += idx * cb.stride_b[k];
-            }
-            for (keel::usize u = u0; u < u1; ++u) {
-                runVmathSpan<T>(binFn, pa + aOff, sA0, pb + bOff, sB0, dst + u * N0, N0);
-                for (keel::i32 k = 1; k < cb.ndim; ++k) {
-                    ++coords[k];
-                    aOff += cb.stride_a[k];
-                    bOff += cb.stride_b[k];
-                    if (coords[k] < cb.dim[k]) break;
-                    aOff -= coords[k] * cb.stride_a[k];
-                    bOff -= coords[k] * cb.stride_b[k];
-                    coords[k] = 0u;
-                }
-            }
+    keel::usize bufA[Dims::kMaxRank];
+    keel::usize bufB[Dims::kMaxRank];
+    keel::usize bufOut[Dims::kMaxRank];
+    const keel::usize nA = keel::as<keel::usize>(aShape.dims().ndim());
+    const keel::usize nB = keel::as<keel::usize>(bShape.dims().ndim());
+    const keel::usize nO = keel::as<keel::usize>(outD.ndim());
+    aShape.dims().toPaddedArray(keel::MutArrayRef<keel::usize>(bufA, nA), 1u);
+    bShape.dims().toPaddedArray(keel::MutArrayRef<keel::usize>(bufB, nB), 1u);
+    outD.toPaddedArray(keel::MutArrayRef<keel::usize>(bufOut, nO), 1u);
+    keel::usize parThresh = kVmathBroadcastParThreshold;
+#if !defined(NUMKIT_WITH_THREADS)
+    parThresh = keel::Limits<keel::usize>::kMax;
+#endif
+    keel::vmath::broadcast_spans_nd(
+        pa, keel::ArrayRef<keel::usize>(bufA, nA),
+        pb, keel::ArrayRef<keel::usize>(bufB, nB),
+        dst, keel::ArrayRef<keel::usize>(bufOut, nO),
+        [binFn](const T *aPtr, keel::usize sA0, const T *bPtr, keel::usize sB0, T *outPtr, keel::usize n) {
+            runVmathSpan<T>(binFn, aPtr, sA0, bPtr, sB0, outPtr, n);
         },
-        numkit::detail::kElementwiseMaxWorkers);
+        parThresh);
     return r;
 }
 

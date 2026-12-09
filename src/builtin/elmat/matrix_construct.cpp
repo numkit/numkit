@@ -21,7 +21,6 @@
 #include <keel/bits.h>
 #include <keel/math.h>
 #include <numkit/sys/coercions.hpp>
-#include <numkit/sys/parallel_for.hpp>
 #include <numkit/sys/tensor_dispatch.hpp>
 #include <numkit/value/argcheck.hpp>
 #include <numkit/value/dims_args.hpp>
@@ -164,7 +163,6 @@ keel::Tuple<Value, Value> topkrowsImpl(
 
     auto out = (n == 0u) ? Value::matrix(kk, 0u, x.type(), mr)
                          : Value::matrixUninit(kk, n, x.type(), mr);
-    if (x.isSingleComplex()) out.setSingleComplex(true);
 
     if (kk == 0u) {
         Value emptyIdx = wantIndices ? Value::matrix(0u, 1u, ValueType::DOUBLE, mr) : Value();
@@ -174,6 +172,12 @@ keel::Tuple<Value, Value> topkrowsImpl(
     auto perm = scratch.alloc_slice<keel::usize>(kk);
     if (n == 0u) {
         for (keel::usize i = 0; i < kk; ++i) perm[i] = i;
+    } else if (x.type() == ValueType::COMPLEX_SINGLE) {
+        keel::vmath::topkrows_perm_c32(
+            x.complexSingleData(), m, n, kk,
+            keel::ArrayRef<keel::usize>(cols.data(), cols.size()),
+            keel::ArrayRef<keel::u8>(desc.data(), desc.size()),
+            isReal, perm.data(), scratch.allocator());
     } else if (x.isComplex() || isAbs) {
         const bool compareRealFirst = isReal || (isAuto && !x.isComplex());
         const keel::ArrayRef<keel::c64> acv = x.viewComplex(scratch);
@@ -194,19 +198,20 @@ keel::Tuple<Value, Value> topkrowsImpl(
     if (n > 0u) {
         const keel::usize *idxPtr = perm.data();
         switch (x.type()) {
-        case ValueType::DOUBLE:  keel::vmath::gather_rows_colmajor(x.doubleData(),  m, n, idxPtr, kk, out.doubleDataMut());  break;
-        case ValueType::SINGLE:  keel::vmath::gather_rows_colmajor(x.singleData(),  m, n, idxPtr, kk, out.singleDataMut());  break;
-        case ValueType::UINT8:   keel::vmath::gather_rows_colmajor(x.uint8Data(),   m, n, idxPtr, kk, out.uint8DataMut());   break;
-        case ValueType::UINT16:  keel::vmath::gather_rows_colmajor(x.uint16Data(),  m, n, idxPtr, kk, out.uint16DataMut());  break;
-        case ValueType::UINT32:  keel::vmath::gather_rows_colmajor(x.uint32Data(),  m, n, idxPtr, kk, out.uint32DataMut());  break;
-        case ValueType::UINT64:  keel::vmath::gather_rows_colmajor(x.uint64Data(),  m, n, idxPtr, kk, out.uint64DataMut());  break;
-        case ValueType::INT8:    keel::vmath::gather_rows_colmajor(x.int8Data(),    m, n, idxPtr, kk, out.int8DataMut());    break;
-        case ValueType::INT16:   keel::vmath::gather_rows_colmajor(x.int16Data(),   m, n, idxPtr, kk, out.int16DataMut());   break;
-        case ValueType::INT32:   keel::vmath::gather_rows_colmajor(x.int32Data(),   m, n, idxPtr, kk, out.int32DataMut());   break;
-        case ValueType::INT64:   keel::vmath::gather_rows_colmajor(x.int64Data(),   m, n, idxPtr, kk, out.int64DataMut());   break;
-        case ValueType::LOGICAL: keel::vmath::gather_rows_colmajor(x.logicalData(), m, n, idxPtr, kk, out.logicalDataMut()); break;
-        case ValueType::COMPLEX: keel::vmath::gather_rows_colmajor(x.complexData(), m, n, idxPtr, kk, out.complexDataMut()); break;
-        case ValueType::CHAR:    keel::vmath::gather_rows_colmajor(x.charData(),    m, n, idxPtr, kk, out.charDataMut());    break;
+        case ValueType::DOUBLE:         keel::vmath::gather_rows_colmajor(x.doubleData(),        m, n, idxPtr, kk, out.doubleDataMut());        break;
+        case ValueType::SINGLE:         keel::vmath::gather_rows_colmajor(x.singleData(),        m, n, idxPtr, kk, out.singleDataMut());        break;
+        case ValueType::UINT8:          keel::vmath::gather_rows_colmajor(x.uint8Data(),         m, n, idxPtr, kk, out.uint8DataMut());         break;
+        case ValueType::UINT16:         keel::vmath::gather_rows_colmajor(x.uint16Data(),        m, n, idxPtr, kk, out.uint16DataMut());        break;
+        case ValueType::UINT32:         keel::vmath::gather_rows_colmajor(x.uint32Data(),        m, n, idxPtr, kk, out.uint32DataMut());        break;
+        case ValueType::UINT64:         keel::vmath::gather_rows_colmajor(x.uint64Data(),        m, n, idxPtr, kk, out.uint64DataMut());        break;
+        case ValueType::INT8:           keel::vmath::gather_rows_colmajor(x.int8Data(),          m, n, idxPtr, kk, out.int8DataMut());          break;
+        case ValueType::INT16:          keel::vmath::gather_rows_colmajor(x.int16Data(),         m, n, idxPtr, kk, out.int16DataMut());         break;
+        case ValueType::INT32:          keel::vmath::gather_rows_colmajor(x.int32Data(),         m, n, idxPtr, kk, out.int32DataMut());         break;
+        case ValueType::INT64:          keel::vmath::gather_rows_colmajor(x.int64Data(),         m, n, idxPtr, kk, out.int64DataMut());         break;
+        case ValueType::LOGICAL:        keel::vmath::gather_rows_colmajor(x.logicalData(),       m, n, idxPtr, kk, out.logicalDataMut());       break;
+        case ValueType::COMPLEX:        keel::vmath::gather_rows_colmajor(x.complexData(),       m, n, idxPtr, kk, out.complexDataMut());       break;
+        case ValueType::COMPLEX_SINGLE: keel::vmath::gather_rows_colmajor(x.complexSingleData(), m, n, idxPtr, kk, out.complexSingleDataMut()); break;
+        case ValueType::CHAR:           keel::vmath::gather_rows_colmajor(x.charData(),          m, n, idxPtr, kk, out.charDataMut());          break;
         default: {
             const keel::ArrayRef<keel::f64> av = x.viewDouble(scratch);
             keel::f64 *dst = out.doubleDataMut();
@@ -257,9 +262,9 @@ Value toeplitz(const Value &cV, const Value &rV, keel::Allocator *mr)
 {
     const bool single1 = rV.isEmpty();
     const bool anyCplx  = cV.isComplex() || (!single1 && rV.isComplex());
-    const bool anySingle = !anyCplx &&
-        (cV.type() == ValueType::SINGLE ||
-         (!single1 && rV.type() == ValueType::SINGLE));
+    const bool anySingle =
+        (cV.type() == ValueType::SINGLE || cV.type() == ValueType::COMPLEX_SINGLE ||
+         (!single1 && (rV.type() == ValueType::SINGLE || rV.type() == ValueType::COMPLEX_SINGLE)));
 
     const keel::usize m = cV.numel();
     const keel::usize n = single1 ? m : rV.numel();
@@ -275,7 +280,7 @@ Value toeplitz(const Value &cV, const Value &rV, keel::Allocator *mr)
         auto M = Value::matrixUninit(m, n, ValueType::COMPLEX, mr);
         keel::linalg::toeplitz_complex(
             c, r, single1, mutMatView<keel::c64>(M.complexDataMut(), m, n));
-        return M;
+        return anySingle ? sys::narrowDoubleToSingle(M, mr) : M;
     }
 
     const keel::ArrayRef<keel::f64> c = cV.viewDouble(scratch);
@@ -295,9 +300,9 @@ Value hankel(const Value &cV, const Value &rV, keel::Allocator *mr)
 {
     const bool single1 = rV.isEmpty();
     const bool anyCplx  = cV.isComplex() || (!single1 && rV.isComplex());
-    const bool anySingle = !anyCplx &&
-        (cV.type() == ValueType::SINGLE ||
-         (!single1 && rV.type() == ValueType::SINGLE));
+    const bool anySingle =
+        (cV.type() == ValueType::SINGLE || cV.type() == ValueType::COMPLEX_SINGLE ||
+         (!single1 && (rV.type() == ValueType::SINGLE || rV.type() == ValueType::COMPLEX_SINGLE)));
 
     const keel::usize m = cV.numel();
     const keel::usize n = single1 ? m : rV.numel();
@@ -312,7 +317,7 @@ Value hankel(const Value &cV, const Value &rV, keel::Allocator *mr)
         auto M = Value::matrixUninit(m, n, ValueType::COMPLEX, mr);
         keel::linalg::hankel_complex(
             c, r, mutMatView<keel::c64>(M.complexDataMut(), m, n));
-        return M;
+        return anySingle ? sys::narrowDoubleToSingle(M, mr) : M;
     }
 
     const keel::ArrayRef<keel::f64> c = cV.viewDouble(scratch);

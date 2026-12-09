@@ -21,7 +21,6 @@
 #include <keel/math.h>
 #include <keel/ref.h>
 #include <numkit/sys/coercions.hpp>
-#include <numkit/sys/parallel_for.hpp>
 #include <numkit/sys/tensor_dispatch.hpp>
 #include <numkit/value/argcheck.hpp>
 #include <numkit/value/dims_args.hpp>
@@ -40,7 +39,7 @@ using CharStorage = keel::Conditional<keel::IsSigned<char>, keel::i8, keel::u8>;
 inline keel::u32 minMaxWorkers() noexcept
 {
 #if defined(NUMKIT_WITH_THREADS)
-    return numkit::detail::kElementwiseMaxWorkers;
+    return 6u;
 #else
     return 1u;
 #endif
@@ -153,31 +152,42 @@ reduceMinMaxAlongDimT(const Value &x, keel::i32 dim, bool isMax, bool omitNan,
     return keel::make_tuple(keel::move(out), keel::move(outIdx));
 }
 
-keel::Tuple<Value, Value>
-reduceMinMaxComplex(const Value &x, keel::i32 dim, bool isMax, bool omitNan, keel::Allocator *mr)
+template <typename C>
+inline Value makeComplexScalarT(C v, keel::Allocator *mr)
 {
+    if constexpr (keel::IsSame<C, keel::c32>)
+        return Value::complexSingleScalar(v, mr);
+    else
+        return Value::complexScalar(v, mr);
+}
+
+template <typename C, ValueType VT>
+keel::Tuple<Value, Value>
+reduceMinMaxComplexT(const Value &x, keel::i32 dim, bool isMax, bool omitNan, keel::Allocator *mr)
+{
+    const C *src = static_cast<const C *>(x.rawData());
     if (x.isScalar() || x.dims().isVector()) {
         if (dim > 0 && dim != numkit::sys::firstNonSingletonDim(x)) {
             const keel::usize n = x.numel();
             if (!x.dims().isVector())
-                return keel::make_tuple(Value::complexScalar(x.complexData()[0], mr), Value::scalar(1.0, mr));
-            Value out    = createMatrixUninit({x.dims().rows(), x.dims().cols(), 0}, ValueType::COMPLEX, mr);
+                return keel::make_tuple(makeComplexScalarT(src[0], mr), Value::scalar(1.0, mr));
+            Value out    = createMatrixUninit({x.dims().rows(), x.dims().cols(), 0}, VT, mr);
             Value outIdx = createMatrixUninit({x.dims().rows(), x.dims().cols(), 0}, ValueType::DOUBLE, mr);
-            keel::copy_n(x.complexData(), n, out.complexDataMut());
+            keel::copy_n(src, n, static_cast<C *>(out.rawDataMut()));
             keel::fill_n(outIdx.doubleDataMut(), n, 1.0);
             return keel::make_tuple(keel::move(out), keel::move(outIdx));
         }
-        keel::c64 best{};
+        C best{};
         keel::f64 idx1 = 1.0;
-        keel::vmath::reduce_minmax_complex_1d(x.complexData(), x.numel(), isMax, omitNan, best, idx1);
-        return keel::make_tuple(Value::complexScalar(best, mr), Value::scalar(idx1, mr));
+        keel::vmath::reduce_minmax_complex_1d(src, x.numel(), isMax, omitNan, best, idx1);
+        return keel::make_tuple(makeComplexScalarT(best, mr), Value::scalar(idx1, mr));
     }
     const keel::i32 redDim = (dim <= 0) ? numkit::sys::firstNonSingletonDim(x) : dim;
-    auto [out, outIdx] = allocMinMaxOutputs(x, redDim, ValueType::COMPLEX, mr);
+    auto [out, outIdx] = allocMinMaxOutputs(x, redDim, VT, mr);
     const auto ext = numkit::sys::bnoExtentForDim(x.dims(), redDim);
     keel::vmath::reduce_minmax_complex_bno(
-        x.complexData(), ext.B, ext.N, ext.O, isMax, omitNan,
-        out.complexDataMut(), outIdx.doubleDataMut());
+        src, ext.B, ext.N, ext.O, isMax, omitNan,
+        static_cast<C *>(out.rawDataMut()), outIdx.doubleDataMut());
     return keel::make_tuple(keel::move(out), keel::move(outIdx));
 }
 
@@ -190,8 +200,10 @@ dispatchMinMax(const Value &x, keel::i32 dim, bool isMax, bool omitNan,
 
     const keel::i32 resolvedDim = (dim > 0) ? numkit::sys::resolveDim(x, dim, fn) : 0;
     const ValueType vt = x.type();
+    if (vt == ValueType::COMPLEX_SINGLE)
+        return reduceMinMaxComplexT<keel::c32, ValueType::COMPLEX_SINGLE>(x, resolvedDim, isMax, omitNan, mr);
     if (vt == ValueType::COMPLEX)
-        return reduceMinMaxComplex(x, resolvedDim, isMax, omitNan, mr);
+        return reduceMinMaxComplexT<keel::c64, ValueType::COMPLEX>(x, resolvedDim, isMax, omitNan, mr);
     if (omitNan) {
         if (vt == ValueType::DOUBLE)
             return reduceMinMaxAlongDimT<keel::f64>(x, resolvedDim, isMax, true, ValueType::DOUBLE, mr);
@@ -284,8 +296,7 @@ Value complexBinaryMinMax(const Value &a, const Value &b, bool omitNan, keel::Al
         [omitNan](keel::c64 x, keel::c64 y) { return complexMinMaxPick<IsMax>(x, y, omitNan); }, p);
 }
 
-template <typename ScalarFn>
-Value tryFastBinaryDoubleMinMax(const Value &a, const Value &b, ScalarFn fn, keel::Allocator *p)
+Value tryFastBinaryDoubleMinMax(const Value &a, const Value &b, bool isMax, keel::Allocator *p)
 {
     const bool aDblArr = (a.type() == ValueType::DOUBLE && !a.isScalar() && a.numel() > 1);
     const bool bDblArr = (b.type() == ValueType::DOUBLE && !b.isScalar() && b.numel() > 1);
@@ -294,44 +305,22 @@ Value tryFastBinaryDoubleMinMax(const Value &a, const Value &b, ScalarFn fn, kee
 
     if (aDblArr && bDblArr && a.dims() == b.dims()) {
         auto out = numkit::createLikeUninit(a, ValueType::DOUBLE, p);
-        const keel::f64 *pa = a.doubleData();
-        const keel::f64 *pb = b.doubleData();
-        keel::f64 *po = out.doubleDataMut();
-        const keel::usize n = a.numel();
-        numkit::detail::parallel_for(n, numkit::detail::kCheapElementwiseThreshold,
-            [=](keel::usize s, keel::usize e) {
-                for (keel::usize i = s; i < e; ++i)
-                    po[i] = fn(pa[i], pb[i]);
-            },
-            numkit::detail::kElementwiseMaxWorkers);
+        keel::vmath::minmax_binary(a.doubleData(), 1u, b.doubleData(), 1u,
+                                   out.doubleDataMut(), a.numel(), isMax, /*omit_nan=*/true);
         return out;
     }
     if (aDblArr && bScal) {
         auto out = numkit::createLikeUninit(a, ValueType::DOUBLE, p);
-        const keel::f64 *pa = a.doubleData();
         const keel::f64 sb = b.toScalar();
-        keel::f64 *po = out.doubleDataMut();
-        const keel::usize n = a.numel();
-        numkit::detail::parallel_for(n, numkit::detail::kCheapElementwiseThreshold,
-            [=](keel::usize s, keel::usize e) {
-                for (keel::usize i = s; i < e; ++i)
-                    po[i] = fn(pa[i], sb);
-            },
-            numkit::detail::kElementwiseMaxWorkers);
+        keel::vmath::minmax_binary(a.doubleData(), 1u, &sb, 0u,
+                                   out.doubleDataMut(), a.numel(), isMax, /*omit_nan=*/true);
         return out;
     }
     if (aScal && bDblArr) {
         auto out = numkit::createLikeUninit(b, ValueType::DOUBLE, p);
         const keel::f64 sa = a.toScalar();
-        const keel::f64 *pb = b.doubleData();
-        keel::f64 *po = out.doubleDataMut();
-        const keel::usize n = b.numel();
-        numkit::detail::parallel_for(n, numkit::detail::kCheapElementwiseThreshold,
-            [=](keel::usize s, keel::usize e) {
-                for (keel::usize i = s; i < e; ++i)
-                    po[i] = fn(sa, pb[i]);
-            },
-            numkit::detail::kElementwiseMaxWorkers);
+        keel::vmath::minmax_binary(&sa, 0u, b.doubleData(), 1u,
+                                   out.doubleDataMut(), b.numel(), isMax, /*omit_nan=*/true);
         return out;
     }
     return Value();
@@ -561,7 +550,7 @@ Value max(const Value &a, const Value &b, keel::Allocator *mr)
     if (a.isComplex() || b.isComplex()) return complexBinaryMinMax<true>(a, b, /*omitNan=*/false, p);
     auto fn = [](keel::f64 aa, keel::f64 bb) noexcept { return keel::fmax(aa, bb); };
     {
-        Value fast = tryFastBinaryDoubleMinMax(a, b, fn, p);
+        Value fast = tryFastBinaryDoubleMinMax(a, b, /*isMax=*/true, p);
         if (!fast.isUnset()) return fast;
     }
     {
@@ -582,7 +571,7 @@ Value min(const Value &a, const Value &b, keel::Allocator *mr)
     if (a.isComplex() || b.isComplex()) return complexBinaryMinMax<false>(a, b, /*omitNan=*/false, p);
     auto fn = [](keel::f64 aa, keel::f64 bb) noexcept { return keel::fmin(aa, bb); };
     {
-        Value fast = tryFastBinaryDoubleMinMax(a, b, fn, p);
+        Value fast = tryFastBinaryDoubleMinMax(a, b, /*isMax=*/false, p);
         if (!fast.isUnset()) return fast;
     }
     {
@@ -607,7 +596,7 @@ Value maxOmitNanBinary(const Value &a, const Value &b, keel::Allocator *mr)
         return keel::max(aa, bb);
     };
     {
-        Value fast = tryFastBinaryDoubleMinMax(a, b, fn, p);
+        Value fast = tryFastBinaryDoubleMinMax(a, b, /*isMax=*/true, p);
         if (!fast.isUnset()) return fast;
     }
     {
@@ -635,7 +624,7 @@ Value minOmitNanBinary(const Value &a, const Value &b, keel::Allocator *mr)
         return keel::min(aa, bb);
     };
     {
-        Value fast = tryFastBinaryDoubleMinMax(a, b, fn, p);
+        Value fast = tryFastBinaryDoubleMinMax(a, b, /*isMax=*/false, p);
         if (!fast.isUnset()) return fast;
     }
     {

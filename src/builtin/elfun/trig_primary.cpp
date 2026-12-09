@@ -16,7 +16,6 @@
 #include <keel/bits.h>
 #include <keel/format.h>
 #include <numkit/sys/coercions.hpp>
-#include <numkit/sys/parallel_for.hpp>
 #include <numkit/sys/tensor_dispatch.hpp>
 #include <numkit/value/argcheck.hpp>
 #include <numkit/value/dims_args.hpp>
@@ -52,7 +51,7 @@ Value sin(const Value &x, Value *hint, keel::Allocator *mr)
         x, hint,
         [](const keel::f32 *in, keel::f32 *out, keel::usize n) { keel::vmath::sin(in, out, n); },
         [](const keel::f64 *in, keel::f64 *out, keel::usize n) { keel::vmath::sin(in, out, n); },
-        [](const keel::c64 *in, keel::c64 *out, keel::usize n) { keel::vmath::sin(in, out, n); },
+        [](const auto *in, auto *out, keel::usize n) { keel::vmath::sin(in, out, n); },
         [](keel::f64 v) { return keel::sin(v); },
         [](const keel::c64 &c) { return keel::sin(c); },
         mr);
@@ -64,7 +63,7 @@ Value cos(const Value &x, Value *hint, keel::Allocator *mr)
         x, hint,
         [](const keel::f32 *in, keel::f32 *out, keel::usize n) { keel::vmath::cos(in, out, n); },
         [](const keel::f64 *in, keel::f64 *out, keel::usize n) { keel::vmath::cos(in, out, n); },
-        [](const keel::c64 *in, keel::c64 *out, keel::usize n) { keel::vmath::cos(in, out, n); },
+        [](const auto *in, auto *out, keel::usize n) { keel::vmath::cos(in, out, n); },
         [](keel::f64 v) { return keel::cos(v); },
         [](const keel::c64 &c) { return keel::cos(c); },
         mr);
@@ -76,7 +75,7 @@ Value tan(const Value &x, Value *hint, keel::Allocator *mr)
         x, hint,
         [](const keel::f32 *in, keel::f32 *out, keel::usize n) { keel::vmath::tan(in, out, n); },
         [](const keel::f64 *in, keel::f64 *out, keel::usize n) { keel::vmath::tan(in, out, n); },
-        [](const keel::c64 *in, keel::c64 *out, keel::usize n) { keel::vmath::tan(in, out, n); },
+        [](const auto *in, auto *out, keel::usize n) { keel::vmath::tan(in, out, n); },
         [](keel::f64 v) { return keel::tan(v); },
         [](const keel::c64 &c) { return keel::tan(c); },
         mr);
@@ -88,7 +87,7 @@ Value asin(const Value &x, Value *hint, keel::Allocator *mr)
         x, hint,
         [](const keel::f32 *in, keel::f32 *out, keel::usize n) { return keel::vmath::try_asin(in, out, n); },
         [](const keel::f64 *in, keel::f64 *out, keel::usize n) { return keel::vmath::try_asin(in, out, n); },
-        [](const keel::c64 *in, keel::c64 *out, keel::usize n) { keel::vmath::asin(in, out, n); },
+        [](const auto *in, auto *out, keel::usize n) { keel::vmath::asin(in, out, n); },
         inUnitDomain,
         [](keel::f64 v) { return keel::asin(v); },
         vmath_detail::asinRealToComplex,
@@ -102,7 +101,7 @@ Value acos(const Value &x, Value *hint, keel::Allocator *mr)
         x, hint,
         [](const keel::f32 *in, keel::f32 *out, keel::usize n) { return keel::vmath::try_acos(in, out, n); },
         [](const keel::f64 *in, keel::f64 *out, keel::usize n) { return keel::vmath::try_acos(in, out, n); },
-        [](const keel::c64 *in, keel::c64 *out, keel::usize n) { keel::vmath::acos(in, out, n); },
+        [](const auto *in, auto *out, keel::usize n) { keel::vmath::acos(in, out, n); },
         inUnitDomain,
         [](keel::f64 v) { return keel::acos(v); },
         vmath_detail::acosRealToComplex,
@@ -116,7 +115,7 @@ Value atan(const Value &x, Value *hint, keel::Allocator *mr)
         x, hint,
         [](const keel::f32 *in, keel::f32 *out, keel::usize n) { keel::vmath::atan(in, out, n); },
         [](const keel::f64 *in, keel::f64 *out, keel::usize n) { keel::vmath::atan(in, out, n); },
-        [](const keel::c64 *in, keel::c64 *out, keel::usize n) { keel::vmath::atan(in, out, n); },
+        [](const auto *in, auto *out, keel::usize n) { keel::vmath::atan(in, out, n); },
         [](keel::f64 v) { return keel::atan(v); },
         [](const keel::c64 &c) { return keel::atan(c); },
         mr);
@@ -158,7 +157,7 @@ Value sinh(const Value &x, Value *hint, keel::Allocator *mr)
         x, hint,
         [](const keel::f32 *in, keel::f32 *out, keel::usize n) { keel::vmath::sinh(in, out, n); },
         [](const keel::f64 *in, keel::f64 *out, keel::usize n) { keel::vmath::sinh(in, out, n); },
-        [](const keel::c64 *in, keel::c64 *out, keel::usize n) { keel::vmath::sinh(in, out, n); },
+        [](const auto *in, auto *out, keel::usize n) { keel::vmath::sinh(in, out, n); },
         [](keel::f64 v) { return keel::sinh(v); },
         [](const keel::c64 &c) { return keel::sinh(c); },
         mr);
@@ -170,7 +169,7 @@ Value cosh(const Value &x, Value *hint, keel::Allocator *mr)
         x, hint,
         [](const keel::f32 *in, keel::f32 *out, keel::usize n) { keel::vmath::cosh(in, out, n); },
         [](const keel::f64 *in, keel::f64 *out, keel::usize n) { keel::vmath::cosh(in, out, n); },
-        [](const keel::c64 *in, keel::c64 *out, keel::usize n) { keel::vmath::cosh(in, out, n); },
+        [](const auto *in, auto *out, keel::usize n) { keel::vmath::cosh(in, out, n); },
         [](keel::f64 v) { return keel::cosh(v); },
         [](const keel::c64 &c) { return keel::cosh(c); },
         mr);
@@ -182,7 +181,7 @@ Value tanh(const Value &x, Value *hint, keel::Allocator *mr)
         x, hint,
         [](const keel::f32 *in, keel::f32 *out, keel::usize n) { keel::vmath::tanh(in, out, n); },
         [](const keel::f64 *in, keel::f64 *out, keel::usize n) { keel::vmath::tanh(in, out, n); },
-        [](const keel::c64 *in, keel::c64 *out, keel::usize n) { keel::vmath::tanh(in, out, n); },
+        [](const auto *in, auto *out, keel::usize n) { keel::vmath::tanh(in, out, n); },
         [](keel::f64 v) { return keel::tanh(v); },
         [](const keel::c64 &c) { return keel::tanh(c); },
         mr);
@@ -194,7 +193,7 @@ Value asinh(const Value &x, Value *hint, keel::Allocator *mr)
         x, hint,
         [](const keel::f32 *in, keel::f32 *out, keel::usize n) { keel::vmath::asinh(in, out, n); },
         [](const keel::f64 *in, keel::f64 *out, keel::usize n) { keel::vmath::asinh(in, out, n); },
-        [](const keel::c64 *in, keel::c64 *out, keel::usize n) { keel::vmath::asinh(in, out, n); },
+        [](const auto *in, auto *out, keel::usize n) { keel::vmath::asinh(in, out, n); },
         [](keel::f64 v) { return keel::asinh(v); },
         [](const keel::c64 &c) { return keel::asinh(c); },
         mr);
@@ -206,7 +205,7 @@ Value acosh(const Value &x, Value *hint, keel::Allocator *mr)
         x, hint,
         [](const keel::f32 *in, keel::f32 *out, keel::usize n) { return keel::vmath::try_acosh(in, out, n); },
         [](const keel::f64 *in, keel::f64 *out, keel::usize n) { return keel::vmath::try_acosh(in, out, n); },
-        [](const keel::c64 *in, keel::c64 *out, keel::usize n) { keel::vmath::acosh(in, out, n); },
+        [](const auto *in, auto *out, keel::usize n) { keel::vmath::acosh(in, out, n); },
         inGeOneDomain,
         [](keel::f64 v) { return keel::acosh(v); },
         vmath_detail::acoshRealToComplex,
@@ -220,7 +219,7 @@ Value atanh(const Value &x, Value *hint, keel::Allocator *mr)
         x, hint,
         [](const keel::f32 *in, keel::f32 *out, keel::usize n) { return keel::vmath::try_atanh(in, out, n); },
         [](const keel::f64 *in, keel::f64 *out, keel::usize n) { return keel::vmath::try_atanh(in, out, n); },
-        [](const keel::c64 *in, keel::c64 *out, keel::usize n) { keel::vmath::atanh(in, out, n); },
+        [](const auto *in, auto *out, keel::usize n) { keel::vmath::atanh(in, out, n); },
         inUnitDomain,
         [](keel::f64 v) { return keel::atanh(v); },
         vmath_detail::atanhRealToComplex,

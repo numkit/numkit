@@ -67,91 +67,11 @@ keel::Optional<keel::Array<const ASTNode *>> matchMatmulMulSumDim(const ASTNode 
     return keel::Array<const ASTNode *>{aN, bN, cN};
 }
 
-template <typename T>
-void runMatmulMulSumDimImpl(const T *A, const T *B, const T *C, T *out,
-                            keel::usize M, keel::usize K, keel::usize N, keel::i32 dim) {
-    auto makeS = [](keel::f64 v) constexpr noexcept -> T {
-        if constexpr (keel::IsSame<T, keel::c64>) return keel::c64(v, 0.0);
-        else return static_cast<T>(v);
-    };
-    if (dim == 2) {
-        const keel::usize kRowBlk = keel::clamp<keel::usize>((M + 7u) / 8u, 1024u, 4096u);
-        const keel::usize numBlocks = (M + kRowBlk - 1u) / kRowBlk;
-        numkit::detail::parallel_for(numBlocks, 1u,
-            [&](keel::usize b0, keel::usize b1) {
-                keel::ArenaTemp wScratch = keel::get_scratch();
-                keel::Array<T> panel(wScratch.allocator());
-                panel.resize(kRowBlk * N);
-                for (keel::usize bi = b0; bi < b1; ++bi) {
-                    const keel::usize r0   = bi * kRowBlk;
-                    const keel::usize blkM = keel::min<keel::usize>(kRowBlk, M - r0);
-                    keel::linalg::blas::gemm<T>(keel::linalg::MatrixTranspose::NoTrans,
-                                                keel::linalg::MatrixTranspose::NoTrans,
-                                                blkM, N, K,
-                                                makeS(1.0), A + r0, M,
-                                                B, K,
-                                                makeS(0.0), panel.data(), blkM);
-                    if constexpr (keel::IsSame<T, keel::c64>) {
-                        keel::mem_zero(out + r0, blkM * sizeof(keel::c64));
-                        for (keel::usize j = 0u; j < N; ++j)
-                            keel::vmath::add_mul<keel::c64>(panel.data() + j * blkM,
-                                                            C + j * M + r0,
-                                                            out + r0, blkM);
-                    } else {
-                        for (keel::usize i = 0u; i < blkM; ++i)
-                            out[r0 + i] = T{};
-                        for (keel::usize j = 0u; j < N; ++j) {
-#if defined(__clang__)
-#pragma clang fp contract(off)
-#endif
-                            const T * __restrict pj = panel.data() + j * blkM;
-                            const T * __restrict cj = C + j * M + r0;
-                            for (keel::usize i = 0u; i < blkM; ++i)
-                                out[r0 + i] += pj[i] * cj[i];
-                        }
-                    }
-                }
-            });
-        return;
-    }
-    // dim == 1: out[0..N-1] = sum_i (A * B)[i, j] * C[i, j]
-    constexpr keel::usize kColBlk = 32u;
-    const keel::usize numBlocks = (N + kColBlk - 1u) / kColBlk;
-    numkit::detail::parallel_for(numBlocks, 1u,
-        [&](keel::usize b0, keel::usize b1) {
-            keel::ArenaTemp wScratch = keel::get_scratch();
-            keel::Array<T> panel(wScratch.allocator());
-            panel.resize(M * kColBlk);
-            for (keel::usize bi = b0; bi < b1; ++bi) {
-                const keel::usize c0   = bi * kColBlk;
-                const keel::usize blkN = keel::min<keel::usize>(kColBlk, N - c0);
-                keel::linalg::blas::gemm<T>(keel::linalg::MatrixTranspose::NoTrans,
-                                            keel::linalg::MatrixTranspose::NoTrans,
-                                            M, blkN, K,
-                                            makeS(1.0), A, M,
-                                            B + c0 * K, K,
-                                            makeS(0.0), panel.data(), M);
-                for (keel::usize j = 0u; j < blkN; ++j) {
-#if defined(__clang__)
-#pragma clang fp contract(off)
-#endif
-                    const T * __restrict pj = panel.data() + j * M;
-                    const T * __restrict cj = C + (c0 + j) * M;
-                    T s{};
-                    for (keel::usize i = 0u; i < M; ++i)
-                        s += pj[i] * cj[i];
-                    out[c0 + j] = s;
-                }
-            }
-        });
-}
-
 bool execMatmulMulSumDim(const Value *ops, keel::usize n, Value &out, keel::Allocator *mr) {
     if (n != 3 && n != 4) return false;
     const Value &A = ops[0], &B = ops[1], &C = ops[2];
     if (A.isEmpty() || B.isEmpty() || C.isEmpty()) return false;
     if (A.isScalar() || B.isScalar() || C.isScalar()) return false;
-    if (A.isSingleComplex() || B.isSingleComplex() || C.isSingleComplex()) return false;
     if (A.dims().is3D() || B.dims().is3D() || C.dims().is3D()) return false;
     if (A.dims().ndim() != 2 || B.dims().ndim() != 2 || C.dims().ndim() != 2) return false;
 
@@ -173,48 +93,30 @@ bool execMatmulMulSumDim(const Value *ops, keel::usize n, Value &out, keel::Allo
         dim = (M > 1u) ? 1 : ((N > 1u) ? 2 : 1);
     }
 
-    if (A.type() == ValueType::DOUBLE && B.type() == ValueType::DOUBLE && C.type() == ValueType::DOUBLE
-        && !A.isComplex() && !B.isComplex() && !C.isComplex()) {
-        if (dim == 2) {
-            if (M == 1u) {
+    auto runSameType = [&]<class T>(T) -> bool {
+        constexpr ValueType vt = detail::value_type_for<T>::type;
+        if (A.type() != vt || B.type() != vt || C.type() != vt) return false;
+        if constexpr (keel::IsSame<T, keel::f64>) {
+            if ((dim == 2 && M == 1u) || (dim == 1 && N == 1u)) {
                 keel::f64 s = 0.0;
-                runMatmulMulSumDimImpl<keel::f64>(A.doubleData(), B.doubleData(), C.doubleData(),
-                                                  &s, 1u, K1, N, 2);
+                keel::linalg::blas::matmul_mul_sum_dim<keel::f64>(
+                    A.doubleData(), B.doubleData(), C.doubleData(), &s, M, K1, N, dim);
                 out = Value::scalar(s, mr);
                 return true;
             }
-            out = Value::matrixUninit(M, 1u, ValueType::DOUBLE, mr);
-            runMatmulMulSumDimImpl<keel::f64>(A.doubleData(), B.doubleData(), C.doubleData(),
-                                              out.doubleDataMut(), M, K1, N, 2);
-            return true;
         }
-        if (N == 1u) {
-            keel::f64 s = 0.0;
-            runMatmulMulSumDimImpl<keel::f64>(A.doubleData(), B.doubleData(), C.doubleData(),
-                                              &s, M, K1, 1u, 1);
-            out = Value::scalar(s, mr);
-            return true;
-        }
-        out = Value::matrixUninit(1u, N, ValueType::DOUBLE, mr);
-        runMatmulMulSumDimImpl<keel::f64>(A.doubleData(), B.doubleData(), C.doubleData(),
-                                          out.doubleDataMut(), M, K1, N, 1);
+        const keel::usize outR = (dim == 2) ? M : 1u;
+        const keel::usize outC = (dim == 2) ? 1u : N;
+        out = Value::matrixUninit(outR, outC, vt, mr);
+        keel::linalg::blas::matmul_mul_sum_dim<T>(
+            A.data<T>(), B.data<T>(), C.data<T>(), out.dataMut<T>(), M, K1, N, dim);
         return true;
-    }
+    };
 
-    if (A.isComplex() && B.isComplex() && C.isComplex()) {
-        if (dim == 2) {
-            out = Value::matrixUninit(M, 1u, ValueType::COMPLEX, mr);
-            runMatmulMulSumDimImpl<keel::c64>(A.complexData(), B.complexData(), C.complexData(),
-                                              out.complexDataMut(), M, K1, N, 2);
-            return true;
-        }
-        out = Value::matrixUninit(1u, N, ValueType::COMPLEX, mr);
-        runMatmulMulSumDimImpl<keel::c64>(A.complexData(), B.complexData(), C.complexData(),
-                                          out.complexDataMut(), M, K1, N, 1);
-        return true;
-    }
-
-    return false;
+    return runSameType(keel::f64{})
+        || runSameType(keel::f32{})
+        || runSameType(keel::c64{})
+        || runSameType(keel::c32{});
 }
 
 // Match `sum(A .* B [, dim])`.
@@ -243,7 +145,6 @@ bool execMulSumDim(const Value *ops, keel::usize n, Value &out,
     const Value &a = ops[0], &b = ops[1];
     if (a.isEmpty() || b.isEmpty() || a.dims() != b.dims()) return false;
     if (a.dims().is3D() || a.dims().ndim() != 2 || a.numel() < kFusionMinElems) return false;
-    if (a.isSingleComplex() || b.isSingleComplex()) return false;
 
     const keel::usize R = a.dims().rows();
     const keel::usize C = a.dims().cols();
@@ -259,87 +160,28 @@ bool execMulSumDim(const Value *ops, keel::usize n, Value &out,
     }
 
     if (!squareA && (a.isComplex() || b.isComplex())) {
-        const bool aOk = a.isComplex() || a.type() == ValueType::DOUBLE;
-        const bool bOk = b.isComplex() || b.type() == ValueType::DOUBLE;
-        if (!aOk || !bOk) return false;
+        auto runMixedCx = [&]<class Cx>(Cx) -> bool {
+            using Re = keel::vmath::RealOf<Cx>;
+            constexpr ValueType cxVt = keel::IsSame<Cx, keel::c32> ? ValueType::COMPLEX_SINGLE : ValueType::COMPLEX;
+            constexpr ValueType reVt = keel::IsSame<Cx, keel::c32> ? ValueType::SINGLE : ValueType::DOUBLE;
+            const bool aOk = (a.type() == cxVt || a.type() == reVt);
+            const bool bOk = (b.type() == cxVt || b.type() == reVt);
+            if (!aOk || !bOk) return false;
+            if (a.type() != cxVt && b.type() != cxVt) return false;
 
-        const keel::c64 *ac = a.isComplex() ? a.complexData() : nullptr;
-        const keel::f64 *ar = a.isComplex() ? nullptr         : a.doubleData();
-        const keel::c64 *bc = b.isComplex() ? b.complexData() : nullptr;
-        const keel::f64 *br = b.isComplex() ? nullptr         : b.doubleData();
+            const Cx *ac = (a.type() == cxVt) ? a.data<Cx>() : nullptr;
+            const Re *ar = (a.type() == reVt) ? a.data<Re>() : nullptr;
+            const Cx *bc = (b.type() == cxVt) ? b.data<Cx>() : nullptr;
+            const Re *br = (b.type() == reVt) ? b.data<Re>() : nullptr;
 
-        if (dim == 1) {
-            out = Value::matrixUninit(1u, C, ValueType::COMPLEX, mr);
-            keel::c64 *dst = out.complexDataMut();
-            numkit::detail::parallel_for(C, 1u,
-                [=](keel::usize c0, keel::usize c1) {
-                    for (keel::usize c = c0; c < c1; ++c) {
-                        const keel::usize base = c * R;
-                        keel::c64 s0{}, s1{};
-                        keel::usize i = 0u;
-                        if (ac && bc) {
-                            for (; i + 2u <= R; i += 2u) {
-                                s0 += ac[base + i] * bc[base + i];
-                                s1 += ac[base + i + 1u] * bc[base + i + 1u];
-                            }
-                            for (; i < R; ++i) s0 += ac[base + i] * bc[base + i];
-                        } else {
-                            for (; i < R; ++i) {
-                                const keel::c64 va = ac ? ac[base + i] : keel::c64(ar[base + i], 0.0);
-                                const keel::c64 vb = bc ? bc[base + i] : keel::c64(br[base + i], 0.0);
-                                s0 += va * vb;
-                            }
-                        }
-                        dst[c] = s0 + s1;
-                    }
-                });
+            const keel::usize outR = (dim == 1) ? 1u : R;
+            const keel::usize outC = (dim == 1) ? C : 1u;
+            out = Value::matrixUninit(outR, outC, cxVt, mr);
+            keel::vmath::fused_mul_sum_dim_mixed_cx<Cx>(
+                ac, ar, bc, br, out.dataMut<Cx>(), R, C, dim);
             return true;
-        }
-
-        // dim == 2: L1 row strips (`kStrip = 128`) across all threads!
-        out = Value::matrixUninit(R, 1u, ValueType::COMPLEX, mr);
-        keel::c64 *dst = out.complexDataMut();
-        if (R == 1u) {
-            keel::c64 s{};
-            for (keel::usize j = 0u; j < C; ++j) {
-                const keel::c64 va = ac ? ac[j] : keel::c64(ar[j], 0.0);
-                const keel::c64 vb = bc ? bc[j] : keel::c64(br[j], 0.0);
-                s += va * vb;
-            }
-            dst[0] = s;
-            return true;
-        }
-        constexpr keel::usize kStrip = 128u;
-        const keel::usize numStrips  = (R + kStrip - 1u) / kStrip;
-        numkit::detail::parallel_for(numStrips, 1u,
-            [=](keel::usize s0, keel::usize s1) {
-                for (keel::usize si = s0; si < s1; ++si) {
-                    const keel::usize r0   = si * kStrip;
-                    const keel::usize blkR = keel::min<keel::usize>(kStrip, R - r0);
-                    keel::c64 acc[kStrip];
-                    for (keel::usize i = 0u; i < blkR; ++i) acc[i] = keel::c64{};
-                    if (ac && bc) {
-                        for (keel::usize j = 0u; j < C; ++j) {
-                            const keel::c64 * __restrict aj = ac + j * R + r0;
-                            const keel::c64 * __restrict bj = bc + j * R + r0;
-                            for (keel::usize i = 0u; i < blkR; ++i)
-                                acc[i] += aj[i] * bj[i];
-                        }
-                    } else {
-                        for (keel::usize j = 0u; j < C; ++j) {
-                            const keel::usize off = j * R + r0;
-                            for (keel::usize i = 0u; i < blkR; ++i) {
-                                const keel::c64 va = ac ? ac[off + i] : keel::c64(ar[off + i], 0.0);
-                                const keel::c64 vb = bc ? bc[off + i] : keel::c64(br[off + i], 0.0);
-                                acc[i] += va * vb;
-                            }
-                        }
-                    }
-                    for (keel::usize i = 0u; i < blkR; ++i)
-                        dst[r0 + i] = acc[i];
-                }
-            });
-        return true;
+        };
+        return runMixedCx(keel::c64{}) || runMixedCx(keel::c32{});
     }
 
     if (a.type() != ValueType::DOUBLE || b.type() != ValueType::DOUBLE) return false;
@@ -695,35 +537,37 @@ void registerFusionRulesStage3(Engine &engine) {
     // Fused self-comparison filter `x(x op c)` / `x(c op x)` (for `>`, `>=`, `<`, `<=`,
     // `==`, `~=`): performs a parallel two-pass count + uninitialized gather directly
     // from `x` without allocating or scanning an intermediate `logical` mask array.
+    using FilterCmpOp = keel::vmath::FilterCmpOp;
     struct CmpSpec {
         const char *opStr;
         const char *ruleName;
-        keel::i32   code;  // 0:>, 1:>=, 2:<, 3:<=, 4:==, 5:~=
-        keel::i32   flippedCode;
+        FilterCmpOp op;
+        FilterCmpOp flippedOp;
     };
     static constexpr CmpSpec kCmpSpecs[] = {
-        {">",  "self_filter_gt_scalar", 0, 2},
-        {">=", "self_filter_ge_scalar", 1, 3},
-        {"<",  "self_filter_lt_scalar", 2, 0},
-        {"<=", "self_filter_le_scalar", 3, 1},
-        {"==", "self_filter_eq_scalar", 4, 4},
-        {"~=", "self_filter_ne_scalar", 5, 5},
+        {">",  "self_filter_gt_scalar", FilterCmpOp::Gt, FilterCmpOp::Lt},
+        {">=", "self_filter_ge_scalar", FilterCmpOp::Ge, FilterCmpOp::Le},
+        {"<",  "self_filter_lt_scalar", FilterCmpOp::Lt, FilterCmpOp::Gt},
+        {"<=", "self_filter_le_scalar", FilterCmpOp::Le, FilterCmpOp::Ge},
+        {"==", "self_filter_eq_scalar", FilterCmpOp::Eq, FilterCmpOp::Eq},
+        {"~=", "self_filter_ne_scalar", FilterCmpOp::Ne, FilterCmpOp::Ne},
     };
-    auto evalSelfCmp = [](keel::f64 xv, keel::f64 cv, keel::i32 cmpCode) noexcept -> bool {
-        switch (cmpCode) {
-        case 0:  return xv > cv;
-        case 1:  return xv >= cv;
-        case 2:  return xv < cv;
-        case 3:  return xv <= cv;
-        case 4:  return xv == cv;
-        default: return xv != cv;
+    auto evalSelfCmp = [](keel::f64 xv, keel::f64 cv, FilterCmpOp op) noexcept -> bool {
+        switch (op) {
+        case FilterCmpOp::Gt: return xv > cv;
+        case FilterCmpOp::Ge: return xv >= cv;
+        case FilterCmpOp::Lt: return xv < cv;
+        case FilterCmpOp::Le: return xv <= cv;
+        case FilterCmpOp::Eq: return xv == cv;
+        case FilterCmpOp::Ne: return xv != cv;
         }
+        return false;
     };
     for (const CmpSpec &spec : kCmpSpecs) {
         for (bool rhsScalar : {true, false}) {
-            const keel::i32 activeCode = rhsScalar ? spec.code : spec.flippedCode;
-            const char     *opStr      = spec.opStr;
-            FusionRule      r;
+            const FilterCmpOp activeOp = rhsScalar ? spec.op : spec.flippedOp;
+            const char       *opStr    = spec.opStr;
+            FusionRule        r;
             r.name = spec.ruleName;
             r.match = [opStr, rhsScalar](
                           const ASTNode *node) -> keel::Optional<keel::Array<const ASTNode *>> {
@@ -754,8 +598,8 @@ void registerFusionRulesStage3(Engine &engine) {
                     return keel::kNullOpt;
                 return keel::Array<const ASTNode *>{rhs, lhs};
             };
-            r.execute = [activeCode, evalSelfCmp](const Value *ops, keel::usize n, Value &out,
-                                                  keel::Allocator *mr) -> bool {
+            r.execute = [activeOp, evalSelfCmp](const Value *ops, keel::usize n, Value &out,
+                                                keel::Allocator *mr) -> bool {
                 if (n != 2) return false;
                 const Value &xVal = ops[0];
                 const Value &cVal = ops[1];
@@ -785,54 +629,25 @@ void registerFusionRulesStage3(Engine &engine) {
                         keel::usize counts[kMaxChunks]{};
                         keel::usize offsets[kMaxChunks]{};
 
-                        keel::parallel_for(
-                            nChunks, 2u,
-                            [&](keel::usize c0, keel::usize c1) {
-                                for (keel::usize c = c0; c < c1; ++c) {
-                                    const keel::usize s = c * chunkSize;
-                                    const keel::usize e = keel::min(len, s + chunkSize);
-                                    keel::usize cnt = 0;
-                                    for (keel::usize i = s; i < e; ++i)
-                                        cnt += keel::as<keel::usize>(evalSelfCmp(keel::as<keel::f64>(src[i]), thr, activeCode));
-                                    counts[c] = cnt;
-                                }
-                            },
-                            8u);
-
-                        keel::usize selected = 0;
-                        for (keel::usize c = 0; c < nChunks; ++c) {
-                            offsets[c] = selected;
-                            selected  += counts[c];
+                        const keel::usize selected = keel::vmath::fused_filter_count<Elem>(
+                            src, len, thr, activeOp, counts, chunkSize, nChunks);
+                        for (keel::usize c = 0u; c < nChunks; ++c) {
+                            offsets[c] = (c == 0u) ? 0u : (offsets[c - 1u] + counts[c - 1u]);
                         }
                         const keel::usize rr = colResult ? selected : 1u;
                         const keel::usize cc = colResult ? 1u : selected;
                         out = Value::matrixUninit(rr, cc, outVt, mr);
-                        if (selected == 0)
+                        if (selected == 0u)
                             return true;
                         Elem *dst = static_cast<Elem *>(out.rawDataMut());
-                        keel::parallel_for(
-                            nChunks, 2u,
-                            [&](keel::usize c0, keel::usize c1) {
-                                for (keel::usize c = c0; c < c1; ++c) {
-                                    if (counts[c] == 0) continue;
-                                    const keel::usize s = c * chunkSize;
-                                    const keel::usize e = keel::min(len, s + chunkSize);
-                                    Elem *outChunk = dst + offsets[c];
-                                    keel::usize wp = 0;
-                                    for (keel::usize i = s; i < e; ++i) {
-                                        const Elem v = src[i];
-                                        if (evalSelfCmp(keel::as<keel::f64>(v), thr, activeCode))
-                                            outChunk[wp++] = v;
-                                    }
-                                }
-                            },
-                            8u);
+                        keel::vmath::fused_filter_scatter<Elem>(
+                            src, len, thr, activeOp, counts, offsets, chunkSize, nChunks, dst);
                         return true;
                     }
 
                     keel::usize selected = 0;
                     for (keel::usize i = 0; i < len; ++i)
-                        selected += keel::as<keel::usize>(evalSelfCmp(keel::as<keel::f64>(src[i]), thr, activeCode));
+                        selected += keel::as<keel::usize>(evalSelfCmp(keel::as<keel::f64>(src[i]), thr, activeOp));
                     const keel::usize rr = colResult ? selected : 1u;
                     const keel::usize cc = colResult ? 1u : selected;
                     out = Value::matrixUninit(rr, cc, outVt, mr);
@@ -841,7 +656,7 @@ void registerFusionRulesStage3(Engine &engine) {
                         keel::usize wp = 0;
                         for (keel::usize i = 0; i < len; ++i) {
                             const Elem v = src[i];
-                            if (evalSelfCmp(keel::as<keel::f64>(v), thr, activeCode))
+                            if (evalSelfCmp(keel::as<keel::f64>(v), thr, activeOp))
                                 dst[wp++] = v;
                         }
                     }

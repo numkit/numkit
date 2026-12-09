@@ -86,7 +86,8 @@ keel::matfile::MatClass valueTypeToMatClass(ValueType vt) noexcept
         case ValueType::UINT64:  return keel::matfile::MatClass::Uint64;
         case ValueType::LOGICAL: return keel::matfile::MatClass::Logical;
         case ValueType::CHAR:    return keel::matfile::MatClass::Char;
-        case ValueType::COMPLEX: return keel::matfile::MatClass::Double;
+        case ValueType::COMPLEX:        return keel::matfile::MatClass::Double;
+        case ValueType::COMPLEX_SINGLE: return keel::matfile::MatClass::Single;
         case ValueType::CELL:    return keel::matfile::MatClass::Cell;
         case ValueType::STRUCT:  return keel::matfile::MatClass::Struct;
         case ValueType::OBJECT:  return keel::matfile::MatClass::Object;
@@ -219,6 +220,10 @@ keel::matfile::MatArray valueToMatArray(const Value &v, keel::Allocator *alloc)
 
     if (v.type() == ValueType::COMPLEX) {
         return keel::matfile::MatArray::from_c64(dimsRef, keel::ArrayRef<keel::c64>(v.complexData(), numElems), alloc);
+    }
+
+    if (v.type() == ValueType::COMPLEX_SINGLE) {
+        return keel::matfile::MatArray::from_c32(dimsRef, keel::ArrayRef<keel::c32>(v.complexSingleData(), numElems), alloc);
     }
 
     if (v.type() == ValueType::LOGICAL) {
@@ -416,6 +421,22 @@ Value matArrayToValue(const keel::matfile::MatArray &arr, keel::Allocator *mr)
     }
 
     if (arr.is_complex) {
+        if (arr.kind == keel::matfile::MatClass::Single) {
+            Value result = createMatrix(shape, ValueType::COMPLEX_SINGLE, mr);
+            if (numElems > 0u) {
+                if (arr.as_f32().size() >= numElems) {
+                    (void)arr.to_c32_into(keel::MutArrayRef<keel::c32>(result.complexSingleDataMut(), numElems));
+                } else {
+                    const keel::ArrayRef<keel::f32> re = arr.as_f32();
+                    const keel::ArrayRef<keel::f32> im = arr.imag_f32();
+                    keel::c32 *cdata = result.complexSingleDataMut();
+                    for (keel::usize i = 0; i < re.size(); ++i) {
+                        cdata[i] = keel::c32(re[i], (i < im.size()) ? im[i] : 0.0f);
+                    }
+                }
+            }
+            return result;
+        }
         Value result = createComplexMatrix(shape, mr);
         auto *cdata = result.complexDataMut();
         for (keel::usize i = 0; i < numElems; ++i) {

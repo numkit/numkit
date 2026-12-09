@@ -13,7 +13,6 @@
 #include <numkit/builtin/ops.hpp>
 
 #include <numkit/sys/coercions.hpp>
-#include <numkit/sys/parallel_for.hpp>
 #include <numkit/sys/tensor_dispatch.hpp>
 #include <numkit/value/argcheck.hpp>
 #include <numkit/value/dims_args.hpp>

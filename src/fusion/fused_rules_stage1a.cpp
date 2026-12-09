@@ -39,30 +39,8 @@ bool execClamp(const Value *ops, keel::usize n, Value &out,
     }
     if (xPtr && !keel::is_nan(flo) && !keel::is_nan(fhi)) {
         allocOrStealFused(out, *xPtr, ValueType::SINGLE, mr);
-        const keel::f32 *src = xPtr->singleData();
-        keel::f32 *dst = out.singleDataMut();
-        const keel::usize len = xPtr->numel();
-        if (minOuter) {
-            numkit::detail::parallel_for(len, numkit::detail::kCheapElementwiseThreshold,
-                [=](keel::usize s, keel::usize e) {
-                    for (keel::usize i = s; i < e; ++i) {
-                        const keel::f32 v = src[i];
-                        const keel::f32 mx = keel::is_nan(v) ? flo : (v > flo ? v : flo);
-                        dst[i] = mx < fhi ? mx : fhi;
-                    }
-                },
-                numkit::detail::kElementwiseMaxWorkers);
-        } else {
-            numkit::detail::parallel_for(len, numkit::detail::kCheapElementwiseThreshold,
-                [=](keel::usize s, keel::usize e) {
-                    for (keel::usize i = s; i < e; ++i) {
-                        const keel::f32 v = src[i];
-                        const keel::f32 mn = keel::is_nan(v) ? fhi : (v < fhi ? v : fhi);
-                        dst[i] = mn > flo ? mn : flo;
-                    }
-                },
-                numkit::detail::kElementwiseMaxWorkers);
-        }
+        keel::vmath::fused_clamp_f32(xPtr->singleData(), flo, fhi, minOuter,
+                                     out.singleDataMut(), xPtr->numel());
         return true;
     }
     return false;
@@ -98,24 +76,31 @@ bool execAffine(const Value *ops, keel::usize n, Value &out,
         }
     }
     // complex array → complex affine (a.*z ± b) / axpby (a.*z ± w).
-    keel::c64 cscale;
-    const Value *cz = nullptr;
-    if (bindAffineProductCx(ops[0], ops[1], cscale, cz)) {
+    auto tryCxAffine = [&]<class C>(C) -> bool {
+        constexpr ValueType cxVt = keel::IsSame<C, keel::c32> ? ValueType::COMPLEX_SINGLE : ValueType::COMPLEX;
+        using R = keel::vmath::RealOf<C>;
+        C cscale;
+        const Value *cz = nullptr;
+        if (!bindAffineProductCxT<C>(ops[0], ops[1], cscale, cz)) return false;
         const Value &leaf = ops[2];
-        keel::c64 coff;
-        if (asComplexScalar(leaf, coff)) {
-            allocOrStealFused(out, *cz, ValueType::COMPLEX, mr);
-            keel::vmath::fused_affine_cx(cz->complexData(), cscale, bSign < 0 ? -coff : coff,
-                                         out.complexDataMut(), cz->numel());
+        C coff;
+        if (asCxScalarT<C>(leaf, coff)) {
+            allocOrStealFused(out, *cz, cxVt, mr);
+            keel::vmath::fused_affine_cx(cz->data<C>(), cscale, bSign < 0.0 ? -coff : coff,
+                                         out.dataMut<C>(), cz->numel());
             return true;
         }
-        if (isFusibleComplexArray(leaf) && leaf.dims() == cz->dims()) {
-            allocOrStealFused(out, *cz, ValueType::COMPLEX, mr, &leaf);
-            keel::vmath::fused_axpby_cx(cz->complexData(), cscale, leaf.complexData(),
-                                        keel::c64(bSign, 0.0), out.complexDataMut(), cz->numel());
+        if (isFusibleCxArrayT<C>(leaf) && leaf.dims() == cz->dims()) {
+            allocOrStealFused(out, *cz, cxVt, mr, &leaf);
+            keel::vmath::fused_axpby_cx(cz->data<C>(), cscale, leaf.data<C>(),
+                                        C(keel::as<R>(bSign), R{0}), out.dataMut<C>(), cz->numel());
             return true;
         }
-    }
+        return false;
+    };
+    if (tryCxAffine(keel::c64{}) || tryCxAffine(keel::c32{}))
+        return true;
+
     keel::f32 fscale = 0.0f;
     const Value *fx = nullptr;
     if (bindAffineProductF32(ops[0], ops[1], fscale, fx)) {
@@ -123,48 +108,15 @@ bool execAffine(const Value *ops, keel::usize n, Value &out,
         keel::f32 foff = 0.0f;
         if (asRealSingleScalar(leaf, foff)) {
             allocOrStealFused(out, *fx, ValueType::SINGLE, mr);
-            const keel::f32 *src = fx->singleData();
-            keel::f32 *dst = out.singleDataMut();
-            const keel::usize len = fx->numel();
             const keel::f32 signedOff = (bSign < 0.0) ? -foff : foff;
-            numkit::detail::parallel_for(len, numkit::detail::kCheapElementwiseThreshold,
-                [=](keel::usize s, keel::usize e) {
-#if defined(__clang__)
-#pragma clang fp contract(off)
-#endif
-                    for (keel::usize i = s; i < e; ++i)
-                        dst[i] = fscale * src[i] + signedOff;
-                },
-                numkit::detail::kElementwiseMaxWorkers);
+            keel::vmath::fused_affine_f32(fx->singleData(), fscale, signedOff,
+                                          out.singleDataMut(), fx->numel());
             return true;
         }
         if (isFusibleSingleArray(leaf) && leaf.dims() == fx->dims()) {
             allocOrStealFused(out, *fx, ValueType::SINGLE, mr, &leaf);
-            const keel::f32 *sx = fx->singleData();
-            const keel::f32 *sy = leaf.singleData();
-            keel::f32 *dst = out.singleDataMut();
-            const keel::usize len = fx->numel();
-            if (bSign < 0.0) {
-                numkit::detail::parallel_for(len, numkit::detail::kCheapElementwiseThreshold,
-                    [=](keel::usize s, keel::usize e) {
-#if defined(__clang__)
-#pragma clang fp contract(off)
-#endif
-                        for (keel::usize i = s; i < e; ++i)
-                            dst[i] = fscale * sx[i] - sy[i];
-                    },
-                    numkit::detail::kElementwiseMaxWorkers);
-            } else {
-                numkit::detail::parallel_for(len, numkit::detail::kCheapElementwiseThreshold,
-                    [=](keel::usize s, keel::usize e) {
-#if defined(__clang__)
-#pragma clang fp contract(off)
-#endif
-                        for (keel::usize i = s; i < e; ++i)
-                            dst[i] = fscale * sx[i] + sy[i];
-                    },
-                    numkit::detail::kElementwiseMaxWorkers);
-            }
+            keel::vmath::fused_scale_add_sub_f32(fx->singleData(), fscale, leaf.singleData(),
+                                                 bSign < 0.0, out.singleDataMut(), fx->numel());
             return true;
         }
     }
@@ -203,36 +155,32 @@ bool execAxpby(const Value *ops, keel::usize n, Value &out,
         return true;
     }
     // complex: a.*z ± b.*w (both products bind to complex arrays).
-    keel::c64 ca, cb;
-    const Value *cz = nullptr, *cw = nullptr;
-    if (bindAffineProductCx(ops[0], ops[1], ca, cz) &&
-        bindAffineProductCx(ops[2], ops[3], cb, cw) &&
-        cz->dims() == cw->dims()) {
-        allocOrStealFused(out, *cz, ValueType::COMPLEX, mr, cw);
-        keel::vmath::fused_axpby_cx(cz->complexData(), ca, cw->complexData(),
-                                    bSign < 0 ? -cb : cb, out.complexDataMut(), cz->numel());
+    auto tryCxAxpby = [&]<class C>(C) -> bool {
+        constexpr ValueType cxVt = keel::IsSame<C, keel::c32> ? ValueType::COMPLEX_SINGLE : ValueType::COMPLEX;
+        C ca, cb;
+        const Value *cz = nullptr, *cw = nullptr;
+        if (bindAffineProductCxT<C>(ops[0], ops[1], ca, cz) &&
+            bindAffineProductCxT<C>(ops[2], ops[3], cb, cw) &&
+            cz->dims() == cw->dims()) {
+            allocOrStealFused(out, *cz, cxVt, mr, cw);
+            keel::vmath::fused_axpby_cx(cz->data<C>(), ca, cw->data<C>(),
+                                        bSign < 0.0 ? -cb : cb, out.dataMut<C>(), cz->numel());
+            return true;
+        }
+        return false;
+    };
+    if (tryCxAxpby(keel::c64{}) || tryCxAxpby(keel::c32{}))
         return true;
-    }
+
     keel::f32 fa = 0.0f, fb = 0.0f;
     const Value *fx = nullptr, *fy = nullptr;
     if (bindAffineProductF32(ops[0], ops[1], fa, fx) &&
         bindAffineProductF32(ops[2], ops[3], fb, fy) &&
         fx->dims() == fy->dims()) {
         allocOrStealFused(out, *fx, ValueType::SINGLE, mr, fy);
-        const keel::f32 *sx = fx->singleData();
-        const keel::f32 *sy = fy->singleData();
-        keel::f32 *dst = out.singleDataMut();
-        const keel::usize len = fx->numel();
         const keel::f32 signedB = (bSign < 0.0) ? -fb : fb;
-        numkit::detail::parallel_for(len, numkit::detail::kCheapElementwiseThreshold,
-            [=](keel::usize s, keel::usize e) {
-#if defined(__clang__)
-#pragma clang fp contract(off)
-#endif
-                for (keel::usize i = s; i < e; ++i)
-                    dst[i] = fa * sx[i] + signedB * sy[i];
-            },
-            numkit::detail::kElementwiseMaxWorkers);
+        keel::vmath::fused_axpby_f32(fx->singleData(), fa, fy->singleData(), signedB,
+                                     out.singleDataMut(), fx->numel());
         return true;
     }
     return false;
@@ -280,25 +228,32 @@ bool execNegProd(const Value *ops, keel::usize n, Value &out,
         }
     }
     // complex: c - a.*z (scalar leaf) / w - b.*z (array leaf).
-    keel::c64 ccoef;
-    const Value *cp = nullptr;
-    if (bindAffineProductCx(ops[1], ops[2], ccoef, cp)) {
+    auto tryCxNegProd = [&]<class C>(C) -> bool {
+        constexpr ValueType cxVt = keel::IsSame<C, keel::c32> ? ValueType::COMPLEX_SINGLE : ValueType::COMPLEX;
+        using R = keel::vmath::RealOf<C>;
+        C ccoef;
+        const Value *cp = nullptr;
+        if (!bindAffineProductCxT<C>(ops[1], ops[2], ccoef, cp)) return false;
         const Value &leaf = ops[0];
-        keel::c64 cleaf;
-        if (asComplexScalar(leaf, cleaf)) {              // c - a.*z = -a.*z + c
-            allocOrStealFused(out, *cp, ValueType::COMPLEX, mr);
-            keel::vmath::fused_affine_cx(cp->complexData(), -ccoef, cleaf,
-                                         out.complexDataMut(), cp->numel());
+        C cleaf;
+        if (asCxScalarT<C>(leaf, cleaf)) {              // c - a.*z = -a.*z + c
+            allocOrStealFused(out, *cp, cxVt, mr);
+            keel::vmath::fused_affine_cx(cp->data<C>(), -ccoef, cleaf,
+                                         out.dataMut<C>(), cp->numel());
             return true;
         }
-        if (isFusibleComplexArray(leaf) && leaf.dims() == cp->dims()) {  // w - b.*z
-            allocOrStealFused(out, leaf, ValueType::COMPLEX, mr, cp);
-            keel::vmath::fused_axpby_cx(leaf.complexData(), keel::c64(1.0, 0.0),
-                                        cp->complexData(), -ccoef, out.complexDataMut(),
+        if (isFusibleCxArrayT<C>(leaf) && leaf.dims() == cp->dims()) {  // w - b.*z
+            allocOrStealFused(out, leaf, cxVt, mr, cp);
+            keel::vmath::fused_axpby_cx(leaf.data<C>(), C(R{1}, R{0}),
+                                        cp->data<C>(), -ccoef, out.dataMut<C>(),
                                         leaf.numel());
             return true;
         }
-    }
+        return false;
+    };
+    if (tryCxNegProd(keel::c64{}) || tryCxNegProd(keel::c32{}))
+        return true;
+
     keel::f32 fcoef = 0.0f;
     const Value *fp = nullptr;
     if (bindAffineProductF32(ops[1], ops[2], fcoef, fp)) {
@@ -306,36 +261,14 @@ bool execNegProd(const Value *ops, keel::usize n, Value &out,
         keel::f32 fleaf = 0.0f;
         if (asRealSingleScalar(leaf, fleaf)) {
             allocOrStealFused(out, *fp, ValueType::SINGLE, mr);
-            const keel::f32 *sp = fp->singleData();
-            keel::f32 *dst = out.singleDataMut();
-            const keel::usize len = fp->numel();
-            const keel::f32 negCoef = -fcoef;
-            numkit::detail::parallel_for(len, numkit::detail::kCheapElementwiseThreshold,
-                [=](keel::usize s, keel::usize e) {
-#if defined(__clang__)
-#pragma clang fp contract(off)
-#endif
-                    for (keel::usize i = s; i < e; ++i)
-                        dst[i] = fleaf + negCoef * sp[i];
-                },
-                numkit::detail::kElementwiseMaxWorkers);
+            keel::vmath::fused_affine_f32(fp->singleData(), -fcoef, fleaf,
+                                          out.singleDataMut(), fp->numel());
             return true;
         }
         if (isFusibleSingleArray(leaf) && leaf.dims() == fp->dims()) {
             allocOrStealFused(out, leaf, ValueType::SINGLE, mr, fp);
-            const keel::f32 *sl = leaf.singleData();
-            const keel::f32 *sp = fp->singleData();
-            keel::f32 *dst = out.singleDataMut();
-            const keel::usize len = leaf.numel();
-            numkit::detail::parallel_for(len, numkit::detail::kCheapElementwiseThreshold,
-                [=](keel::usize s, keel::usize e) {
-#if defined(__clang__)
-#pragma clang fp contract(off)
-#endif
-                    for (keel::usize i = s; i < e; ++i)
-                        dst[i] = sl[i] - fcoef * sp[i];
-                },
-                numkit::detail::kElementwiseMaxWorkers);
+            keel::vmath::fused_axpby_f32(leaf.singleData(), 1.0f, fp->singleData(), -fcoef,
+                                         out.singleDataMut(), leaf.numel());
             return true;
         }
     }
@@ -388,58 +321,35 @@ bool execShiftScale(const Value *ops, keel::usize n, Value &out,
         return true;
     }
     // complex: (z - c) .* s / (z - c) ./ d, z complex array, c/s/d real or complex.
-    keel::c64 cB, cs;
-    if (isFusibleComplexArray(A) && asComplexScalar(B, cB) && asComplexScalar(s, cs)) {
-        allocOrStealFused(out, A, ValueType::COMPLEX, mr);
-        if (isDiv)
-            keel::vmath::fused_shift_scale_div_cx(A.complexData(), cB, cs, out.complexDataMut(),
-                                                  A.numel());
-        else
-            keel::vmath::fused_shift_scale_mul_cx(A.complexData(), cB, cs, out.complexDataMut(),
-                                                  A.numel());
+    auto tryCxShiftScale = [&]<class C>(C) -> bool {
+        constexpr ValueType cxVt = keel::IsSame<C, keel::c32> ? ValueType::COMPLEX_SINGLE : ValueType::COMPLEX;
+        C cB, cs;
+        if (isFusibleCxArrayT<C>(A) && asCxScalarT<C>(B, cB) && asCxScalarT<C>(s, cs)) {
+            allocOrStealFused(out, A, cxVt, mr);
+            if (isDiv)
+                keel::vmath::fused_shift_scale_div_cx(A.data<C>(), cB, cs, out.dataMut<C>(), A.numel());
+            else
+                keel::vmath::fused_shift_scale_mul_cx(A.data<C>(), cB, cs, out.dataMut<C>(), A.numel());
+            return true;
+        }
+        return false;
+    };
+    if (tryCxShiftScale(keel::c64{}) || tryCxShiftScale(keel::c32{}))
         return true;
-    }
+
     keel::f32 fB = 0.0f, fs = 0.0f;
     if (isFusibleSingleArray(A) && asRealSingleScalar(B, fB) && asRealSingleScalar(s, fs)) {
         allocOrStealFused(out, A, ValueType::SINGLE, mr);
-        const keel::f32 *sA = A.singleData();
-        keel::f32 *dst = out.singleDataMut();
-        const keel::usize len = A.numel();
-        if (isDiv) {
-            numkit::detail::parallel_for(len, numkit::detail::kCheapElementwiseThreshold,
-                [=](keel::usize st, keel::usize en) {
-                    for (keel::usize i = st; i < en; ++i)
-                        dst[i] = (sA[i] - fB) / fs;
-                },
-                numkit::detail::kElementwiseMaxWorkers);
-        } else {
-            numkit::detail::parallel_for(len, numkit::detail::kCheapElementwiseThreshold,
-                [=](keel::usize st, keel::usize en) {
-#if defined(__clang__)
-#pragma clang fp contract(off)
-#endif
-                    for (keel::usize i = st; i < en; ++i)
-                        dst[i] = (sA[i] - fB) * fs;
-                },
-                numkit::detail::kElementwiseMaxWorkers);
-        }
+        if (isDiv)
+            keel::vmath::fused_shift_scale_div_f32(A.singleData(), fB, fs, out.singleDataMut(), A.numel());
+        else
+            keel::vmath::fused_shift_scale_mul_f32(A.singleData(), fB, fs, out.singleDataMut(), A.numel());
         return true;
     }
     keel::f32 fA = 0.0f;
     if (!isDiv && asRealSingleScalar(A, fA) && isFusibleSingleArray(B) && asRealSingleScalar(s, fs)) {
         allocOrStealFused(out, B, ValueType::SINGLE, mr);
-        const keel::f32 *sB = B.singleData();
-        keel::f32 *dst = out.singleDataMut();
-        const keel::usize len = B.numel();
-        numkit::detail::parallel_for(len, numkit::detail::kCheapElementwiseThreshold,
-            [=](keel::usize st, keel::usize en) {
-#if defined(__clang__)
-#pragma clang fp contract(off)
-#endif
-                for (keel::usize i = st; i < en; ++i)
-                    dst[i] = (fA - sB[i]) * fs;
-            },
-            numkit::detail::kElementwiseMaxWorkers);
+        keel::vmath::fused_rev_shift_scale_mul_f32(B.singleData(), fA, fs, out.singleDataMut(), B.numel());
         return true;
     }
     return false;
@@ -513,16 +423,21 @@ bool execAbsAffine(const Value *ops, keel::usize n, Value &out,
                                       x->numel());
         return true;
     }
-    keel::c64 cscale, coffset;
-    bool affine = false;
-    const Value *cx = nullptr;
-    if (bindInnerCx(ops, n, kind, cscale, coffset, affine, cx)) {  // |<inner>| → real
-        allocOrStealFused(out, *cx, ValueType::DOUBLE, mr);
-        keel::vmath::fused_abs_affine_cx(cx->complexData(), cscale, coffset, affine,
-                                         out.doubleDataMut(), cx->numel());
-        return true;
-    }
-    return false;
+    auto tryCxAbsAffine = [&]<class C>(C) -> bool {
+        using R = keel::vmath::RealOf<C>;
+        constexpr ValueType outVt = keel::IsSame<C, keel::c32> ? ValueType::SINGLE : ValueType::DOUBLE;
+        C cscale, coffset;
+        bool affine = false;
+        const Value *cx = nullptr;
+        if (bindInnerCxT<C>(ops, n, kind, cscale, coffset, affine, cx)) {
+            allocOrStealFused(out, *cx, outVt, mr);
+            keel::vmath::fused_abs_affine_cx(cx->data<C>(), cscale, coffset, affine,
+                                             out.dataMut<R>(), cx->numel());
+            return true;
+        }
+        return false;
+    };
+    return tryCxAbsAffine(keel::c64{}) || tryCxAbsAffine(keel::c32{});
 }
 
 // operands = [A, B]; expr = abs(A - B). Two same-shape arrays → fusedAbsDiff;
@@ -558,24 +473,28 @@ bool execAbsDiff(const Value *ops, keel::usize n, Value &out,
     }
     // complex |z - w| (two arrays) and array-scalar |z - c| == |c - z| → real
     // magnitude (genuine subtract then std::abs).
-    if (isFusibleComplexArray(A) && isFusibleComplexArray(B) && A.dims() == B.dims()) {
-        allocOrStealFused(out, A, ValueType::DOUBLE, mr, &B);
-        keel::vmath::fused_abs_diff_cx(A.complexData(), B.complexData(), out.doubleDataMut(),
-                                       A.numel());
-        return true;
-    }
-    keel::c64 csc;
-    if (isFusibleComplexArray(A) && asComplexScalar(B, csc)) {   // |z - c|
-        allocOrStealFused(out, A, ValueType::DOUBLE, mr);
-        keel::vmath::fused_abs_diff_scalar_cx(A.complexData(), csc, out.doubleDataMut(), A.numel());
-        return true;
-    }
-    if (isFusibleComplexArray(B) && asComplexScalar(A, csc)) {   // |c - z| == |z - c|
-        allocOrStealFused(out, B, ValueType::DOUBLE, mr);
-        keel::vmath::fused_abs_diff_scalar_cx(B.complexData(), csc, out.doubleDataMut(), B.numel());
-        return true;
-    }
-    return false;
+    auto tryCxAbsDiff = [&]<class C>(C) -> bool {
+        using R = keel::vmath::RealOf<C>;
+        constexpr ValueType outVt = keel::IsSame<C, keel::c32> ? ValueType::SINGLE : ValueType::DOUBLE;
+        if (isFusibleCxArrayT<C>(A) && isFusibleCxArrayT<C>(B) && A.dims() == B.dims()) {
+            allocOrStealFused(out, A, outVt, mr, &B);
+            keel::vmath::fused_abs_diff_cx(A.data<C>(), B.data<C>(), out.dataMut<R>(), A.numel());
+            return true;
+        }
+        C csc;
+        if (isFusibleCxArrayT<C>(A) && asCxScalarT<C>(B, csc)) {   // |z - c|
+            allocOrStealFused(out, A, outVt, mr);
+            keel::vmath::fused_abs_diff_scalar_cx(A.data<C>(), csc, out.dataMut<R>(), A.numel());
+            return true;
+        }
+        if (isFusibleCxArrayT<C>(B) && asCxScalarT<C>(A, csc)) {   // |c - z| == |z - c|
+            allocOrStealFused(out, B, outVt, mr);
+            keel::vmath::fused_abs_diff_scalar_cx(B.data<C>(), csc, out.dataMut<R>(), B.numel());
+            return true;
+        }
+        return false;
+    };
+    return tryCxAbsDiff(keel::c64{}) || tryCxAbsDiff(keel::c32{});
 }
 
 

@@ -63,6 +63,29 @@ void parseCumDirNan(keel::ArrayRef<Value> opts, const char *fn,
     }
 }
 
+template <typename C>
+void propagateNanComplexT(C *o, const C *s, keel::usize inner, keel::usize L, keel::usize outer)
+{
+    using Real = decltype(C{}.real());
+    const Real qnan = keel::Limits<Real>::quiet_nan();
+    for (keel::usize oc = 0u; oc < outer; ++oc) {
+        for (keel::usize b = 0u; b < inner; ++b) {
+            const keel::usize base = oc * inner * L + b;
+            bool seenNaN = false;
+            C fill{qnan, qnan};
+            for (keel::usize k = 0u; k < L; ++k) {
+                const C z = s[base + k * inner];
+                if (!seenNaN && (keel::is_nan(z.real()) || keel::is_nan(z.imag()))) {
+                    seenNaN = true;
+                    fill = z;
+                }
+                if (seenNaN)
+                    o[base + k * inner] = fill;
+            }
+        }
+    }
+}
+
 void propagateNanFromSrc(Value &out, const Value &src, keel::i32 dim1Based)
 {
     const auto &dd = out.dims();
@@ -75,25 +98,12 @@ void propagateNanFromSrc(Value &out, const Value &src, keel::i32 dim1Based)
     const keel::usize L = dd.dim(dim1Based - 1);
     const keel::f64 qnan = keel::Limits<keel::f64>::quiet_nan();
 
-    if (out.isComplex() && src.isComplex()) {
-        keel::c64 *o = out.complexDataMut();
-        const keel::c64 *s = src.complexData();
-        for (keel::usize oc = 0u; oc < outer; ++oc) {
-            for (keel::usize b = 0u; b < inner; ++b) {
-                const keel::usize base = oc * inner * L + b;
-                bool seenNaN = false;
-                keel::c64 fill{qnan, qnan};
-                for (keel::usize k = 0u; k < L; ++k) {
-                    const keel::c64 z = s[base + k * inner];
-                    if (!seenNaN && (keel::is_nan(z.real()) || keel::is_nan(z.imag()))) {
-                        seenNaN = true;
-                        fill = z;
-                    }
-                    if (seenNaN)
-                        o[base + k * inner] = fill;
-                }
-            }
-        }
+    if (out.type() == ValueType::COMPLEX_SINGLE && src.type() == ValueType::COMPLEX_SINGLE) {
+        propagateNanComplexT<keel::c32>(out.complexSingleDataMut(), src.complexSingleData(), inner, L, outer);
+        return;
+    }
+    if (out.type() == ValueType::COMPLEX && src.type() == ValueType::COMPLEX) {
+        propagateNanComplexT<keel::c64>(out.complexDataMut(), src.complexData(), inner, L, outer);
         return;
     }
     if (out.type() != ValueType::DOUBLE) return;
@@ -134,7 +144,9 @@ Value computeCumExtremaIndices(const Value &x, keel::i32 effDim, bool reverse,
     const keel::usize O = ext.O;
 
     if (x.isComplex()) {
-        const keel::c64 *cd = x.complexData();
+        keel::ArenaTemp scratch = keel::get_scratch(mr);
+        const keel::ArrayRef<keel::c64> cxv = x.viewComplex(scratch);
+        const keel::c64 *cd = cxv.data();
         auto isCNaN = [](keel::c64 z) noexcept {
             return keel::is_nan(z.real()) || keel::is_nan(z.imag());
         };
