@@ -3,7 +3,9 @@
 // Pure declarative BuiltinEntry registration table for numkit::builtin strfun.
 
 #include "lang/lang_internal.hpp"
+#include <keel/arena.h>
 #include <numkit/value/datatypes.hpp>
+#include <numkit/value/text_format.hpp>
 #include <numkit/core/engine.hpp>
 #include <numkit/sys/bind.hpp>
 
@@ -11,7 +13,25 @@ namespace numkit::lang {
 
 namespace {
 
+void rt_sscanf(const Value &str,
+               const Value &fmt,
+               keel::ArrayRef<Value> opts,
+               keel::MutArrayRef<Value> outs,
+               keel::Allocator *mr)
+{
+    keel::ArenaTemp scratch = keel::get_scratch(mr);
+    keel::Array<Value> fullArgs(scratch.allocator());
+    fullArgs.reserve(2u + opts.size());
+    fullArgs.push_back(str);
+    fullArgs.push_back(fmt);
+    for (const auto &v : opts)
+        fullArgs.push_back(v);
+    numkit::sscanf(fullArgs.as_ref(), outs, mr);
+}
+
 static constexpr BuiltinEntry kStrfunBuiltins[] = {
+    sys::entry<"sprintf", &numkit::sprintfCall, 1u>(),
+    sys::entry<"sscanf", &rt_sscanf, 2u, 4u>(),
     sys::entry<"convertContainedStringsToChars", &lang::convertContainedStringsToChars>(),
     sys::entryN<"num2str", 1u, 2u, &lang::num2str>(),
     sys::entry<"int2str", &lang::int2str>(),

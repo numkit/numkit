@@ -18,8 +18,8 @@ option(NUMKIT_BUILD_TESTS "Build GoogleTest suite" ON)
 
 include(FetchContent)
 
-# ── Domain foundation modules (value, sys, math, linalg, ode, optim, dsp, io) ──
-foreach(_dom_mod value sys math linalg ode optim dsp io)
+# ── Domain foundation modules (value, sys, math, linalg, ode, optim, dsp, io, hdf5) ──
+foreach(_dom_mod value sys math linalg ode optim dsp io hdf5)
     if(NOT TARGET numkit_${_dom_mod})
         if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../${_dom_mod}/CMakeLists.txt")
             message(STATUS "Using local numkit/${_dom_mod} from ${CMAKE_CURRENT_SOURCE_DIR}/../${_dom_mod}")
@@ -109,6 +109,7 @@ target_link_libraries(numkit
         numkit_optim
         numkit_dsp
         numkit_io
+        numkit_hdf5
     PRIVATE
         numkit_pkg
 )

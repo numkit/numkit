@@ -1,6 +1,6 @@
 // modules/numkit/tests/gtest/hdf5_test.cpp
 //
-// End-to-end GoogleTest suite for high-level `h5*` and low-level `H5*` MATLAB APIs
+// End-to-end GoogleTest suite for high-level `h5*` and low-level `H5*` APIs
 // across both TreeWalker and Bytecode VM backends.
 
 #include "dual_engine_fixture.hpp"
@@ -10,15 +10,36 @@
 
 using namespace m_test;
 
+namespace {
+
+std::string tempH5Path(const char *fileName)
+{
+    auto tmpRes = keel::fs_temp_dir();
+    std::string dir = tmpRes.is_ok() ? std::string(tmpRes->as_ref()) : ".";
+    for (char &ch : dir) {
+        if (ch == '\\') ch = '/';
+    }
+    if (!dir.empty() && dir.back() != '/') dir.push_back('/');
+    dir.append(fileName);
+    return dir;
+}
+
+struct TempPathGuard {
+    std::string path;
+    explicit TempPathGuard(std::string p) : path(std::move(p)) { (void)keel::fs_remove(path.c_str()); }
+    ~TempPathGuard() { (void)keel::fs_remove(path.c_str()); }
+};
+
+} // namespace
+
 class Hdf5Test : public DualEngineTest {};
 
 TEST_P(Hdf5Test, HighLevelCreateWriteReadInfoDispAndAttributes)
 {
-    const char *path = "/tmp/numkit_m4_test.h5";
-    (void)keel::fs_remove(path);
+    TempPathGuard fGuard(tempH5Path("numkit_m4_test.h5"));
+    engine.setVariable("f", Value::fromString(fGuard.path.c_str()));
 
     eval(R"(
-        f = '/tmp/numkit_m4_test.h5';
         h5create(f, '/grp/sub/mat', [4, 6], 'Datatype', 'double', 'ChunkSize', [2, 3], ...
                  'Shuffle', true, 'Deflate', 6, 'Fletcher32', true, 'FillValue', -42.0);
         A = reshape(1:24, [4, 6]) * 0.5;
@@ -95,11 +116,10 @@ TEST_P(Hdf5Test, VirtualFilesystemCallbackStoreRoundtrip)
 
 TEST_P(Hdf5Test, LowLevelFileGroupDatasetHyperslabAndPointSelection)
 {
-    const char *path = "/tmp/numkit_m5_low1.h5";
-    (void)keel::fs_remove(path);
+    TempPathGuard fGuard(tempH5Path("numkit_m5_low1.h5"));
+    engine.setVariable("f", Value::fromString(fGuard.path.c_str()));
 
     eval(R"(
-        f = '/tmp/numkit_m5_low1.h5';
         [maj, minv, rel] = H5.get_libversion();
         has_deflate = H5Z.filter_avail('H5Z_FILTER_DEFLATE');
         unl = H5ML.get_constant_value('H5S_UNLIMITED');
@@ -173,11 +193,10 @@ TEST_P(Hdf5Test, LowLevelFileGroupDatasetHyperslabAndPointSelection)
 
 TEST_P(Hdf5Test, LowLevelCompoundEnumVlenArrayAndCommittedTypes)
 {
-    const char *path = "/tmp/numkit_m5_low2.h5";
-    (void)keel::fs_remove(path);
+    TempPathGuard fGuard(tempH5Path("numkit_m5_low2.h5"));
+    engine.setVariable("f", Value::fromString(fGuard.path.c_str()));
 
     eval(R"(
-        f = '/tmp/numkit_m5_low2.h5';
         fid = H5F.create(f, 'H5F_ACC_TRUNC', 'H5P_DEFAULT', 'H5P_DEFAULT');
 
         % 1. Compound datatype + commit + dataset roundtrip
@@ -258,11 +277,10 @@ TEST_P(Hdf5Test, LowLevelCompoundEnumVlenArrayAndCommittedTypes)
 
 TEST_P(Hdf5Test, LowLevelAttributesLinksReferencesAndDimensionScales)
 {
-    const char *path = "/tmp/numkit_m5_low3.h5";
-    (void)keel::fs_remove(path);
+    TempPathGuard fGuard(tempH5Path("numkit_m5_low3.h5"));
+    engine.setVariable("f", Value::fromString(fGuard.path.c_str()));
 
     eval(R"(
-        f = '/tmp/numkit_m5_low3.h5';
         fid = H5F.create(f, 'H5F_ACC_TRUNC', 'H5P_DEFAULT', 'H5P_DEFAULT');
 
         sp = H5S.create_simple(2, [3 4], []);
@@ -358,8 +376,8 @@ TEST_P(Hdf5Test, LowLevelAttributesLinksReferencesAndDimensionScales)
 
 TEST_P(Hdf5Test, MatV73SaveLoadRoundtripAppendAndVirtualFS)
 {
-    const char *path = "/tmp/numkit_m6_v73.mat";
-    (void)keel::fs_remove(path);
+    TempPathGuard mfGuard(tempH5Path("numkit_m6_v73.mat"));
+    engine.setVariable("mf", Value::fromString(mfGuard.path.c_str()));
 
     keel::HashMap<keel::String, keel::String> memFiles;
     auto cbfs = keel::make_unique<numkit::sys::CallbackFS>(
@@ -375,7 +393,6 @@ TEST_P(Hdf5Test, MatV73SaveLoadRoundtripAppendAndVirtualFS)
     engine.registerVirtualFS(keel::move(cbfs));
 
     eval(R"(
-        mf = '/tmp/numkit_m6_v73.mat';
         A  = reshape(1:60, [4, 5, 3]) * 0.25;
         Z  = [1+2i, -3+0.5i; 0-4i, 7+8i];
         L  = logical([1 0 1; 0 1 0]);
@@ -414,13 +431,13 @@ TEST_P(Hdf5Test, MatV73SaveLoadRoundtripAppendAndVirtualFS)
 
 TEST_P(Hdf5Test, LowLevelExtendedParityCopyVisitHyperslabAndPlists)
 {
-    const char *srcPath = "/tmp/numkit_parity_src.h5";
-    const char *dstPath = "/tmp/numkit_parity_dst.h5";
-    (void)keel::fs_remove(srcPath);
-    (void)keel::fs_remove(dstPath);
+    TempPathGuard srcGuard(tempH5Path("numkit_parity_src.h5"));
+    TempPathGuard dstGuard(tempH5Path("numkit_parity_dst.h5"));
+    engine.setVariable("p_src", Value::fromString(srcGuard.path.c_str()));
+    engine.setVariable("p_dst", Value::fromString(dstGuard.path.c_str()));
 
     eval(R"(
-        f1 = H5F.create('/tmp/numkit_parity_src.h5', 'H5F_ACC_TRUNC');
+        f1 = H5F.create(p_src, 'H5F_ACC_TRUNC');
         intent_rw = H5F.get_intent(f1);
         fspace0 = H5F.get_freespace(f1);
         mdc = H5F.get_mdc_config(f1);
@@ -502,7 +519,7 @@ TEST_P(Hdf5Test, LowLevelExtendedParityCopyVisitHyperslabAndPlists)
         H5T.close(tf);
 
         % Cross-file H5O.copy + H5L.visit + H5O.visit2
-        f2 = H5F.create('/tmp/numkit_parity_dst.h5', 'H5F_ACC_TRUNC');
+        f2 = H5F.create(p_dst, 'H5F_ACC_TRUNC');
         H5O.copy(f1, 'exp', f2, 'exp_copy', 'H5P_DEFAULT', 'H5P_DEFAULT');
         [~, lvisit_names] = H5L.visit(f2, 'H5_INDEX_NAME', 'H5_ITER_INC', ...
             @(g, nm, acc) deal(0, [acc, {nm}]), {});
@@ -510,7 +527,7 @@ TEST_P(Hdf5Test, LowLevelExtendedParityCopyVisitHyperslabAndPlists)
             @(g, nm, acc) deal(0, acc + 1), 0, 'H5O_INFO_ALL');
         copied_cmt = H5O.get_comment_by_name(f2, 'exp_copy');
         d_copied = H5O.open_by_idx(f2, 'exp_copy', 'H5_INDEX_NAME', 'H5_ITER_INC', 0);
-        copied_alpha = h5readatt('/tmp/numkit_parity_dst.h5', '/exp_copy/signal', 'alpha');
+        copied_alpha = h5readatt(p_dst, '/exp_copy/signal', 'alpha');
         copied_data = H5D.read(d_copied);
         H5D.close(d_copied);
 
@@ -569,18 +586,14 @@ TEST_P(Hdf5Test, LowLevelExtendedParityCopyVisitHyperslabAndPlists)
 
 TEST_P(Hdf5Test, HighAndLowLevelOverloadsMountCustomFilterAndTextEncoding)
 {
-    const char *p_high = "/tmp/numkit_overloads_high.h5";
-    const char *p_parent = "/tmp/numkit_mount_parent.h5";
-    const char *p_child = "/tmp/numkit_mount_child.h5";
-    (void)keel::fs_remove(p_high);
-    (void)keel::fs_remove(p_parent);
-    (void)keel::fs_remove(p_child);
+    TempPathGuard highGuard(tempH5Path("numkit_overloads_high.h5"));
+    TempPathGuard parentGuard(tempH5Path("numkit_mount_parent.h5"));
+    TempPathGuard childGuard(tempH5Path("numkit_mount_child.h5"));
+    engine.setVariable("f_high", Value::fromString(highGuard.path.c_str()));
+    engine.setVariable("f_parent", Value::fromString(parentGuard.path.c_str()));
+    engine.setVariable("f_child", Value::fromString(childGuard.path.c_str()));
 
     eval(R"(
-        f_high = '/tmp/numkit_overloads_high.h5';
-        f_parent = '/tmp/numkit_mount_parent.h5';
-        f_child = '/tmp/numkit_mount_child.h5';
-
         % 1. h5create with CustomFilterID (5 = N-bit), CustomFilterParameters (6 = ScaleOffset),
         %    SZIPEncodingMethod + SZIPPixelsPerBlock, and VLen string FillValue!
         h5create(f_high, '/nbit_dset', [4 4], 'Datatype', 'int32', 'ChunkSize', [2 2], 'CustomFilterID', 5);
@@ -676,10 +689,6 @@ TEST_P(Hdf5Test, HighAndLowLevelOverloadsMountCustomFilterAndTextEncoding)
     EXPECT_DOUBLE_EQ(evalScalar("sum(mnt_vals(:));"), 60.0);
     EXPECT_DOUBLE_EQ(evalScalar("sum(mnt_vals2(:));"), 60.0);
     EXPECT_DOUBLE_EQ(evalScalar("mnt_exists_after;"), 0.0);
-
-    (void)keel::fs_remove(p_high);
-    (void)keel::fs_remove(p_parent);
-    (void)keel::fs_remove(p_child);
 }
 
 INSTANTIATE_DUAL(Hdf5Test);

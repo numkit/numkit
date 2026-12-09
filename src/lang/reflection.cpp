@@ -12,7 +12,9 @@
 #include <keel/utf8.h>
 #include <numkit/core/engine.hpp>
 #include <numkit/core/types.hpp>
+#include <numkit/sys/crypto.hpp>
 #include <numkit/value/argcheck.hpp>
+#include <numkit/value/datatypes.hpp>
 #include <numkit/value/value.hpp>
 #include <numkit/value/object.hpp>
 #include <numkit/value/error.hpp>
@@ -22,60 +24,16 @@ namespace numkit::lang {
 
 namespace {
 
-keel::String makeValidIdStr(keel::StringRef raw)
-{
-    keel::usize a = 0, b = raw.size();
-    while (a < b && keel::is_ascii_space(raw[a])) ++a;
-    while (b > a && keel::is_ascii_space(raw[b - 1])) --b;
-    keel::String s;
-    s.reserve(b - a + 1);
-    for (keel::usize i = a; i < b; ++i) {
-        const keel::u8 ch = keel::as<keel::u8>(raw[i]);
-        if (keel::is_ascii_alnum(ch) || ch == '_')
-            s.push_back(keel::as<char>(ch));
-        else
-            s.push_back('_');
-    }
-    if (s.empty() || !keel::is_ascii_alpha(s[0])) {
-        keel::String prefixed;
-        prefixed.reserve(s.size() + 1);
-        prefixed.push_back('x');
-        prefixed.append(s.as_ref());
-        return prefixed;
-    }
-    return s;
-}
-
 void rt_makeValidName(keel::ArrayRef<Value> args, keel::usize nargout,
                       keel::MutArrayRef<Value> outs, CallContext &ctx)
 {
-    argcheck::checkNargin(args.size(), 1, 5, "makeValidName");
-    auto *mr = ctx.engine->allocator();
-    const Value &in = args[0];
-    bool modified = false;
-    auto convOne = [&](keel::StringRef sr) -> keel::String {
-        keel::String v = makeValidIdStr(sr);
-        if (v != sr) modified = true;
-        return v;
-    };
-    if (in.isChar()) {
-        outs[0] = Value::fromString(convOne(in.toString()), mr);
-    } else if (in.isString()) {
-        Value out = Value::stringArray(in.dims().rows(), in.dims().cols(), mr);
-        for (keel::usize i = 0; i < in.numel(); ++i)
-            out.stringElemSet(i, convOne(in.stringElem(i)));
-        outs[0] = keel::move(out);
-    } else if (in.isCell()) {
-        Value out = Value::cell(in.dims().rows(), in.dims().cols(), mr);
-        for (keel::usize i = 0; i < in.numel(); ++i)
-            out.cellAt(i) = Value::fromString(convOne(in.cellAt(i).toString()), mr);
-        outs[0] = keel::move(out);
-    } else {
-        throw Error("makeValidName: input must be a char vector, string array, or cell array of char vectors",
-                    0, 0, "makeValidName", "", "numkit:makeValidName:invalidInput");
-    }
-    if (nargout >= 2 && outs.size() >= 2)
-        outs[1] = Value::logicalScalar(modified, mr);
+    argcheck::checkNargin(args.size(), 1u, 5u, "makeValidName");
+    auto *mr = ctx.engine ? ctx.engine->allocator() : nullptr;
+    const keel::usize outCount = (nargout >= 2u && outs.size() >= 2u) ? 2u : 1u;
+    numkit::makeValidName(args[0],
+                          args.slice(1u, args.size() - 1u),
+                          keel::MutArrayRef<Value>(outs.data(), keel::min(outCount, outs.size())),
+                          mr);
 }
 
 Value metaConcat(keel::ArrayRef<Value> v, keel::Allocator *mr)
@@ -471,7 +429,10 @@ void registerReflectionRuntime(Engine &engine)
 
     for (const auto &entry : kReflectionFns)
         engine.registerFunction(entry.name, entry.fn);
+    engine.registerFunction("makeValidName", &rt_makeValidName);
+    engine.registerFunction("lang", "makeValidName", &rt_makeValidName);
     engine.registerFunction("matlab.lang", "makeValidName", &rt_makeValidName);
+    numkit::sys::registerCryptoBuiltins(engine);
 }
 
 } // namespace numkit::lang

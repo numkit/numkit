@@ -15,6 +15,7 @@
 #include <numkit/ode.hpp>
 #include <numkit/optim.hpp>
 #include <numkit/io.hpp>
+#include <numkit/hdf5.hpp>
 #include "vm/fused_rules_shared.hpp"
 
 namespace numkit {
@@ -142,6 +143,7 @@ void StandardLibrary::install(Engine &engine)
     numkit::ode::install(engine);
     numkit::optim::install(engine);
     numkit::io::install(engine);
+    numkit::hdf5::install(engine);
 
     // 3. Package manager CLI builtin
     pkg::install(engine);

@@ -7,5 +7,6 @@
 #include <numkit/math.hpp>
 #include <numkit/linalg.hpp>
 #include <numkit/io.hpp>
+#include <numkit/hdf5.hpp>
 #include <numkit/core/engine.hpp>
 #include <numkit/core/standard_engine.hpp>
