@@ -10,10 +10,10 @@
 #include <keel/thread_pool.h>
 #include "dual_engine_fixture.hpp"
 
+#include <keel/compress.h>
 #include <keel/linalg/blas3.h>
 #include <keel/random.h>
-#include <numkit/sys/deflate.hpp>
-#include <numkit/sys/rng.hpp>
+#include <numkit/math.hpp>
 #include <numkit/sys/process.hpp>
 
 #include <atomic>
@@ -233,7 +233,7 @@ TEST(Wave1OpsSafetyTest, RngCorruptStateAndWideUniformIntSafe)
     EXPECT_LT(r, 1.0);
 
     numkit::sys::RngContext ctx;
-    Value ri = numkit::sys::randi(ctx, INT64_MIN, INT64_MAX, 2, 4);
+    Value ri = numkit::math::randi(ctx, INT64_MIN, INT64_MAX, 2, 4);
     EXPECT_EQ(ri.numel(), 8u);
 }
 
@@ -280,9 +280,13 @@ TEST(Wave1SysAndMatSafetyTest, MalformedMatFilesAndDeflateCap)
     // 12c. Deflate output byte cap
     {
         std::vector<keel::u8> bigZeros(8192, 0);
-        auto compressed = numkit::sys::zlibCompress(bigZeros.data(), bigZeros.size(), 6);
-        EXPECT_THROW(numkit::sys::zlibDecompress(compressed.data(), compressed.size(), 0, 1024),
-                     numkit::Error);
+        auto compressed = keel::compress::zlib_compress(
+            keel::ByteRef(bigZeros.data(), bigZeros.size()), 6);
+        keel::compress::InflateOptions opts;
+        opts.max_output_bytes = 1024u;
+        auto res = keel::compress::zlib_decompress(compressed.as_ref(), opts);
+        EXPECT_FALSE(res.is_ok());
+        EXPECT_EQ(res.error().code, keel::ErrorCode::OutOfRange);
     }
 
     (void)keel::fs_remove_all(tmpDir);

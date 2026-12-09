@@ -15,7 +15,6 @@
 #include <numkit/value/error.hpp>
 #include <numkit/core/engine.hpp>
 #include <numkit/value/index.hpp>
-#include <numkit/sys/ops.hpp>
 #include "vm/vm_internal.hpp"
 
 namespace numkit {
@@ -86,8 +85,11 @@ void VM::execMulAddSubSlow(const Instruction &I, Value *R)
             R[I.a] = engine_.callMtimesAccumulate(R[I.a], isAdd, R[I.c], trA, R[I.e], trB, engine_.mr_);
         } else {
             Value prod = engine_.callMtimesTransposed(R[I.c], trA, R[I.e], trB, engine_.mr_);
-            R[I.a] = isAdd ? sys::plus(R[I.b], prod, engine_.mr_)
-                           : sys::minus(R[I.b], prod, engine_.mr_);
+            const char *opSym = isAdd ? "+" : "-";
+            const auto *opFn = engine_.binaryOps_.get(opSym);
+            if (!opFn)
+                throw Error(keel::format("No binary operator '{}' registered", opSym).as_ref());
+            R[I.a] = (*opFn)(R[I.b], prod);
         }
     } else {
         Value lhs = (trA == 1u) ? unarySlowPath(OpCode::TRANSPOSE, R[I.c])

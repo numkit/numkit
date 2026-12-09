@@ -5,15 +5,12 @@
 #include "lang/lang_internal.hpp"
 #include <numkit/core/lang.hpp>
 #include <numkit/core/engine.hpp>
-#include <numkit/sys/containers.hpp>
-#include <numkit/sys/crypto.hpp>
 
 namespace numkit::lang {
 
 void install(Engine &engine)
 {
-    numkit::sys::registerContainerBuiltins(engine);
-    numkit::sys::registerCryptoBuiltins(engine);
+    registerContainerBuiltins(engine);
 
     registerEvalFamily(engine);
     registerWorkspaceRuntime(engine);

@@ -9,11 +9,13 @@
 
 namespace numkit {
 class Engine;
+class PluginContext;
 } // namespace numkit
 
 namespace numkit::lang {
 
 // ── Per-cluster installers implemented across src/lang/*.cpp ───────────────
+void registerContainerBuiltins(PluginContext &ctx); // containers_builtins.cpp
 void registerEvalFamily(Engine &engine);          // eval.cpp
 void registerWorkspaceRuntime(Engine &engine);    // workspace.cpp
 void registerFunctionHandles(Engine &engine);     // function_handles.cpp

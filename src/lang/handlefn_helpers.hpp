@@ -15,7 +15,6 @@
 #include <keel/ref.h>
 #include <keel/string.h>
 #include <keel/utf8.h>
-#include <numkit/sys/datafun.hpp>   // sys::sum / sys::prod / sys::mean
 #include <numkit/core/engine.hpp>
 #include <numkit/core/types.hpp>
 #include <numkit/value/value.hpp>
@@ -30,8 +29,6 @@ enum class BuiltinFn {
     // type predicates
     IsNumeric, IsChar, IsLogical, IsCell, IsStruct, IsReal,
     IsNan, IsInf, IsFinite,
-    // numeric reductions
-    Sum, Prod, Mean,
     // text
     ClassName,
 };
@@ -64,9 +61,6 @@ inline bool tryParseBuiltinHandle(const Value &h, BuiltinFn &out, const char *fn
     if (s.equals_ignore_ascii_case("isnan"))     { out = BuiltinFn::IsNan;     return true; }
     if (s.equals_ignore_ascii_case("isinf"))     { out = BuiltinFn::IsInf;     return true; }
     if (s.equals_ignore_ascii_case("isfinite"))  { out = BuiltinFn::IsFinite;  return true; }
-    if (s.equals_ignore_ascii_case("sum"))       { out = BuiltinFn::Sum;       return true; }
-    if (s.equals_ignore_ascii_case("prod"))      { out = BuiltinFn::Prod;      return true; }
-    if (s.equals_ignore_ascii_case("mean"))      { out = BuiltinFn::Mean;      return true; }
     if (s.equals_ignore_ascii_case("class"))     { out = BuiltinFn::ClassName; return true; }
     return false;
 }
@@ -129,9 +123,6 @@ inline Value applyBuiltin(keel::Allocator *mr, BuiltinFn f, const Value &v,
                          0, 0, fn, "", keel::format("numkit:{}:notScalar", fn));
         return Value::logicalScalar(keel::is_finite(v.toScalar()), mr);
     }
-    case BuiltinFn::Sum:  return ::numkit::sys::sum(v, mr);
-    case BuiltinFn::Prod: return ::numkit::sys::prod(v, mr);
-    case BuiltinFn::Mean: return ::numkit::sys::mean(v, mr);
     case BuiltinFn::ClassName:
         return Value::fromString(classNameOf(v), mr);
     }

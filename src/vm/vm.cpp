@@ -18,7 +18,6 @@
 #include <numkit/value/error.hpp>
 #include <numkit/core/engine.hpp>
 #include <numkit/value/index.hpp>
-#include <numkit/sys/ops.hpp>
 
 #include "vm/vm_internal.hpp"
 

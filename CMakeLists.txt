@@ -24,6 +24,7 @@ foreach(_keel_pair
     "KEEL_REGEX:regex"
     "KEEL_LINALG:linalg"
     "KEEL_VMATH:vmath"
+    "KEEL_CRYPTO:crypto"
 )
     string(REPLACE ":" ";" _keel_parts "${_keel_pair}")
     list(GET _keel_parts 0 _keel_var)
@@ -79,6 +80,18 @@ endif()
 if(NOT TARGET keel::linalg)
     FetchContent_Declare(keel_linalg GIT_REPOSITORY https://github.com/keelcpp/linalg.git GIT_TAG main)
     FetchContent_MakeAvailable(keel_linalg)
+endif()
+
+if(NOT TARGET keel::crypto)
+    find_package(keel_crypto QUIET CONFIG)
+    if(TARGET keel::keel_crypto AND NOT TARGET keel::crypto)
+        add_library(keel::crypto ALIAS keel::keel_crypto)
+    endif()
+endif()
+if(NOT TARGET keel::crypto)
+    set(KEEL_CRYPTO_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+    FetchContent_Declare(keel_crypto GIT_REPOSITORY https://github.com/keelcpp/crypto.git GIT_TAG main)
+    FetchContent_MakeAvailable(keel_crypto)
 endif()
 
 # ── Pure Engine & Language Runtime: numkit_engine ─────────────────────────
@@ -152,6 +165,7 @@ target_link_libraries(numkit
         keel::keel
         keel::vmath
         keel::linalg
+        keel::crypto
 )
 
 # ── Shared C-ABI Library: numkit_c ────────────────────────────────────────

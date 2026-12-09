@@ -26,9 +26,12 @@ namespace fusion {
 void install(Engine &engine);
 } // namespace fusion
 
+void registerCryptoBuiltins(PluginContext &ctx);
+
 void StandardLibrary::install(Engine &engine)
 {
     lang::install(engine);
+    registerCryptoBuiltins(engine);
     numkit::str::install(engine);
     numkit::time::install(engine);
     numkit::table::install(engine);

@@ -23,7 +23,6 @@
 #include "vm/vm.hpp"
 #include <numkit/core/plugin_loader.hpp>
 #include <numkit/sys/env.hpp>
-#include <numkit/sys/ops.hpp>
 #include "engine/engine_internal.hpp"
 
 namespace numkit {
@@ -64,27 +63,6 @@ Engine::Engine(keel::Allocator *mr)
 
     reinstallConstants();
     registerVirtualFS(keel::make_unique<NativeFS>());
-
-    // Pre-populate L0 elementwise operators; linalg::install adds matrix operators and GEMM fast paths.
-    registerBinaryOpFn("+", &sys::plus);
-    registerBinaryOpFn("-", &sys::minus);
-    registerBinaryOpFn(".*", &sys::times);
-    registerBinaryOpFn("./", &sys::rdivide);
-    registerBinaryOpFn(".\\", &sys::ldivide);
-    registerBinaryOpFn(".^", &sys::elementPower);
-    registerBinaryOpFn("==", &sys::eq);
-    registerBinaryOpFn("~=", &sys::ne);
-    registerBinaryOpFn("<", &sys::lt);
-    registerBinaryOpFn(">", &sys::gt);
-    registerBinaryOpFn("<=", &sys::le);
-    registerBinaryOpFn(">=", &sys::ge);
-    registerBinaryOpFn("&", &sys::logical_and);
-    registerBinaryOpFn("|", &sys::logical_or);
-    registerUnaryOpFn("-", &sys::uminus);
-    registerUnaryOpFn("+", &sys::uplus);
-    registerUnaryOpFn("~", &sys::logical_not);
-    registerUnaryOpFn("'", &sys::ctranspose);
-    registerUnaryOpFn(".'", &sys::transposeNC);
 
     // Element-wise fusion default: on unless NUMKIT_FUSE=0 (kill switch). No
     // effect until the standard library registers rules (see fusionEnabled()).
