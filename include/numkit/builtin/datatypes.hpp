@@ -58,61 +58,61 @@ namespace numkit::builtin {
 /// @param x Input array or scalar.
 /// @param mr Memory resource.
 /// @return Double-precision array.
-[[nodiscard]] Value toDouble(const Value &x, keel::Allocator *mr = nullptr);
+[[nodiscard]] Value toDouble(const Value &x = Value{}, keel::Allocator *mr = nullptr);
 
 /// @brief Converts input array to single-precision floating point (`single(x)`).
 /// @param x Input array or scalar.
 /// @param mr Memory resource.
 /// @return Single-precision array.
-[[nodiscard]] Value single(const Value &x, keel::Allocator *mr = nullptr);
+[[nodiscard]] Value single(const Value &x = Value{}, keel::Allocator *mr = nullptr);
 
 /// @brief Converts input array to 8-bit signed integer (`int8(x)`).
 /// @param x Input array.
 /// @param mr Memory resource.
 /// @return 8-bit signed integer array.
-[[nodiscard]] Value int8(const Value &x, keel::Allocator *mr = nullptr);
+[[nodiscard]] Value int8(const Value &x = Value{}, keel::Allocator *mr = nullptr);
 
 /// @brief Converts input array to 16-bit signed integer (`int16(x)`).
 /// @param x Input array.
 /// @param mr Memory resource.
 /// @return 16-bit signed integer array.
-[[nodiscard]] Value int16(const Value &x, keel::Allocator *mr = nullptr);
+[[nodiscard]] Value int16(const Value &x = Value{}, keel::Allocator *mr = nullptr);
 
 /// @brief Converts input array to 32-bit signed integer (`int32(x)`).
 /// @param x Input array.
 /// @param mr Memory resource.
 /// @return 32-bit signed integer array.
-[[nodiscard]] Value int32(const Value &x, keel::Allocator *mr = nullptr);
+[[nodiscard]] Value int32(const Value &x = Value{}, keel::Allocator *mr = nullptr);
 
 /// @brief Converts input array to 64-bit signed integer (`int64(x)`).
 /// @param x Input array.
 /// @param mr Memory resource.
 /// @return 64-bit signed integer array.
-[[nodiscard]] Value int64(const Value &x, keel::Allocator *mr = nullptr);
+[[nodiscard]] Value int64(const Value &x = Value{}, keel::Allocator *mr = nullptr);
 
 /// @brief Converts input array to 8-bit unsigned integer (`uint8(x)`).
 /// @param x Input array.
 /// @param mr Memory resource.
 /// @return 8-bit unsigned integer array.
-[[nodiscard]] Value uint8(const Value &x, keel::Allocator *mr = nullptr);
+[[nodiscard]] Value uint8(const Value &x = Value{}, keel::Allocator *mr = nullptr);
 
 /// @brief Converts input array to 16-bit unsigned integer (`uint16(x)`).
 /// @param x Input array.
 /// @param mr Memory resource.
 /// @return 16-bit unsigned integer array.
-[[nodiscard]] Value uint16(const Value &x, keel::Allocator *mr = nullptr);
+[[nodiscard]] Value uint16(const Value &x = Value{}, keel::Allocator *mr = nullptr);
 
 /// @brief Converts input array to 32-bit unsigned integer (`uint32(x)`).
 /// @param x Input array.
 /// @param mr Memory resource.
 /// @return 32-bit unsigned integer array.
-[[nodiscard]] Value uint32(const Value &x, keel::Allocator *mr = nullptr);
+[[nodiscard]] Value uint32(const Value &x = Value{}, keel::Allocator *mr = nullptr);
 
 /// @brief Converts input array to 64-bit unsigned integer (`uint64(x)`).
 /// @param x Input array.
 /// @param mr Memory resource.
 /// @return 64-bit unsigned integer array.
-[[nodiscard]] Value uint64(const Value &x, keel::Allocator *mr = nullptr);
+[[nodiscard]] Value uint64(const Value &x = Value{}, keel::Allocator *mr = nullptr);
 
 /// @brief Converts input array to logical boolean array (`logical(x)`).
 /// @param x Input array.
@@ -283,6 +283,12 @@ namespace numkit::builtin {
 /// @return Logical scalar.
 [[nodiscard]] Value issorted(const Value &x, const Value &mode = Value::Empty, keel::Allocator *mr = nullptr);
 
+/// @brief Determines if matrix rows are sorted in ascending lexicographical order (`issortedrows(x)`).
+/// @param x Input 2-D array.
+/// @param mr Memory resource.
+/// @return Logical scalar.
+[[nodiscard]] Value issortedrows(const Value &x, keel::Allocator *mr = nullptr);
+
 /// @brief Determines if arrays are strictly identical in type, shape, and values (`isequal(a, b)`).
 /// @param a First value.
 /// @param b Second value.
@@ -291,6 +297,13 @@ namespace numkit::builtin {
 /// @see isequaln
 [[nodiscard]] Value isequal(const Value &a, const Value &b, keel::Allocator *mr = nullptr);
 
+/// @brief Determines if all input arrays are strictly identical (`isequal(a, b, ...)`).
+/// @param args Input array list (at least 2 elements).
+/// @param mr Memory resource.
+/// @return Logical scalar (NaNs are treated as not equal).
+/// @see isequaln
+[[nodiscard]] Value isequal(keel::ArrayRef<Value> args, keel::Allocator *mr = nullptr);
+
 /// @brief Determines if arrays are equal, treating NaNs as equal (`isequaln(a, b)`).
 /// @param a First value.
 /// @param b Second value.
@@ -298,6 +311,13 @@ namespace numkit::builtin {
 /// @return Logical scalar (NaNs in matching positions are treated as equal).
 /// @see isequal
 [[nodiscard]] Value isequaln(const Value &a, const Value &b, keel::Allocator *mr = nullptr);
+
+/// @brief Determines if all input arrays are equal, treating NaNs as equal (`isequaln(a, b, ...)`).
+/// @param args Input array list (at least 2 elements).
+/// @param mr Memory resource.
+/// @return Logical scalar (NaNs in matching positions are treated as equal).
+/// @see isequal
+[[nodiscard]] Value isequaln(keel::ArrayRef<Value> args, keel::Allocator *mr = nullptr);
 
 /// @brief Tests deep structural and numerical equality of two values.
 /// @param a First value.
@@ -315,6 +335,14 @@ namespace numkit::builtin {
 /// @param mr Memory resource.
 /// @return Casted array.
 [[nodiscard]] Value cast(const Value &v, keel::StringRef targetType, keel::Allocator *mr = nullptr);
+
+/// @brief Casts input array to target class name or matching prototype (`cast(v, targetOrLike, [proto])`).
+/// @param v Input array.
+/// @param targetOrLike Target class name text or `'like'`.
+/// @param proto Prototype array when \p targetOrLike is `'like'`.
+/// @param mr Memory resource.
+/// @return Casted array.
+[[nodiscard]] Value cast(const Value &v, const Value &targetOrLike, const Value &proto = Value{}, keel::Allocator *mr = nullptr);
 
 /// @brief Replaces specified indicator values with standard missing values (`standardizeMissing(x, indicator)`).
 /// @param x Input array.
@@ -353,6 +381,13 @@ namespace numkit::builtin {
 /// @param mr Memory resource.
 /// @return Typecasted array.
 [[nodiscard]] Value typecast(const Value &x, keel::StringRef datatype, keel::Allocator *mr = nullptr);
+
+/// @brief Reinterprets binary data between datatypes without changing underlying bytes (`typecast(x, datatype)`).
+/// @param x Input numeric array.
+/// @param datatype Target data type name as text Value.
+/// @param mr Memory resource.
+/// @return Typecasted array.
+[[nodiscard]] Value typecast(const Value &x, const Value &datatype, keel::Allocator *mr = nullptr);
 
 /// @brief True if all elements are finite numbers (`allfinite(x)`).
 /// @param x Input array.
@@ -449,6 +484,18 @@ namespace numkit::builtin {
 /// @param mr Memory resource.
 /// @return Maximum consecutive float integer.
 [[nodiscard]] Value flintmax(const Value &t, keel::Allocator *mr = nullptr);
+
+/// @brief Validates class, shape, size, and element attributes of an array (`validateattributes(...)`).
+/// @param val Input value to validate.
+/// @param classes Allowed class names (cell array of char vectors or string array; empty allows any).
+/// @param attrs Attribute names and paired attribute values (cell array or string array; empty skips).
+/// @param arg4 Optional function name (`char`/`string`), argument index (when 4 args), or empty.
+/// @param arg5 Optional variable name (`char`/`string`) or empty.
+/// @param arg6 Optional positive integer scalar argument index.
+/// @param mr Memory resource for temporary scratch allocations.
+void validateattributes(const Value &val, const Value &classes, const Value &attrs,
+                        const Value &arg4 = Value{}, const Value &arg5 = Value{},
+                        const Value &arg6 = Value{}, keel::Allocator *mr = nullptr);
 
 
 /// @}

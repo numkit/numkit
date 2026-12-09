@@ -225,3 +225,90 @@ TEST(OpsCoreApiTest, EqualityTopkrowsFindManipAndMatpow)
     EXPECT_NEAR(rec(0, 0), 2.0, 1e-12);
     EXPECT_NEAR(rec(0, 1), 1.0, 1e-12);
 }
+
+TEST(OpsCoreApiTest, PromotedValueApisAcrossAllBuiltinDomains)
+{
+    // ops / elfun / matfun
+    EXPECT_DOUBLE_EQ(nb::bitshift(Value::scalar(3.0), Value::scalar(2.0)).toScalar(), 12.0);
+    EXPECT_DOUBLE_EQ(nb::bitget(nb::bitset(Value::scalar(0.0), Value::scalar(3.0)), Value::scalar(3.0)).toScalar(), 1.0);
+    EXPECT_NEAR(nb::round(Value::scalar(3.14159), Value::scalar(2.0)).toScalar(), 3.14, 1e-12);
+
+    Value log2Outs[2];
+    nb::log2(Value::scalar(12.0), keel::MutArrayRef<Value>(log2Outs, 2u));
+    EXPECT_NEAR(log2Outs[0].toScalar(), 0.75, 1e-12);
+    EXPECT_DOUBLE_EQ(log2Outs[1].toScalar(), 4.0);
+
+    Value polOuts[2];
+    nb::pol2cart(Value::scalar(0.0), Value::scalar(5.0), Value(), keel::MutArrayRef<Value>(polOuts, 2u));
+    EXPECT_NEAR(polOuts[0].toScalar(), 5.0, 1e-12);
+    EXPECT_NEAR(polOuts[1].toScalar(), 0.0, 1e-12);
+    EXPECT_DOUBLE_EQ(nb::idivide(nb::int32(Value::scalar(7.0)), Value::scalar(2.0), Value::fromString("round")).toScalar(), 4.0);
+
+    // datafun option-aware & RNG
+    const Value vecNan = makeRowVec({1.0, keel::Limits<double>::quiet_nan(), 4.0, 2.0});
+    const Value omitOpts[1] = {Value::fromString("omitnan")};
+    EXPECT_DOUBLE_EQ(nb::sum(vecNan, keel::ArrayRef<Value>(omitOpts, 1u)).toScalar(), 7.0);
+
+    Value maxOuts[2];
+    nb::max(vecNan, keel::ArrayRef<Value>(omitOpts, 1u), keel::MutArrayRef<Value>(maxOuts, 2u));
+    EXPECT_DOUBLE_EQ(maxOuts[0].toScalar(), 4.0);
+    EXPECT_DOUBLE_EQ(maxOuts[1].toScalar(), 3.0);
+
+    const Value seq = makeRowVec({1.0, 2.0, 4.0});
+    EXPECT_DOUBLE_EQ(nb::cumsum(seq, keel::ArrayRef<Value>{})(2), 7.0);
+    EXPECT_DOUBLE_EQ(nb::diff(seq, keel::ArrayRef<Value>{})(1), 2.0);
+
+    ns::RngContext rngCtx;
+    const Value seedArg[1] = {Value::scalar(123.0)};
+    Value rngOut[1];
+    nb::rng(keel::ArrayRef<Value>(seedArg, 1u), &rngCtx, keel::MutArrayRef<Value>(rngOut, 1u));
+    const Value szArgs[2] = {Value::scalar(2.0), Value::scalar(3.0)};
+    const Value rMat = nb::rand(keel::ArrayRef<Value>(szArgs, 2u), &rngCtx);
+    EXPECT_EQ(rMat.dims().rows(), 2u);
+    EXPECT_EQ(rMat.dims().cols(), 3u);
+
+    // elmat
+    const Value zeroArgs[4] = {Value::scalar(2.0), Value::scalar(2.0), Value::fromString("like"), Value::scalar(1.0)};
+    const Value zMat = nb::zeros(keel::ArrayRef<Value>(zeroArgs, 4u));
+    EXPECT_EQ(zMat.type(), ValueType::DOUBLE);
+    EXPECT_EQ(zMat.numel(), 4u);
+
+    const Value rep = nb::repmat(makeRowVec({5.0, 6.0}), Value::scalar(2.0), keel::ArrayRef<Value>{});
+    EXPECT_EQ(rep.dims().rows(), 2u);
+    EXPECT_EQ(rep.dims().cols(), 4u);
+
+    Value sortOuts[2];
+    nb::sort(makeRowVec({3.0, 1.0, 2.0}), keel::ArrayRef<Value>{}, keel::MutArrayRef<Value>(sortOuts, 2u));
+    EXPECT_DOUBLE_EQ(sortOuts[0](0), 1.0);
+    EXPECT_DOUBLE_EQ(sortOuts[1](0), 2.0);
+
+    // datatypes & strfun
+    const Value castRes = nb::cast(Value::scalar(3.9), Value::fromString("int32"));
+    EXPECT_EQ(castRes.type(), ValueType::INT32);
+    EXPECT_DOUBLE_EQ(castRes.toScalar(), 4.0);
+
+    const Value tc = nb::typecast(castRes, Value::fromString("uint8"));
+    EXPECT_EQ(tc.type(), ValueType::UINT8);
+    EXPECT_EQ(tc.numel(), 4u);
+
+    const Value nanArr = makeRowVec({1.0, keel::Limits<double>::quiet_nan()});
+    const Value eqArgs[2] = {nanArr, nanArr};
+    EXPECT_FALSE(nb::isequal(keel::ArrayRef<Value>(eqArgs, 2u)).toBool());
+    EXPECT_TRUE(nb::isequaln(keel::ArrayRef<Value>(eqArgs, 2u)).toBool());
+
+    const Value spArgs2[3] = {Value::fromString("%d-%s"), Value::scalar(7.0), Value::fromString("ok")};
+    EXPECT_EQ(nb::sprintfCall(keel::ArrayRef<Value>(spArgs2, 3u)).toString(), "7-ok");
+
+    Value scanOuts[2];
+    const Value scanOpts[2] = {Value::fromString("10 20 30"), Value::fromString("%f")};
+    nb::sscanf(keel::ArrayRef<Value>(scanOpts, 2u), keel::MutArrayRef<Value>(scanOuts, 2u));
+    EXPECT_EQ(scanOuts[0].numel(), 3u);
+    EXPECT_DOUBLE_EQ(scanOuts[1].toScalar(), 3.0);
+
+    Value rxOut[1];
+    nb::regexp(Value::fromString("abc123def"), Value::fromString("[0-9]+"),
+               keel::ArrayRef<Value>{}, keel::MutArrayRef<Value>(rxOut, 1u));
+    EXPECT_DOUBLE_EQ(rxOut[0].toScalar(), 4.0);
+
+    EXPECT_EQ(nb::num2str(Value::scalar(42.0)).toString(), "42");
+}

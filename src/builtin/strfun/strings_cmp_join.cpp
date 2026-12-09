@@ -20,6 +20,7 @@
 #include <numkit/builtin/strfun.hpp>
 #include <numkit/builtin/iofun.hpp>
 
+#include <numkit/value/argcheck.hpp>
 #include <numkit/value/value.hpp>
 #include <numkit/value/error.hpp>
 
@@ -400,5 +401,85 @@ Value strjoin(const Value &c, const Value &delim, keel::Allocator *mr)
     return Value::fromString(out, mr);
 }
 
+Value strncmp(const Value &s1, const Value &s2, const Value &n, keel::Allocator *mr)
+{
+    return strncmp(s1, s2, argcheck::roundLength(n, 3, "n", "strncmp"), mr);
+}
+
+Value strncmpi(const Value &s1, const Value &s2, const Value &n, keel::Allocator *mr)
+{
+    return strncmpi(s1, s2, argcheck::roundLength(n, 3, "n", "strncmpi"), mr);
+}
+
+Value blanks(const Value &n, keel::Allocator *mr)
+{
+    return blanks(argcheck::arrayDim(n, "blanks"), mr);
+}
+
+Value strmatch(const Value &patVal, const Value &arr, const Value &mode, keel::Allocator *mr)
+{
+    keel::String pat = patVal.toString();
+    bool exact = (mode.isText() && mode.toString() == "exact");
+    keel::Array<keel::f64> hits(mr);
+    if (arr.isCell() || arr.isString()) {
+        for (keel::usize i = 0; i < arr.numel(); ++i) {
+            keel::String s = arr.isCell() ? arr.cellAt(i).toString() : arr.stringElem(i);
+            bool m = exact ? (s == pat) : s.as_ref().starts_with(pat);
+            if (m) hits.push_back(keel::as<keel::f64>(i + 1));
+        }
+    } else if (arr.isChar()) {
+        keel::usize R = arr.dims().rows(), C = arr.dims().cols();
+        for (keel::usize r = 0; r < R; ++r) {
+            keel::String s(mr);
+            s.reserve(C);
+            for (keel::usize c = 0; c < C; ++c)
+                s.push_back(keel::as<char>(arr.charData()[c * R + r]));
+            while (exact && !s.empty() && s.back() == ' ') s.pop_back();
+            bool m = exact ? (s == pat) : s.as_ref().starts_with(pat);
+            if (m) hits.push_back(keel::as<keel::f64>(r + 1));
+        }
+    }
+    if (hits.empty())
+        return Value::matrix(0, 0, ValueType::DOUBLE, mr);
+    auto out = Value::matrix(hits.size(), 1, ValueType::DOUBLE, mr);
+    for (keel::usize i = 0; i < hits.size(); ++i) out.doubleDataMut()[i] = hits[i];
+    return out;
+}
+
+void strsplit(const Value &s, keel::ArrayRef<Value> opts,
+              keel::MutArrayRef<Value> outs, keel::Allocator *mr)
+{
+    keel::ArenaTemp scratch = keel::get_scratch(mr);
+    keel::Array<keel::String> delims(scratch.allocator());
+    bool collapse = true;
+    keel::usize optStart = 0;
+    if (!opts.empty()) {
+        appendDelims(opts[0], delims);
+        optStart = 1;
+    } else {
+        appendDefaultWhitespace(delims);
+    }
+    for (keel::usize k = optStart; k + 1 < opts.size(); k += 2) {
+        keel::String name = opts[k].toString();
+        name.to_ascii_lower_in_place();
+        if (name == "collapsedelimiters")
+            collapse = !opts[k + 1].isEmpty() && opts[k + 1].toScalar() != 0.0;
+    }
+    if (outs.size() >= 2) {
+        keel::Array<keel::String> matched(scratch.allocator());
+        outs[0] = strsplitImpl(s.toString(), delims, collapse, mr, &matched);
+        auto mc = Value::cell(1, matched.size(), mr);
+        for (keel::usize k = 0; k < matched.size(); ++k)
+            mc.cellAt(k) = Value::fromString(matched[k], mr);
+        outs[1] = mc;
+    } else if (!outs.empty()) {
+        outs[0] = strsplitImpl(s.toString(), delims, collapse, mr);
+    }
+}
+
+Value findstr(const Value &s1, const Value &s2, keel::Allocator *mr)
+{
+    return (s1.numel() < s2.numel()) ? strfind(s2, s1, mr) : strfind(s1, s2, mr);
+}
 
 } // namespace numkit::builtin

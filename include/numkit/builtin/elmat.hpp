@@ -10,6 +10,13 @@
 #include <keel/tuple.h>
 #include <numkit/value/value.hpp>
 
+namespace numkit {
+class PluginContext;
+namespace sys {
+class RngContext;
+} // namespace sys
+} // namespace numkit
+
 namespace numkit::builtin {
 
 /// @addtogroup group_ops
@@ -710,12 +717,6 @@ keel::Tuple<Value, Value> sortrows(const Value &x, keel::ArrayRef<keel::i32> col
 /// @return Logical true if array is sorted.
 [[nodiscard]] Value issorted(const Value &x, keel::i32 dim = 0, bool descend = false, keel::Allocator *mr = nullptr);
 
-/// @brief Tests if rows of 2-D matrix are sorted in ascending order (`issortedrows(x)`).
-/// @param x Input matrix.
-/// @param mr Memory resource.
-/// @return Logical true if rows are sorted.
-[[nodiscard]] Value issortedrows(const Value &x, keel::Allocator *mr = nullptr);
-
 /// @brief Tests if rows of 2-D matrix are sorted based on columns and directions (`issortedrows(x, cols, desc)`).
 /// @param x Input matrix.
 /// @param cols Column indices.
@@ -814,6 +815,64 @@ template <keel::usize N> requires (N >= 1u && N <= 3u)
 /// @return Logical array where true indicates either `a` or `b` is nonzero, but not both.
 [[nodiscard]] Value xorOf(const Value &a, const Value &b, keel::Allocator *mr = nullptr);
 
+// ── Value-Level Builtin Entrypoints ─────────────────────────────────────────
+
+[[nodiscard]] Value zeros(keel::ArrayRef<Value> args, keel::Allocator *mr = nullptr);
+[[nodiscard]] Value ones(keel::ArrayRef<Value> args, keel::Allocator *mr = nullptr);
+[[nodiscard]] Value eye(keel::ArrayRef<Value> args, keel::Allocator *mr = nullptr);
+[[nodiscard]] Value trueArray(keel::ArrayRef<Value> args, keel::Allocator *mr = nullptr);
+[[nodiscard]] Value falseArray(keel::ArrayRef<Value> args, keel::Allocator *mr = nullptr);
+[[nodiscard]] Value nanArray(keel::ArrayRef<Value> args, keel::Allocator *mr = nullptr);
+[[nodiscard]] Value infArray(keel::ArrayRef<Value> args, keel::Allocator *mr = nullptr);
+[[nodiscard]] Value rands(keel::ArrayRef<Value> opts, sys::RngContext *rng, keel::Allocator *mr = nullptr);
+[[nodiscard]] Value colon(keel::ArrayRef<Value> args, keel::Allocator *mr = nullptr);
+[[nodiscard]] Value sparse(keel::ArrayRef<Value> args, keel::Allocator *mr = nullptr);
+void spdiags(keel::ArrayRef<Value> args, keel::MutArrayRef<Value> outs, keel::Allocator *mr = nullptr);
+[[nodiscard]] Value ichol(const Value &A, const Value &opts = Value(), keel::Allocator *mr = nullptr);
+[[nodiscard]] Value magic(const Value &n, keel::Allocator *mr = nullptr);
+[[nodiscard]] Value pascalMatrix(const Value &n, keel::Allocator *mr = nullptr);
+[[nodiscard]] Value hilb(const Value &n, keel::Allocator *mr = nullptr);
+[[nodiscard]] Value invhilb(const Value &n, keel::Allocator *mr = nullptr);
+[[nodiscard]] Value wilkinson(const Value &n, keel::Allocator *mr = nullptr);
+[[nodiscard]] Value hadamard(const Value &n, keel::Allocator *mr = nullptr);
+void topkrows(const Value &x, const Value &k, keel::ArrayRef<Value> opts, keel::MutArrayRef<Value> outs, keel::Allocator *mr = nullptr);
+void size(const Value &x, const Value &dim, keel::MutArrayRef<Value> outs, keel::Allocator *mr = nullptr);
+
+[[nodiscard]] Value repmat(const Value &x, const Value &reps, keel::ArrayRef<Value> extraReps, keel::Allocator *mr = nullptr);
+[[nodiscard]] Value rot90(const Value &x, const Value &k, keel::Allocator *mr = nullptr);
+[[nodiscard]] Value circshift(const Value &x, const Value &k, const Value &dim, keel::Allocator *mr = nullptr);
+[[nodiscard]] Value tril(const Value &x, const Value &k, keel::Allocator *mr = nullptr);
+[[nodiscard]] Value triu(const Value &x, const Value &k, keel::Allocator *mr = nullptr);
+[[nodiscard]] Value flip(const Value &x, const Value &dim, keel::Allocator *mr = nullptr);
+[[nodiscard]] Value paddata(const Value &x, const Value &len, keel::ArrayRef<Value> opts, keel::Allocator *mr = nullptr);
+[[nodiscard]] Value trimdata(const Value &x, const Value &len, keel::ArrayRef<Value> opts, keel::Allocator *mr = nullptr);
+[[nodiscard]] Value resize(const Value &x, const Value &len, keel::ArrayRef<Value> opts, keel::Allocator *mr = nullptr);
+void ind2sub(const Value &siz, const Value &ind, keel::MutArrayRef<Value> outs, keel::Allocator *mr = nullptr);
+[[nodiscard]] Value head(const Value &x, const Value &k, keel::Allocator *mr = nullptr);
+[[nodiscard]] Value tail(const Value &x, const Value &k, keel::Allocator *mr = nullptr);
+[[nodiscard]] Value bsxfun(const Value &fn, const Value &a, const Value &b, PluginContext *pctx, keel::Allocator *mr = nullptr);
+
+[[nodiscard]] Value permute(const Value &x, const Value &order, keel::Allocator *mr = nullptr);
+[[nodiscard]] Value ipermute(const Value &x, const Value &order, keel::Allocator *mr = nullptr);
+[[nodiscard]] Value cat(keel::ArrayRef<Value> args, keel::Allocator *mr = nullptr);
+void shiftdim(const Value &x, const Value &n, keel::MutArrayRef<Value> outs, keel::Allocator *mr = nullptr);
+
+[[nodiscard]] Value reshape(const Value &x, const Value &dim1, keel::ArrayRef<Value> moreDims, keel::Allocator *mr = nullptr);
+void peaks(const Value &nOpt, keel::MutArrayRef<Value> outs, keel::Allocator *mr = nullptr);
+void sphere(const Value &nOpt, keel::MutArrayRef<Value> outs, keel::Allocator *mr = nullptr);
+void cylinder(const Value &rOrN, const Value &nOpt, keel::MutArrayRef<Value> outs, keel::Allocator *mr = nullptr);
+void ellipsoid(const Value &xc, const Value &yc, const Value &zc, const Value &xr, const Value &yr, const Value &zr, const Value &nOpt, keel::MutArrayRef<Value> outs, keel::Allocator *mr = nullptr);
+[[nodiscard]] Value pagemtimes(const Value &x, const Value &a1, const Value &a2, const Value &a3, keel::Allocator *mr = nullptr);
+[[nodiscard]] Value diag(const Value &x, const Value &k, keel::Allocator *mr = nullptr);
+void sort(const Value &x, keel::ArrayRef<Value> opts, keel::MutArrayRef<Value> outs, keel::Allocator *mr = nullptr);
+void sortrows(const Value &x, keel::ArrayRef<Value> opts, keel::MutArrayRef<Value> outs, keel::Allocator *mr = nullptr);
+void find(const Value &x, const Value &k, const Value &dir, keel::MutArrayRef<Value> outs, keel::Allocator *mr = nullptr);
+void meshgrid(const Value &x, const Value &y, const Value &z, keel::MutArrayRef<Value> outs, keel::Allocator *mr = nullptr);
+void ndgrid(const Value &x0, keel::ArrayRef<Value> more, keel::MutArrayRef<Value> outs, keel::Allocator *mr = nullptr);
+
+namespace detail {
+[[nodiscard]] Value epsEntry(const Value &x, keel::Allocator *mr = nullptr);
+} // namespace detail
 
 /// @}
 } // namespace numkit::builtin

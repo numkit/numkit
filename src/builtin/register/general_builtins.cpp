@@ -18,30 +18,6 @@
 #include <numkit/core/build_info.hpp>
 
 namespace numkit::builtin::detail {
-void builtin_addpath(keel::ArrayRef<Value>, keel::usize, keel::MutArrayRef<Value>, CallContext&);
-void builtin_cd(keel::ArrayRef<Value>, keel::usize, keel::MutArrayRef<Value>, CallContext&);
-void builtin_clc(keel::ArrayRef<Value>, keel::usize, keel::MutArrayRef<Value>, CallContext&);
-void builtin_delete(keel::ArrayRef<Value>, keel::usize, keel::MutArrayRef<Value>, CallContext&);
-void builtin_dir(keel::ArrayRef<Value>, keel::usize, keel::MutArrayRef<Value>, CallContext&);
-void builtin_format(keel::ArrayRef<Value>, keel::usize, keel::MutArrayRef<Value>, CallContext&);
-void builtin_formatteddisplaytext(keel::ArrayRef<Value>, keel::usize, keel::MutArrayRef<Value>, CallContext&);
-void builtin_freqspace(keel::ArrayRef<Value>, keel::usize, keel::MutArrayRef<Value>, CallContext&);
-void builtin_home(keel::ArrayRef<Value>, keel::usize, keel::MutArrayRef<Value>, CallContext&);
-void builtin_inmem(keel::ArrayRef<Value>, keel::usize, keel::MutArrayRef<Value>, CallContext&);
-void builtin_ls(keel::ArrayRef<Value>, keel::usize, keel::MutArrayRef<Value>, CallContext&);
-void builtin_mkdir(keel::ArrayRef<Value>, keel::usize, keel::MutArrayRef<Value>, CallContext&);
-void builtin_optimget(keel::ArrayRef<Value>, keel::usize, keel::MutArrayRef<Value>, CallContext&);
-void builtin_optimset(keel::ArrayRef<Value>, keel::usize, keel::MutArrayRef<Value>, CallContext&);
-void builtin_path(keel::ArrayRef<Value>, keel::usize, keel::MutArrayRef<Value>, CallContext&);
-void builtin_pathsep(keel::ArrayRef<Value>, keel::usize, keel::MutArrayRef<Value>, CallContext&);
-void builtin_pwd(keel::ArrayRef<Value>, keel::usize, keel::MutArrayRef<Value>, CallContext&);
-void builtin_rehash(keel::ArrayRef<Value>, keel::usize, keel::MutArrayRef<Value>, CallContext&);
-void builtin_rmdir(keel::ArrayRef<Value>, keel::usize, keel::MutArrayRef<Value>, CallContext&);
-void builtin_rmpath(keel::ArrayRef<Value>, keel::usize, keel::MutArrayRef<Value>, CallContext&);
-void builtin_which(keel::ArrayRef<Value>, keel::usize, keel::MutArrayRef<Value>, CallContext&);
-}
-
-namespace numkit::builtin::detail {
 
 using namespace ::numkit::builtin;
 

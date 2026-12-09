@@ -18,6 +18,7 @@
 #include <numkit/builtin/ops.hpp>
 #include <numkit/builtin/datafun.hpp>
 #include <numkit/builtin/elfun.hpp>
+#include <numkit/sys/plugin.hpp>
 
 #include <numkit/value/value.hpp>
 #include <numkit/value/shape_ops.hpp>
@@ -227,6 +228,43 @@ Value circshift(const Value &x, keel::i64 kRow, keel::i64 kCol, keel::Allocator 
     return r;
 }
 
+Value circshift(const Value &x, const Value &k, const Value &dim, keel::Allocator *mr)
+{
+    const keel::usize nk = k.numel();
+    if (nk == 0u)
+        throw Error("circshift: shift vector must not be empty",
+                    0, 0, "circshift", "", "numkit:circshift:badShift");
+
+    if (nk == 1u) {
+        const keel::i64 kk = keel::as<keel::i64>(k.toScalar());
+        if (!dim.isUnset() && !dim.isEmpty()) {
+            const keel::i32 d = argcheck::dimArg(dim, "circshift");
+            if (d < 1)
+                throw Error("circshift: dim must be a positive integer",
+                            0, 0, "circshift", "", "numkit:circshift:badDim");
+            keel::ArenaTemp scratch = keel::get_scratch(mr);
+            keel::Array<keel::i64> shifts(keel::as<keel::usize>(d), scratch.allocator());
+            for (keel::i32 i = 0; i < d; ++i) shifts[i] = 0;
+            shifts[d - 1] = kk;
+            return numkit::narrowComplex(
+                circshiftND(x, keel::ArrayRef<keel::i64>(shifts.data(), keel::as<keel::usize>(d)), mr), mr);
+        }
+        return numkit::narrowComplex(circshift(x, kk, mr), mr);
+    }
+
+    keel::ArenaTemp scratch = keel::get_scratch(mr);
+    const keel::ArrayRef<keel::f64> kv = k.viewDouble(scratch);
+    if (nk == 2u && x.dims().ndim() <= 3) {
+        return numkit::narrowComplex(
+            circshift(x, keel::as<keel::i64>(kv[0]), keel::as<keel::i64>(kv[1]), mr), mr);
+    }
+    keel::Array<keel::i64> shifts(nk, scratch.allocator());
+    for (keel::usize i = 0u; i < nk; ++i)
+        shifts[i] = keel::as<keel::i64>(kv[i]);
+    return numkit::narrowComplex(
+        circshiftND(x, keel::ArrayRef<keel::i64>(shifts.data(), nk), mr), mr);
+}
+
 
 
 // ────────────────────────────────────────────────────────────────────
@@ -387,6 +425,91 @@ Value resize(const Value &v, keel::usize n, keel::Allocator *mr)
     return (v.numel() < n) ? paddata(v, n, mr) : trimdata(v, n, mr);
 }
 
+namespace {
+
+struct ResizeOpts {
+    keel::i32 dim = 0;
+    keel::String side{"trailing"};
+    keel::f64 fillValue = 0.0;
+};
+
+ResizeOpts parseResizeOpts(keel::ArrayRef<Value> opts, bool allowFill, const char *fn)
+{
+    ResizeOpts out;
+    if (opts.empty()) return out;
+    if (!opts[0].isText()) {
+        if (opts.size() > 2u)
+            argcheck::checkNargin(2u + opts.size(), 3u, 4u, fn);
+        out.dim = argcheck::dimArg(opts[0], fn);
+        if (opts.size() >= 2u) {
+            static const char *const kSides[] = {"trailing", "leading", "both", "right", "left"};
+            const keel::usize sideIdx = argcheck::expectedChoice(
+                opts[1], {"trailing", "leading", "both", "right", "left"}, 4, "Side", fn);
+            out.side.assign(kSides[sideIdx]);
+        }
+        return out;
+    }
+    if ((opts.size() % 2u) != 0u) {
+        throw Error(keel::format("{}: Name-Value arguments must occur in pairs", fn),
+                    0, 0, fn, "", keel::format("numkit:{}:unpairedNameValue", fn));
+    }
+    for (keel::usize i = 0u; i < opts.size(); i += 2u) {
+        const keel::i32 namePos = keel::as<keel::i32>(i + 3u);
+        const keel::i32 valPos = keel::as<keel::i32>(i + 4u);
+        const keel::usize keyIdx = allowFill
+            ? argcheck::expectedChoice(opts[i], {"dimension", "side", "fillvalue"}, namePos, "Name", fn)
+            : argcheck::expectedChoice(opts[i], {"dimension", "side"}, namePos, "Name", fn);
+        const Value &val = opts[i + 1u];
+        if (keyIdx == 0u) {
+            if (val.isText()) {
+                argcheck::expectedChoice(val, {"auto"}, valPos, "Dimension", fn);
+                out.dim = 0;
+            } else {
+                const keel::f64 dv = argcheck::expectedReal(val, valPos, "Dimension", fn);
+                out.dim = argcheck::expectedInteger(dv, valPos, "Dimension", fn);
+                argcheck::expectedPositive(dv, valPos, "Dimension", fn);
+            }
+        } else if (keyIdx == 1u) {
+            static const char *const kSides[] = {"trailing", "leading", "both", "right", "left"};
+            const keel::usize sideIdx = argcheck::expectedChoice(
+                val, {"trailing", "leading", "both", "right", "left"}, valPos, "Side", fn);
+            out.side.assign(kSides[sideIdx]);
+        } else if (keyIdx == 2u) {
+            out.fillValue = argcheck::expectedReal(val, valPos, "FillValue", fn);
+        }
+    }
+    return out;
+}
+
+} // namespace
+
+Value paddata(const Value &x, const Value &len, keel::ArrayRef<Value> opts, keel::Allocator *mr)
+{
+    const keel::usize n = argcheck::arrayDim(len, "paddata");
+    if (opts.empty())
+        return numkit::narrowComplex(paddata(x, n, mr), mr);
+    const auto r = parseResizeOpts(opts, true, "paddata");
+    return numkit::narrowComplex(paddata(x, n, r.dim, r.side, r.fillValue, mr), mr);
+}
+
+Value trimdata(const Value &x, const Value &len, keel::ArrayRef<Value> opts, keel::Allocator *mr)
+{
+    const keel::usize n = argcheck::arrayDim(len, "trimdata");
+    if (opts.empty())
+        return numkit::narrowComplex(trimdata(x, n, mr), mr);
+    const auto r = parseResizeOpts(opts, false, "trimdata");
+    return numkit::narrowComplex(trimdata(x, n, r.dim, r.side, mr), mr);
+}
+
+Value resize(const Value &x, const Value &len, keel::ArrayRef<Value> opts, keel::Allocator *mr)
+{
+    const keel::usize n = argcheck::arrayDim(len, "resize");
+    if (opts.empty())
+        return numkit::narrowComplex(resize(x, n, mr), mr);
+    const auto r = parseResizeOpts(opts, true, "resize");
+    return numkit::narrowComplex(resize(x, n, r.dim, r.side, r.fillValue, mr), mr);
+}
+
 Value head(const Value &x, keel::usize k, keel::Allocator *mr)
 {
     if (x.isEmpty()) return x;
@@ -408,6 +531,12 @@ Value head(const Value &x, keel::usize k, keel::Allocator *mr)
     return out;
 }
 
+Value head(const Value &x, const Value &k, keel::Allocator *mr)
+{
+    const keel::usize kVal = k.isUnset() ? 8u : argcheck::arrayDim(k, "head");
+    return head(x, kVal, mr);
+}
+
 Value tail(const Value &x, keel::usize k, keel::Allocator *mr)
 {
     if (x.isEmpty()) return x;
@@ -418,16 +547,22 @@ Value tail(const Value &x, keel::usize k, keel::Allocator *mr)
     if (r == R) return x;
     const keel::usize startRow = R - r;
     const keel::usize totalElems = x.numel();
-    const keel::usize elemSize = totalElems > 0 ? (x.rawBytes() / totalElems) : sizeof(keel::f64);
+    const keel::usize elemSize = totalElems > 0u ? (x.rawBytes() / totalElems) : sizeof(keel::f64);
     auto out = Value::matrix(r, C, x.type(), mr);
-    if (elemSize > 0 && x.rawData() != nullptr) {
-        for (keel::usize c = 0; c < C; ++c) {
+    if (elemSize > 0u && x.rawData() != nullptr) {
+        for (keel::usize c = 0u; c < C; ++c) {
             const char *srcCol = static_cast<const char *>(x.rawData()) + (c * R + startRow) * elemSize;
             char *dstCol = static_cast<char *>(out.rawDataMut()) + c * r * elemSize;
             keel::mem_copy(dstCol, srcCol, r * elemSize);
         }
     }
     return out;
+}
+
+Value tail(const Value &x, const Value &k, keel::Allocator *mr)
+{
+    const keel::usize kVal = k.isUnset() ? 8u : argcheck::arrayDim(k, "tail");
+    return tail(x, kVal, mr);
 }
 
 Value bsxfun(keel::StringRef op, const Value &a, const Value &b, keel::Allocator *mr)
@@ -456,6 +591,73 @@ Value bsxfun(keel::StringRef op, const Value &a, const Value &b, keel::Allocator
     throw Error(keel::format("bsxfun: unsupported function '{}'", op), 0, 0, "bsxfun", "", "numkit:bsxfun:unsupported");
 }
 
+Value bsxfun(const Value &fn, const Value &a, const Value &b, PluginContext *pctx, keel::Allocator *mr)
+{
+    if (fn.isFuncHandle()) {
+        const keel::StringRef name = fn.funcHandleNameRef();
+        if (!name.empty() && name[0] != '@') {
+            try {
+                return bsxfun(name, a, b, mr);
+            } catch (...) {
+            }
+        }
+    } else if (fn.isText()) {
+        try {
+            return bsxfun(fn.asStringRef(), a, b, mr);
+        } catch (...) {
+        }
+    }
+
+    if (a.isEmpty() || b.isEmpty())
+        return Value::Empty;
+
+    const keel::usize ar = a.dims().rows(), ac = a.dims().cols();
+    const keel::usize br = b.dims().rows(), bc = b.dims().cols();
+    if ((ar != br && ar != 1u && br != 1u) || (ac != bc && ac != 1u && bc != 1u)) {
+        throw Error("bsxfun: non-singleton dimensions must match",
+                    0, 0, "bsxfun", "", "numkit:bsxfun:dimMismatch");
+    }
+
+    PluginContext::requireContext(pctx, "bsxfun", mr);
+
+    const keel::usize outR = keel::max(ar, br);
+    const keel::usize outC = keel::max(ac, bc);
+    Value res;
+    keel::f64 *outData = nullptr;
+    keel::u8 *outLog = nullptr;
+    keel::ArenaTemp scratch = keel::get_scratch(mr);
+    const keel::ArrayRef<keel::f64> av = a.isLogical() ? keel::ArrayRef<keel::f64>{} : a.viewDouble(scratch);
+    const keel::ArrayRef<keel::f64> bv = b.isLogical() ? keel::ArrayRef<keel::f64>{} : b.viewDouble(scratch);
+    for (keel::usize c = 0u; c < outC; ++c) {
+        const keel::usize acIdx = (ac == 1u) ? 0u : c;
+        const keel::usize bcIdx = (bc == 1u) ? 0u : c;
+        for (keel::usize r = 0u; r < outR; ++r) {
+            const keel::usize arIdx = (ar == 1u) ? 0u : r;
+            const keel::usize brIdx = (br == 1u) ? 0u : r;
+            Value elemA = a.isLogical() ? Value::logicalScalar(a.logicalData()[acIdx * ar + arIdx] != 0u, mr)
+                                        : Value::scalar(av[acIdx * ar + arIdx], mr);
+            Value elemB = b.isLogical() ? Value::logicalScalar(b.logicalData()[bcIdx * br + brIdx] != 0u, mr)
+                                        : Value::scalar(bv[bcIdx * br + brIdx], mr);
+            Value argsArr[2] = {elemA, elemB};
+            Value callOut = pctx->callFunctionHandle(fn, keel::ArrayRef<Value>(argsArr, 2u));
+            if (c == 0u && r == 0u) {
+                if (callOut.isLogical()) {
+                    res = Value::matrix(outR, outC, ValueType::LOGICAL, mr);
+                    outLog = res.logicalDataMut();
+                } else {
+                    res = Value::matrix(outR, outC, ValueType::DOUBLE, mr);
+                    outData = res.doubleDataMut();
+                }
+            }
+            if (outLog != nullptr)
+                outLog[c * outR + r] = keel::as<keel::u8>(callOut.toScalar() != 0.0);
+            else
+                outData[c * outR + r] = callOut.toScalar();
+        }
+    }
+    return res;
+}
+
 // ── sub2ind / ind2sub (see manip.hpp) ─────────────────────────────────
 
 Value sub2ind(const Value &siz, keel::ArrayRef<Value> subs,
@@ -471,8 +673,9 @@ Value sub2ind(const Value &siz, keel::ArrayRef<Value> subs,
 
     keel::ArenaTemp scratch = keel::get_scratch(mr);
     auto dims = keel::Array<keel::usize>(nDims, scratch.allocator());
+    const keel::ArrayRef<keel::f64> sizV = siz.viewDouble(scratch);
     for (keel::usize i = 0; i < nDims; ++i)
-        dims[i] = keel::as<keel::usize>(siz.doubleData()[i]);
+        dims[i] = keel::as<keel::usize>(sizV[i]);
 
     const keel::usize nSubs = subs.size();
     if (nSubs > nDims)
@@ -486,6 +689,10 @@ Value sub2ind(const Value &siz, keel::ArrayRef<Value> subs,
         if (subs[a].numel() != outN)
             throw Error("sub2ind: subscript arrays must be the same size",
                          0, 0, "sub2ind", "", "numkit:sub2ind:shape");
+
+    keel::Array<keel::ArrayRef<keel::f64>> subViews(nSubs, scratch.allocator());
+    for (keel::usize d = 0; d < nSubs; ++d)
+        subViews[d] = subs[d].viewDouble(scratch);
 
     auto r = (shapeRef.isScalar())
                 ? Value::scalar(0.0, mr)
@@ -502,7 +709,7 @@ Value sub2ind(const Value &siz, keel::ArrayRef<Value> subs,
         keel::usize lin = 0;
         for (keel::usize d = 0; d < nSubs; ++d) {
             const keel::f64 sd = subs[d].isScalar() ? subs[d].toScalar()
-                                                 : subs[d].doubleData()[k];
+                                                 : subViews[d][k];
             const keel::usize idx = keel::as<keel::usize>(sd) - 1;  // 1-based → 0-based
             lin += idx * strideOfDim(d);
         }
@@ -521,8 +728,9 @@ keel::Array<Value> ind2sub(const Value &siz, const Value &ind, keel::usize nout,
 
     keel::ArenaTemp scratch = keel::get_scratch(mr);
     auto dims = keel::Array<keel::usize>(nDims, scratch.allocator());
+    const keel::ArrayRef<keel::f64> sizV = siz.viewDouble(scratch);
     for (keel::usize i = 0; i < nDims; ++i)
-        dims[i] = keel::as<keel::usize>(siz.doubleData()[i]);
+        dims[i] = keel::as<keel::usize>(sizV[i]);
 
     const keel::usize outDims = (nout == 0) ? nDims : nout;
     const keel::usize outN = ind.numel();
@@ -554,8 +762,9 @@ keel::Array<Value> ind2sub(const Value &siz, const Value &ind, keel::usize nout,
     rs.reserve(outDims);
     for (keel::usize i = 0; i < outDims; ++i) rs.push_back(makeLike());
 
+    const keel::ArrayRef<keel::f64> indV = ind.isScalar() ? keel::ArrayRef<keel::f64>{} : ind.viewDouble(scratch);
     for (keel::usize k = 0; k < outN; ++k) {
-        const keel::f64 iv = ind.isScalar() ? ind.toScalar() : ind.doubleData()[k];
+        const keel::f64 iv = ind.isScalar() ? ind.toScalar() : indV[k];
         keel::usize lin = keel::as<keel::usize>(iv) - 1;
         for (keel::usize d = 0; d < outDims; ++d) {
             const keel::usize v = (d + 1 < outDims)
@@ -565,6 +774,13 @@ keel::Array<Value> ind2sub(const Value &siz, const Value &ind, keel::usize nout,
         }
     }
     return rs;
+}
+
+void ind2sub(const Value &siz, const Value &ind, keel::MutArrayRef<Value> outs, keel::Allocator *mr)
+{
+    keel::Array<Value> rs = ind2sub(siz, ind, keel::max<keel::usize>(outs.size(), 1u), mr);
+    for (keel::usize i = 0u; i < rs.size() && i < outs.size(); ++i)
+        outs[i] = keel::move(rs[i]);
 }
 
 } // namespace numkit::builtin

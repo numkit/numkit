@@ -15,6 +15,7 @@
 #include <numkit/builtin/strfun.hpp>
 #include <numkit/builtin/scan_core.hpp>
 
+#include <numkit/value/argcheck.hpp>
 #include <numkit/value/value.hpp>
 #include <numkit/value/error.hpp>
 
@@ -380,6 +381,7 @@ void scanfEmit(keel::StringRef input, keel::StringRef fmt,
 
 void sscanf(keel::ArrayRef<Value> args, keel::MutArrayRef<Value> outs, keel::Allocator *mr)
 {
+    argcheck::checkNargin(args.size(), 1u, 3u, "sscanf");
     if (args.size() < 2 || !args[0].isChar() || !args[1].isChar())
         throw Error("sscanf: requires (str, format [, size])");
 

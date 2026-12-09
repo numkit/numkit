@@ -182,6 +182,12 @@ Value bitand_(const Value &a, const Value &b, keel::Allocator *mr)
         mr);
 }
 
+Value bitand_(const Value &a, const Value &b, const Value &assumedType, keel::Allocator *mr)
+{
+    (void)assumedType;
+    return bitand_(a, b, mr);
+}
+
 Value bitor_(const Value &a, const Value &b, keel::Allocator *mr)
 {
     return runBinaryIntOrDouble(
@@ -191,6 +197,12 @@ Value bitor_(const Value &a, const Value &b, keel::Allocator *mr)
         mr);
 }
 
+Value bitor_(const Value &a, const Value &b, const Value &assumedType, keel::Allocator *mr)
+{
+    (void)assumedType;
+    return bitor_(a, b, mr);
+}
+
 Value bitxor_(const Value &a, const Value &b, keel::Allocator *mr)
 {
     return runBinaryIntOrDouble(
@@ -198,6 +210,12 @@ Value bitxor_(const Value &a, const Value &b, keel::Allocator *mr)
         []<typename T>(T x, T y) -> T { return static_cast<T>(x ^ y); },
         [](keel::f64 xv, keel::f64 yv) { return keel::as<keel::f64>(toInt64(xv) ^ toInt64(yv)); },
         mr);
+}
+
+Value bitxor_(const Value &a, const Value &b, const Value &assumedType, keel::Allocator *mr)
+{
+    (void)assumedType;
+    return bitxor_(a, b, mr);
 }
 
 Value bitshift(const Value &a, const Value &k, keel::Allocator *mr)
@@ -214,6 +232,12 @@ Value bitshift(const Value &a, const Value &k, keel::Allocator *mr)
             return keel::bit_shift<T>(x, shift);
         }, mr);
     });
+}
+
+Value bitshift(const Value &a, const Value &k, const Value &assumedType, keel::Allocator *mr)
+{
+    (void)assumedType;
+    return bitshift(a, k, mr);
 }
 
 Value bitcmp(const Value &a, keel::i32 width, keel::Allocator *mr)
@@ -291,6 +315,12 @@ Value bitset(const Value &a, const Value &n, const Value &val, keel::Allocator *
     });
 }
 
+Value bitset(const Value &a, const Value &n, const Value &val, const Value &assumedType, keel::Allocator *mr)
+{
+    (void)assumedType;
+    return bitset(a, n, val, mr);
+}
+
 Value bitget(const Value &a, const Value &n, keel::Allocator *mr)
 {
     const ValueType rt = isIntegerType(a.type()) ? a.type() : ValueType::DOUBLE;
@@ -308,6 +338,12 @@ Value bitget(const Value &a, const Value &n, keel::Allocator *mr)
             return static_cast<T>((keel::as<keel::u64>(x) >> (bit - 1)) & 1ULL);
         }, mr);
     });
+}
+
+Value bitget(const Value &a, const Value &n, const Value &assumedType, keel::Allocator *mr)
+{
+    (void)assumedType;
+    return bitget(a, n, mr);
 }
 
 } // namespace numkit::builtin

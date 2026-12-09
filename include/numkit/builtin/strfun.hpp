@@ -47,6 +47,13 @@ namespace numkit::builtin {
 /// @see int2str, mat2str, str2num
 [[nodiscard]] Value num2str(const Value &x, keel::StringRef fmt, keel::Allocator *mr = nullptr);
 
+/// @brief Formats numeric array into character vector with optional precision or format Value (`num2str(x, spec)`).
+/// @param x Input numeric array or scalar.
+/// @param spec Unset, numeric precision, or printf format string Value.
+/// @param mr Memory resource.
+/// @return Character vector representation.
+[[nodiscard]] Value num2str(const Value &x, const Value &spec, keel::Allocator *mr = nullptr);
+
 /// @brief Formats integer into character vector (`int2str(x)`).
 /// @param x Input integer or numeric value.
 /// @param mr Memory resource.
@@ -69,6 +76,14 @@ namespace numkit::builtin {
 /// @see num2str
 [[nodiscard]] Value mat2str(const Value &x, keel::i32 precision, keel::Allocator *mr = nullptr);
 
+/// @brief Formats matrix into reference engine syntax string with optional precision and `'class'` flag (`mat2str(x, ...)`).
+/// @param x Input matrix.
+/// @param opt1 Optional precision or `'class'` flag.
+/// @param opt2 Optional precision or `'class'` flag.
+/// @param mr Memory resource.
+/// @return Formatted character vector.
+[[nodiscard]] Value mat2str(const Value &x, const Value &opt1, const Value &opt2, keel::Allocator *mr = nullptr);
+
 /// @brief Converts string representation to numeric matrix (`str2num(s)`).
 /// @param s Character vector or string.
 /// @param mr Memory resource.
@@ -85,11 +100,36 @@ namespace numkit::builtin {
 
 // toChar / toString live in <numkit/builtin/datatypes.hpp> (re-exported above).
 
+/// @brief Converts argument list to string scalar/array (`string(...)`, `string()` -> `""`).
+/// @param args Input argument span.
+/// @param mr Memory resource.
+/// @return String scalar or array.
+[[nodiscard]] Value string(keel::ArrayRef<Value> args, keel::Allocator *mr = nullptr);
+
+/// @brief Converts input to character array (`char(x, ...)` / `setstr(x, ...)`).
+/// @param x Input value.
+/// @param opts Trailing optional arguments (accepted and ignored).
+/// @param mr Memory resource.
+/// @return Character array.
+[[nodiscard]] Value charArray(const Value &x, keel::ArrayRef<Value> opts, keel::Allocator *mr = nullptr);
+
+/// @brief Vertically concatenates non-empty text arguments into a character array (`strvcat(...)`).
+/// @param args Input argument span.
+/// @param mr Memory resource.
+/// @return Character array.
+[[nodiscard]] Value strvcat(keel::ArrayRef<Value> args, keel::Allocator *mr = nullptr);
+
 /// @brief Creates character vector of blank spaces (`blanks(n)`).
 /// @param n Number of spaces.
 /// @param mr Memory resource.
 /// @return `1 x n` character vector containing ASCII space characters.
 [[nodiscard]] Value blanks(keel::usize n, keel::Allocator *mr = nullptr);
+
+/// @brief Creates character vector of blank spaces from dimension Value (`blanks(n)`).
+/// @param n Dimension Value.
+/// @param mr Memory resource.
+/// @return `1 x n` character vector containing ASCII space characters.
+[[nodiscard]] Value blanks(const Value &n, keel::Allocator *mr = nullptr);
 
 /// @brief Creates newline character string (`newline`).
 /// @param mr Memory resource.
@@ -120,6 +160,14 @@ namespace numkit::builtin {
 /// @see strcmp, strncmpi
 [[nodiscard]] Value strncmp(const Value &s1, const Value &s2, keel::usize n, keel::Allocator *mr = nullptr);
 
+/// @brief Compares first `n` characters of strings with Value length (`strncmp(s1, s2, n)`).
+/// @param s1 First string.
+/// @param s2 Second string.
+/// @param n Length Value.
+/// @param mr Memory resource.
+/// @return Logical result.
+[[nodiscard]] Value strncmp(const Value &s1, const Value &s2, const Value &n, keel::Allocator *mr = nullptr);
+
 /// @brief Compares strings for equality ignoring case (`strcmpi(s1, s2)`).
 /// @param s1 First string.
 /// @param s2 Second string.
@@ -137,6 +185,22 @@ namespace numkit::builtin {
 /// @see strcmpi, strncmp
 [[nodiscard]] Value strncmpi(const Value &s1, const Value &s2, keel::usize n, keel::Allocator *mr = nullptr);
 
+/// @brief Compares first `n` characters of strings ignoring case with Value length (`strncmpi(s1, s2, n)`).
+/// @param s1 First string.
+/// @param s2 Second string.
+/// @param n Length Value.
+/// @param mr Memory resource.
+/// @return Logical result.
+[[nodiscard]] Value strncmpi(const Value &s1, const Value &s2, const Value &n, keel::Allocator *mr = nullptr);
+
+/// @brief Finds rows matching pattern in char matrix or cell/string array (`strmatch(pat, arr, mode)`).
+/// @param pat Pattern string.
+/// @param arr Candidate text array.
+/// @param mode Optional `'exact'` flag.
+/// @param mr Memory resource.
+/// @return Column vector of 1-based matching row indices, or empty matrix.
+[[nodiscard]] Value strmatch(const Value &pat, const Value &arr, const Value &mode = Value(), keel::Allocator *mr = nullptr);
+
 /// @brief Tests if strings match pattern (`matches(str, pat)`).
 /// @param str Text array.
 /// @param pat Pattern string.
@@ -144,6 +208,14 @@ namespace numkit::builtin {
 /// @return Logical array.
 /// @see contains, startsWith, endsWith
 [[nodiscard]] Value matches(const Value &str, const Value &pat, keel::Allocator *mr = nullptr);
+
+/// @brief Tests if strings match pattern with optional trailing options (`matches(str, pat, ...)`).
+/// @param str Text array.
+/// @param pat Pattern string.
+/// @param opts Trailing options span.
+/// @param mr Memory resource.
+/// @return Logical array.
+[[nodiscard]] Value matches(const Value &str, const Value &pat, keel::ArrayRef<Value> opts, keel::Allocator *mr = nullptr);
 
 // ── Case & Trimming ─────────────────────────────────────────────────────────
 
@@ -222,6 +294,14 @@ namespace numkit::builtin {
 /// @see split, strjoin
 [[nodiscard]] Value join(const Value &arr, const Value &delim = Value::Empty, keel::Allocator *mr = nullptr);
 
+/// @brief Combines elements of string array with optional dimension argument (`join(arr, delim, dim)`).
+/// @param arr Input string array.
+/// @param delim Delimiter (default: unset -> space).
+/// @param dim Optional dimension Value.
+/// @param mr Memory resource.
+/// @return Joined string array or scalar.
+[[nodiscard]] Value join(const Value &arr, const Value &delim, const Value &dim, keel::Allocator *mr = nullptr);
+
 /// @brief Appends multiple strings element-wise (`append(s1, s2, ...)`).
 /// @param parts Span of input string arrays.
 /// @param mr Memory resource.
@@ -249,6 +329,13 @@ namespace numkit::builtin {
 /// @return Cell array of split substrings.
 [[nodiscard]] Value strsplit(const Value &s, keel::Allocator *mr = nullptr);
 
+/// @brief Splits string with optional delimiter/name-value options and multi-output support (`[tokens, matches] = strsplit(s, ...)`).
+/// @param s Input string.
+/// @param opts Optional delimiter and name-value options.
+/// @param outs Output spans (`[tokens]` or `[tokens, matches]`).
+/// @param mr Memory resource.
+void strsplit(const Value &s, keel::ArrayRef<Value> opts, keel::MutArrayRef<Value> outs, keel::Allocator *mr = nullptr);
+
 /// @brief Splits string array elements by delimiter (`split(s, delim)`).
 /// @param s Input string array.
 /// @param delim Delimiter pattern.
@@ -256,6 +343,14 @@ namespace numkit::builtin {
 /// @return Split string array or cell array.
 /// @see join, strsplit
 [[nodiscard]] Value split(const Value &s, const Value &delim = Value::Empty, keel::Allocator *mr = nullptr);
+
+/// @brief Splits string array elements with optional delimiter and dimension (`split(s, delim, dim)`).
+/// @param s Input string array.
+/// @param delim Delimiter pattern (unset defaults to space).
+/// @param dim Optional dimension Value.
+/// @param mr Memory resource.
+/// @return Split string array or cell array.
+[[nodiscard]] Value split(const Value &s, const Value &delim, const Value &dim, keel::Allocator *mr = nullptr);
 
 /// @brief Splits string into separate lines (`splitlines(s)`).
 /// @param s Input string.
@@ -273,6 +368,13 @@ namespace numkit::builtin {
 /// @return 1-based start indices of matches.
 /// @see strrep, contains
 [[nodiscard]] Value strfind(const Value &text, const Value &pattern, keel::Allocator *mr = nullptr);
+
+/// @brief Finds occurrences of shorter string inside longer string (`findstr(s1, s2)`).
+/// @param s1 First string.
+/// @param s2 Second string.
+/// @param mr Memory resource.
+/// @return 1-based start indices of matches.
+[[nodiscard]] Value findstr(const Value &s1, const Value &s2, keel::Allocator *mr = nullptr);
 
 /// @brief Replaces occurrences of substring within string (`strrep(orig, old, new)`).
 /// @param orig Original string.
@@ -292,6 +394,14 @@ namespace numkit::builtin {
 /// @see startsWith, endsWith, matches
 [[nodiscard]] Value contains(const Value &str, const Value &pat, bool ignoreCase = false, keel::Allocator *mr = nullptr);
 
+/// @brief Checks if string contains pattern with optional trailing options (`contains(str, pat, ...)`).
+/// @param str Text to search.
+/// @param pat Substring pattern.
+/// @param opts Trailing name-value options span (e.g. `'IgnoreCase', true`).
+/// @param mr Memory resource.
+/// @return Logical scalar or array.
+[[nodiscard]] Value contains(const Value &str, const Value &pat, keel::ArrayRef<Value> opts, keel::Allocator *mr = nullptr);
+
 /// @brief Checks if string starts with pattern (`startsWith(str, pat)`).
 /// @param str Text to search.
 /// @param pat Prefix pattern.
@@ -301,6 +411,14 @@ namespace numkit::builtin {
 /// @see endsWith, contains
 [[nodiscard]] Value startsWith(const Value &str, const Value &pat, bool ignoreCase = false, keel::Allocator *mr = nullptr);
 
+/// @brief Checks if string starts with pattern with optional trailing options (`startsWith(str, pat, ...)`).
+/// @param str Text to search.
+/// @param pat Prefix pattern.
+/// @param opts Trailing name-value options span.
+/// @param mr Memory resource.
+/// @return Logical scalar or array.
+[[nodiscard]] Value startsWith(const Value &str, const Value &pat, keel::ArrayRef<Value> opts, keel::Allocator *mr = nullptr);
+
 /// @brief Checks if string ends with pattern (`endsWith(str, pat)`).
 /// @param str Text to search.
 /// @param pat Suffix pattern.
@@ -309,6 +427,14 @@ namespace numkit::builtin {
 /// @return Logical scalar or array.
 /// @see startsWith, contains
 [[nodiscard]] Value endsWith(const Value &str, const Value &pat, bool ignoreCase = false, keel::Allocator *mr = nullptr);
+
+/// @brief Checks if string ends with pattern with optional trailing options (`endsWith(str, pat, ...)`).
+/// @param str Text to search.
+/// @param pat Suffix pattern.
+/// @param opts Trailing name-value options span.
+/// @param mr Memory resource.
+/// @return Logical scalar or array.
+[[nodiscard]] Value endsWith(const Value &str, const Value &pat, keel::ArrayRef<Value> opts, keel::Allocator *mr = nullptr);
 
 /// @brief Returns number of characters in each string element (`strlength(s)`).
 /// @param s Input string array.
@@ -323,6 +449,14 @@ namespace numkit::builtin {
 /// @return Count of occurrences.
 /// @see contains, strfind
 [[nodiscard]] Value count(const Value &str, const Value &pat, keel::Allocator *mr = nullptr);
+
+/// @brief Counts occurrences of pattern in string with optional trailing options (`count(str, pat, ...)`).
+/// @param str Text to search.
+/// @param pat Substring pattern.
+/// @param opts Trailing options span.
+/// @param mr Memory resource.
+/// @return Count of occurrences.
+[[nodiscard]] Value count(const Value &str, const Value &pat, keel::ArrayRef<Value> opts, keel::Allocator *mr = nullptr);
 
 /// @brief Reverses characters in string (`reverse(str)`).
 /// @param str Input string.
@@ -364,6 +498,16 @@ namespace numkit::builtin {
 /// @return Text with range replaced.
 [[nodiscard]] Value replaceBetween(const Value &s, const Value &start, const Value &end, const Value &newText, bool inclusive, keel::Allocator *mr = nullptr);
 
+/// @brief Replaces substrings between boundaries with optional `'Boundaries'` option (`replaceBetween(s, start, end, newText, ...)`).
+/// @param s Input string array.
+/// @param start 1-based start index or substring pattern.
+/// @param end 1-based end index or substring pattern.
+/// @param newText Replacement text.
+/// @param opts Optional `'Boundaries', 'inclusive'|'exclusive'` pair.
+/// @param mr Memory resource.
+/// @return Text with range replaced.
+[[nodiscard]] Value replaceBetween(const Value &s, const Value &start, const Value &end, const Value &newText, keel::ArrayRef<Value> opts, keel::Allocator *mr = nullptr);
+
 /// @brief Extracts substrings after specified pattern or position (`extractAfter(s, p)`).
 /// @param s Input string array.
 /// @param p Position index or pattern.
@@ -393,6 +537,15 @@ namespace numkit::builtin {
 /// @param mr Memory resource.
 /// @return Extracted substring.
 [[nodiscard]] Value extractBetween(const Value &s, const Value &start, const Value &end, bool inclusive, keel::Allocator *mr = nullptr);
+
+/// @brief Extracts substrings between boundaries with optional `'Boundaries'` option (`extractBetween(s, start, end, ...)`).
+/// @param s Input string array.
+/// @param start 1-based start index or start pattern.
+/// @param end 1-based end index or end pattern.
+/// @param opts Optional `'Boundaries', 'inclusive'|'exclusive'` pair.
+/// @param mr Memory resource.
+/// @return Extracted substring.
+[[nodiscard]] Value extractBetween(const Value &s, const Value &start, const Value &end, keel::ArrayRef<Value> opts, keel::Allocator *mr = nullptr);
 
 /// @brief Inserts text after specified position or pattern (`insertAfter(s, p, newText)`).
 /// @param s Original string.
@@ -426,6 +579,15 @@ namespace numkit::builtin {
 /// @return Modified string.
 [[nodiscard]] Value eraseBetween(const Value &s, const Value &start, const Value &end, bool inclusive, keel::Allocator *mr = nullptr);
 
+/// @brief Erases text between boundaries with optional `'Boundaries'` option (`eraseBetween(s, start, end, ...)`).
+/// @param s Original string.
+/// @param start 1-based start position or pattern.
+/// @param end 1-based end position or pattern.
+/// @param opts Optional `'Boundaries', 'inclusive'|'exclusive'` pair.
+/// @param mr Memory resource.
+/// @return Modified string.
+[[nodiscard]] Value eraseBetween(const Value &s, const Value &start, const Value &end, keel::ArrayRef<Value> opts, keel::Allocator *mr = nullptr);
+
 /// @brief Extracts substring matching pattern (`extract(s, pat)`).
 /// @param s Input string.
 /// @param pat Pattern to extract.
@@ -442,12 +604,28 @@ namespace numkit::builtin {
 /// @return Padded string array.
 [[nodiscard]] Value pad(const Value &s, keel::usize n, const Value &side = Value(), const Value &padChar = Value(), keel::Allocator *mr = nullptr);
 
+/// @brief Pads string with flexible positional arguments (`pad(s, [n,] [side,] [padChar])`).
+/// @param s Input string array.
+/// @param opt1 Optional target length or side string.
+/// @param opt2 Optional side string or pad character.
+/// @param opt3 Optional pad character.
+/// @param mr Memory resource.
+/// @return Padded string array.
+[[nodiscard]] Value pad(const Value &s, const Value &opt1, const Value &opt2, const Value &opt3, keel::Allocator *mr = nullptr);
+
 /// @brief Justifies character matrix (`strjust(M, side)`).
 /// @param M Input character matrix.
 /// @param side Justification side (`"left"`, `"right"`, `"center"`).
 /// @param mr Memory resource.
 /// @return Justified character matrix.
 [[nodiscard]] Value strjust(const Value &M, keel::StringRef side = "left", keel::Allocator *mr = nullptr);
+
+/// @brief Justifies character matrix with Value side argument (`strjust(M, side)`).
+/// @param M Input character matrix.
+/// @param side Justification side Value (unset defaults to `"right"`).
+/// @param mr Memory resource.
+/// @return Justified character matrix.
+[[nodiscard]] Value strjust(const Value &M, const Value &side, keel::Allocator *mr = nullptr);
 
 // ── Classification & Validation ─────────────────────────────────────────────
 
@@ -499,17 +677,39 @@ namespace numkit::builtin {
 /// @return Unambiguous matched string from `validStrings`.
 [[nodiscard]] Value validatestring(const Value &str, const Value &validStrings, keel::Allocator *mr = nullptr);
 
+/// @brief Validates text against list of valid strings with optional diagnostic context (`validatestring(str, validStrings, ...)`).
+/// @param str Query string.
+/// @param validStrings Cell or array of valid candidate strings.
+/// @param opts Trailing optional `[funcName, varName, position]` arguments.
+/// @param mr Memory resource.
+/// @return Unambiguous matched string from `validStrings`.
+[[nodiscard]] Value validatestring(const Value &str, const Value &validStrings, keel::ArrayRef<Value> opts, keel::Allocator *mr = nullptr);
+
 /// @brief Converts character arrays in input to string arrays (`convertCharsToStrings(x)`).
 /// @param x Input value.
 /// @param mr Memory resource.
 /// @return Converted string value.
 [[nodiscard]] Value convertCharsToStrings(const Value &x, keel::Allocator *mr = nullptr);
 
+/// @brief Converts character arrays in input to string arrays (`convertCharsToStrings(x, ...)`).
+/// @param x Input value.
+/// @param opts Trailing optional arguments.
+/// @param mr Memory resource.
+/// @return Converted string value.
+[[nodiscard]] Value convertCharsToStrings(const Value &x, keel::ArrayRef<Value> opts, keel::Allocator *mr = nullptr);
+
 /// @brief Converts string arrays in input to character vectors (`convertStringsToChars(x)`).
 /// @param x Input value.
 /// @param mr Memory resource.
 /// @return Converted character array value.
 [[nodiscard]] Value convertStringsToChars(const Value &x, keel::Allocator *mr = nullptr);
+
+/// @brief Converts string arrays in input to character vectors (`convertStringsToChars(x, ...)`).
+/// @param x Input value.
+/// @param opts Trailing optional arguments.
+/// @param mr Memory resource.
+/// @return Converted character array value.
+[[nodiscard]] Value convertStringsToChars(const Value &x, keel::ArrayRef<Value> opts, keel::Allocator *mr = nullptr);
 
 /// @brief Recursively converts all contained strings in cells/structs to character vectors.
 /// @param v Container value.
@@ -523,6 +723,12 @@ namespace numkit::builtin {
 /// @return N-D string array initialized to empty strings.
 [[nodiscard]] Value stringsND(keel::ArrayRef<keel::usize> dims, keel::Allocator *mr = nullptr);
 
+/// @brief Constructs an N-dimensional array of empty strings from dimension Value arguments (`strings(...)`).
+/// @param dimsArgs Dimension arguments span.
+/// @param mr Memory resource.
+/// @return N-D string array initialized to empty strings.
+[[nodiscard]] Value strings(keel::ArrayRef<Value> dimsArgs, keel::Allocator *mr = nullptr);
+
 // ── Base & Hex Conversions ──────────────────────────────────────────────────
 
 /// @brief Decimal to binary string (`dec2bin(d, minDigits)`).
@@ -533,6 +739,13 @@ namespace numkit::builtin {
 /// @see bin2dec, dec2hex
 [[nodiscard]] Value dec2bin(const Value &d, keel::i32 minDigits = 0, keel::Allocator *mr = nullptr);
 
+/// @brief Decimal to binary string with Value digit count (`dec2bin(d, minDigits)`).
+/// @param d Non-negative integer value(s).
+/// @param minDigits Minimum digit count Value.
+/// @param mr Memory resource.
+/// @return Character array of binary representations.
+[[nodiscard]] Value dec2bin(const Value &d, const Value &minDigits, keel::Allocator *mr = nullptr);
+
 /// @brief Decimal to hexadecimal string (`dec2hex(d, minDigits)`).
 /// @param d Non-negative integer value(s).
 /// @param minDigits Minimum number of hex digits to output.
@@ -540,6 +753,13 @@ namespace numkit::builtin {
 /// @return Character array of hex representations.
 /// @see hex2dec, dec2bin
 [[nodiscard]] Value dec2hex(const Value &d, keel::i32 minDigits = 0, keel::Allocator *mr = nullptr);
+
+/// @brief Decimal to hexadecimal string with Value digit count (`dec2hex(d, minDigits)`).
+/// @param d Non-negative integer value(s).
+/// @param minDigits Minimum digit count Value.
+/// @param mr Memory resource.
+/// @return Character array of hex representations.
+[[nodiscard]] Value dec2hex(const Value &d, const Value &minDigits, keel::Allocator *mr = nullptr);
 
 /// @brief Decimal to base-N string (`dec2base(d, base, minDigits)`).
 /// @param d Non-negative integer value(s).
@@ -550,6 +770,14 @@ namespace numkit::builtin {
 /// @see base2dec
 [[nodiscard]] Value dec2base(const Value &d, keel::i32 base, keel::i32 minDigits = 0, keel::Allocator *mr = nullptr);
 
+/// @brief Decimal to base-N string with Value parameters (`dec2base(d, base, minDigits)`).
+/// @param d Non-negative integer value(s).
+/// @param base Radix base Value (2 to 36).
+/// @param minDigits Minimum digit count Value.
+/// @param mr Memory resource.
+/// @return Base-N character array.
+[[nodiscard]] Value dec2base(const Value &d, const Value &base, const Value &minDigits, keel::Allocator *mr = nullptr);
+
 /// @brief Base-N string to decimal (`base2dec(s, base)`).
 /// @param s Base-N text.
 /// @param base Radix base (2 to 36).
@@ -557,6 +785,13 @@ namespace numkit::builtin {
 /// @return Decimal double.
 /// @see dec2base
 [[nodiscard]] Value base2dec(const Value &s, keel::i32 base, keel::Allocator *mr = nullptr);
+
+/// @brief Base-N string to decimal with Value base (`base2dec(s, base)`).
+/// @param s Base-N text.
+/// @param base Radix base Value (2 to 36).
+/// @param mr Memory resource.
+/// @return Decimal double.
+[[nodiscard]] Value base2dec(const Value &s, const Value &base, keel::Allocator *mr = nullptr);
 
 /// @brief Binary string to decimal (`bin2dec(s)`).
 /// @param s Binary text.
@@ -594,6 +829,13 @@ namespace numkit::builtin {
 /// @see rats
 [[nodiscard]] Value rat(const Value &x, keel::f64 tol = 0.0, keel::Allocator *mr = nullptr);
 
+/// @brief Rational approximation with multi-output support (`[N, D] = rat(x, tol)`).
+/// @param x Input floating-point value or array.
+/// @param tol Error tolerance Value (unset/empty uses default per element).
+/// @param outs Output spans (`[cfStr]` or `[N, D]`).
+/// @param mr Memory resource.
+void rat(const Value &x, const Value &tol, keel::MutArrayRef<Value> outs, keel::Allocator *mr = nullptr);
+
 /// @brief Formats numbers as rational string representations (`rats(x, len)`).
 /// @param x Input numeric array.
 /// @param len Field length for each rational string (default: 13).
@@ -602,12 +844,26 @@ namespace numkit::builtin {
 /// @see rat
 [[nodiscard]] Value rats(const Value &x, keel::i32 len = 13, keel::Allocator *mr = nullptr);
 
+/// @brief Formats numbers as rational string representations with Value length (`rats(x, len)`).
+/// @param x Input numeric array.
+/// @param len Field length Value (unset/empty defaults to 13).
+/// @param mr Memory resource.
+/// @return Character array of formatted rational strings.
+[[nodiscard]] Value rats(const Value &x, const Value &len, keel::Allocator *mr = nullptr);
+
 /// @brief Extracts first token from character vector up to delimiter (`[token, rem] = strtok(str, delim)`).
 /// @param str Input string.
 /// @param delim Delimiter characters (default: `" \t\n\r"`).
 /// @param mr Memory resource.
 /// @return Pair of `{token, remainder}` character vectors.
 keel::Pair<Value, Value> strtok(const Value &str, keel::StringRef delim = " \t\n\r", keel::Allocator *mr = nullptr);
+
+/// @brief Extracts first token from character vector with multi-output support (`[token, rem] = strtok(str, delim)`).
+/// @param str Input string.
+/// @param delim Delimiter Value (unset defaults to ASCII whitespace).
+/// @param outs Output spans (`[token]` or `[token, rem]`).
+/// @param mr Memory resource.
+void strtok(const Value &str, const Value &delim, keel::MutArrayRef<Value> outs, keel::Allocator *mr = nullptr);
 
 // ── Regular Expressions ─────────────────────────────────────────────────────
 
@@ -619,6 +875,14 @@ keel::Pair<Value, Value> strtok(const Value &str, keel::StringRef delim = " \t\n
 /// @see regexpi, regexprep
 [[nodiscard]] Value regexp(const Value &str, const Value &pat, keel::Allocator *mr = nullptr);
 
+/// @brief Regular expression matching with option flags and multi-output support (`regexp(str, pat, ...)`).
+/// @param str Text to search.
+/// @param pat Regular expression pattern.
+/// @param opts Trailing option flags/selectors.
+/// @param outs Output spans.
+/// @param mr Memory resource.
+void regexp(const Value &str, const Value &pat, keel::ArrayRef<Value> opts, keel::MutArrayRef<Value> outs, keel::Allocator *mr = nullptr);
+
 /// @brief Case-insensitive regular expression matching (`regexpi(str, pat)`).
 /// @param str Text to search.
 /// @param pat Regular expression pattern.
@@ -626,6 +890,14 @@ keel::Pair<Value, Value> strtok(const Value &str, keel::StringRef delim = " \t\n
 /// @return Match start indices.
 /// @see regexp, regexprep
 [[nodiscard]] Value regexpi(const Value &str, const Value &pat, keel::Allocator *mr = nullptr);
+
+/// @brief Case-insensitive regular expression matching with option flags and multi-output support (`regexpi(str, pat, ...)`).
+/// @param str Text to search.
+/// @param pat Regular expression pattern.
+/// @param opts Trailing option flags/selectors.
+/// @param outs Output spans.
+/// @param mr Memory resource.
+void regexpi(const Value &str, const Value &pat, keel::ArrayRef<Value> opts, keel::MutArrayRef<Value> outs, keel::Allocator *mr = nullptr);
 
 /// @brief Regular expression search helper.
 /// @param s Input text.
@@ -656,6 +928,15 @@ keel::Pair<Value, Value> strtok(const Value &str, keel::StringRef delim = " \t\n
 /// @see regexp, strrep
 [[nodiscard]] Value regexprep(const Value &str, const Value &pat, const Value &rep, bool ignoreCase = false, bool once = false, keel::Allocator *mr = nullptr);
 
+/// @brief Regular expression replacement with option flags (`regexprep(str, pat, rep, ...)`).
+/// @param str Original text.
+/// @param pat Regex pattern.
+/// @param rep Replacement string.
+/// @param opts Trailing option flags (`'ignorecase'`, `'once'`).
+/// @param mr Memory resource.
+/// @return Text with matches replaced.
+[[nodiscard]] Value regexprep(const Value &str, const Value &pat, const Value &rep, keel::ArrayRef<Value> opts, keel::Allocator *mr = nullptr);
+
 /// @brief Translates wildcard strings to regular expressions (`regexptranslate(type, str)`).
 /// @param type Translation type (`"wildcard"` or `"escape"`).
 /// @param str Input string.
@@ -671,6 +952,14 @@ keel::Pair<Value, Value> strtok(const Value &str, keel::StringRef delim = " \t\n
 /// @return Regex pattern Value.
 [[nodiscard]] Value regexptranslate(keel::StringRef type, const Value &str, keel::Allocator *mr = nullptr);
 
+/// @brief Translates wildcard or escaped string from Value inputs (`regexptranslate(op, str [, opt3])`).
+/// @param op Translation type Value (`"wildcard"` or `"escape"`).
+/// @param str Input string Value.
+/// @param opt3 Optional third argument.
+/// @param mr Memory resource.
+/// @return Regex pattern Value.
+[[nodiscard]] Value regexptranslate(const Value &op, const Value &str, const Value &opt3, keel::Allocator *mr = nullptr);
+
 /// @brief Validates a regular expression pattern, throwing Error on syntax failure.
 void regexValidate(keel::StringRef pattern, bool ignoreCase = false);
 
@@ -683,6 +972,20 @@ bool regexSearch(keel::StringRef text, keel::StringRef pattern, bool ignoreCase 
 /// @param mr Memory resource.
 /// @return Formatted string array.
 [[nodiscard]] Value compose(const Value &fmt, const Value &x, keel::Allocator *mr = nullptr);
+
+/// @brief Formats data into string array with trailing options (`compose(fmt, x, ...)`).
+/// @param fmt Format string.
+/// @param x First input array.
+/// @param opts Trailing arguments span.
+/// @param mr Memory resource.
+/// @return Formatted string array.
+[[nodiscard]] Value compose(const Value &fmt, const Value &x, keel::ArrayRef<Value> opts, keel::Allocator *mr = nullptr);
+
+/// @brief Formats variable argument list into character vector (`sprintf(fmt, ...)`).
+/// @param opts Argument span (`[]` or `[fmt, args...]`).
+/// @param mr Memory resource.
+/// @return Formatted character vector.
+[[nodiscard]] Value sprintfCall(keel::ArrayRef<Value> opts, keel::Allocator *mr = nullptr);
 
 /// @brief Formats single pass of format specification.
 /// @param fmt Format string.

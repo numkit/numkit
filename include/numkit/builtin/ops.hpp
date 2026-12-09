@@ -450,12 +450,28 @@ enum class TranspOp {
 /// @return Bitwise AND result.
 [[nodiscard]] Value bitand_(const Value &a, const Value &b, keel::Allocator *mr = nullptr);
 
+/// @brief Bitwise AND of integer or double arrays with optional assumed type (`bitand(a, b, assumedtype)`).
+/// @param a First operand.
+/// @param b Second operand.
+/// @param assumedType Optional assumed integer class name (or unset/empty).
+/// @param mr Memory resource.
+/// @return Bitwise AND result.
+[[nodiscard]] Value bitand_(const Value &a, const Value &b, const Value &assumedType, keel::Allocator *mr = nullptr);
+
 /// @brief Bitwise OR of integer arrays (`bitor(a, b)`).
 /// @param a First integer operand.
 /// @param b Second integer operand.
 /// @param mr Memory resource.
 /// @return Bitwise OR result.
 [[nodiscard]] Value bitor_(const Value &a, const Value &b, keel::Allocator *mr = nullptr);
+
+/// @brief Bitwise OR of integer or double arrays with optional assumed type (`bitor(a, b, assumedtype)`).
+/// @param a First operand.
+/// @param b Second operand.
+/// @param assumedType Optional assumed integer class name (or unset/empty).
+/// @param mr Memory resource.
+/// @return Bitwise OR result.
+[[nodiscard]] Value bitor_(const Value &a, const Value &b, const Value &assumedType, keel::Allocator *mr = nullptr);
 
 /// @brief Bitwise XOR of integer arrays (`bitxor(a, b)`).
 /// @param a First integer operand.
@@ -464,12 +480,28 @@ enum class TranspOp {
 /// @return Bitwise XOR result.
 [[nodiscard]] Value bitxor_(const Value &a, const Value &b, keel::Allocator *mr = nullptr);
 
+/// @brief Bitwise XOR of integer or double arrays with optional assumed type (`bitxor(a, b, assumedtype)`).
+/// @param a First operand.
+/// @param b Second operand.
+/// @param assumedType Optional assumed integer class name (or unset/empty).
+/// @param mr Memory resource.
+/// @return Bitwise XOR result.
+[[nodiscard]] Value bitxor_(const Value &a, const Value &b, const Value &assumedType, keel::Allocator *mr = nullptr);
+
 /// @brief Bitwise shift of integer values (`bitshift(a, k)`).
 /// @param a Input integer array.
 /// @param k Shift amount (positive for left shift, negative for right shift).
 /// @param mr Memory resource.
 /// @return Bitwise shifted values.
 [[nodiscard]] Value bitshift(const Value &a, const Value &k, keel::Allocator *mr = nullptr);
+
+/// @brief Bitwise shift with optional assumed integer class (`bitshift(a, k, assumedtype)`).
+/// @param a Input array.
+/// @param k Shift amount.
+/// @param assumedType Optional assumed integer class name (or unset/empty).
+/// @param mr Memory resource.
+/// @return Bitwise shifted values.
+[[nodiscard]] Value bitshift(const Value &a, const Value &k, const Value &assumedType, keel::Allocator *mr = nullptr);
 
 /// @brief Bitwise complement (`bitcmp(a, width)`).
 /// @param a Input integer array.
@@ -493,12 +525,29 @@ enum class TranspOp {
 /// @return Modified integer array.
 [[nodiscard]] Value bitset(const Value &a, const Value &n, const Value &val = Value(), keel::Allocator *mr = nullptr);
 
+/// @brief Sets specified bit with optional assumed integer class (`bitset(a, n, val, assumedtype)`).
+/// @param a Input array.
+/// @param n 1-based bit position index.
+/// @param val Bit value (0 or 1, unset/empty defaults to 1).
+/// @param assumedType Optional assumed integer class name (or unset/empty).
+/// @param mr Memory resource.
+/// @return Modified array.
+[[nodiscard]] Value bitset(const Value &a, const Value &n, const Value &val, const Value &assumedType, keel::Allocator *mr = nullptr);
+
 /// @brief Gets bit value at specified bit position in integer array (`bitget(a, n)`).
 /// @param a Input integer array.
 /// @param n 1-based bit position index.
 /// @param mr Memory resource.
 /// @return Bit values (0 or 1).
 [[nodiscard]] Value bitget(const Value &a, const Value &n, keel::Allocator *mr = nullptr);
+
+/// @brief Gets bit value with optional assumed integer class (`bitget(a, n, assumedtype)`).
+/// @param a Input array.
+/// @param n 1-based bit position index.
+/// @param assumedType Optional assumed integer class name (or unset/empty).
+/// @param mr Memory resource.
+/// @return Bit values (0 or 1).
+[[nodiscard]] Value bitget(const Value &a, const Value &n, const Value &assumedType, keel::Allocator *mr = nullptr);
 
 
 /// @}

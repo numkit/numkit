@@ -7,6 +7,7 @@
 #include <keel/core.h>
 #include <keel/math.h>
 #include <keel/memory.h>
+#include <keel/string.h>
 #include <keel/vmath.h>
 #include <numkit/builtin/elfun.hpp>
 #include <numkit/sys/coercions.hpp>
@@ -181,6 +182,28 @@ Value fix(const Value &x, Value *hint, keel::Allocator *mr)
 Value roundN(const Value &x, keel::i32 n, bool significant, keel::Allocator *mr)
 {
     return unaryDouble(x, [n, significant](keel::f64 v) { return roundNScalar(v, n, significant); }, mr);
+}
+
+Value round(const Value &x, const Value &n, const Value &type, keel::Allocator *mr)
+{
+    if (n.isUnset() || n.isEmpty())
+        return round(x, nullptr, mr);
+    const keel::i32 digits = argcheck::expectedInteger(
+        argcheck::expectedReal(n, 2, "digits", "round"), 2, "digits", "round");
+    bool significant = false;
+    if (!type.isUnset() && type.isText()) {
+        keel::String s = type.toString();
+        s.to_ascii_lower_in_place();
+        if      (s == "significant") significant = true;
+        else if (s == "decimals")    significant = false;
+        else
+            throw Error("round: type must be 'decimals' or 'significant'",
+                         0, 0, "round", "", "numkit:round:badType");
+    }
+    if (significant && digits < 1)
+        throw Error("round: N must be >= 1 for 'significant'",
+                     0, 0, "round", "", "numkit:round:badN");
+    return roundN(x, digits, significant, mr);
 }
 
 Value sign(const Value &x, Value *hint, keel::Allocator *mr)

@@ -628,9 +628,27 @@ Value isequal(const Value &a, const Value &b, keel::Allocator *mr)
     return Value::logicalScalar(valuesEqual(a, b, false, mr), mr);
 }
 
+Value isequal(keel::ArrayRef<Value> args, keel::Allocator *mr)
+{
+    argcheck::checkNargin(args.size(), 2u, "isequal");
+    bool eq = true;
+    for (keel::usize i = 1u; i < args.size() && eq; ++i)
+        eq = valuesEqual(args[0], args[i], false, mr);
+    return Value::logicalScalar(eq, mr);
+}
+
 Value isequaln(const Value &a, const Value &b, keel::Allocator *mr)
 {
     return Value::logicalScalar(valuesEqual(a, b, true, mr), mr);
+}
+
+Value isequaln(keel::ArrayRef<Value> args, keel::Allocator *mr)
+{
+    argcheck::checkNargin(args.size(), 2u, "isequaln");
+    bool eq = true;
+    for (keel::usize i = 1u; i < args.size() && eq; ++i)
+        eq = valuesEqual(args[0], args[i], true, mr);
+    return Value::logicalScalar(eq, mr);
 }
 
 Value classOf(const Value &x, keel::Allocator *mr)

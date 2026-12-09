@@ -414,6 +414,63 @@ Value reshape(const Value &x, keel::ArrayRef<keel::usize> dims, keel::Allocator 
     return reshapeND(x, dims, mr);
 }
 
+namespace {
+
+keel::Array<keel::usize> parseReshapeDims(const Value &x, keel::ArrayRef<Value> sizeArgs,
+                                          keel::ArenaTemp &scratch)
+{
+    keel::Array<keel::usize> dims(scratch.allocator());
+    if (sizeArgs.size() == 1u && !sizeArgs[0].isScalar() && !sizeArgs[0].isEmpty()) {
+        argcheck::reshapeSizeReal(sizeArgs[0], "reshape");
+        const keel::ArrayRef<keel::f64> sv = sizeArgs[0].viewDouble(scratch);
+        dims.reserve(sv.size());
+        for (keel::usize i = 0u; i < sv.size(); ++i)
+            dims.push_back(argcheck::reshapeSize(sv[i], "reshape"));
+    } else {
+        const keel::usize dimCount = sizeArgs.size();
+        dims.assign(dimCount, 1u);
+        keel::i32 inferPos = -1;
+        keel::usize knownProd = 1u;
+        for (keel::usize i = 0u; i < dimCount; ++i) {
+            if (sizeArgs[i].isEmpty()) {
+                if (inferPos >= 0)
+                    throw Error("reshape: only one size dimension may be "
+                                "inferred with []; found a second one.",
+                                0, 0, "reshape", "", "numkit:reshape:multipleInferred");
+                inferPos = keel::as<keel::i32>(i);
+            } else {
+                dims[i] = argcheck::reshapeSize(
+                    argcheck::reshapeSizeArg(sizeArgs[i], "reshape"), "reshape");
+                knownProd *= dims[i];
+            }
+        }
+        if (inferPos >= 0) {
+            if (knownProd == 0u || x.numel() % knownProd != 0u)
+                throw Error(keel::format("reshape: product of known dimensions ({}) "
+                                         "does not divide the total number of elements ({}).",
+                                         knownProd, x.numel()),
+                            0, 0, "reshape", "", "numkit:reshape:notDivisible");
+            dims[inferPos] = x.numel() / knownProd;
+        }
+    }
+    stripTrailingOnes(dims);
+    return dims;
+}
+
+} // namespace
+
+Value reshape(const Value &x, const Value &dim1, keel::ArrayRef<Value> moreDims, keel::Allocator *mr)
+{
+    keel::ArenaTemp scratch = keel::get_scratch(mr);
+    keel::Array<Value> sizeArgs(scratch.allocator());
+    sizeArgs.reserve(1u + moreDims.size());
+    sizeArgs.push_back(dim1);
+    for (const auto &d : moreDims)
+        sizeArgs.push_back(d);
+    keel::Array<keel::usize> dims = parseReshapeDims(x, sizeArgs.as_ref(), scratch);
+    return reshape(x, keel::ArrayRef<keel::usize>(dims.data(), dims.size()), mr);
+}
+
 // ── pagetranspose / pagectranspose ───────────────────────────────────
 
 Value pagetranspose(const Value &x, keel::Allocator *mr)
@@ -453,8 +510,10 @@ Surface3 cylinder(const Value &R, keel::usize n, keel::Allocator *mr)
     auto X = Value::matrixUninit(rows, cols, ValueType::DOUBLE, mr);
     auto Y = Value::matrixUninit(rows, cols, ValueType::DOUBLE, mr);
     auto Z = Value::matrixUninit(rows, cols, ValueType::DOUBLE, mr);
+    keel::ArenaTemp scratch = keel::get_scratch(mr);
+    const keel::ArrayRef<keel::f64> rv = R.viewDouble(scratch);
     keel::linalg::cylinder_grid(
-        keel::ArrayRef<keel::f64>(R.doubleData(), rows), n,
+        rv, n,
         keel::MutMatRef<keel::f64>(keel::MutArrayRef<keel::f64>(X.doubleDataMut(), rows * cols), rows, cols),
         keel::MutMatRef<keel::f64>(keel::MutArrayRef<keel::f64>(Y.doubleDataMut(), rows * cols), rows, cols),
         keel::MutMatRef<keel::f64>(keel::MutArrayRef<keel::f64>(Z.doubleDataMut(), rows * cols), rows, cols));
@@ -473,6 +532,59 @@ Surface3 ellipsoid(keel::f64 xc, keel::f64 yc, keel::f64 zc, keel::f64 xr, keel:
         keel::MutMatRef<keel::f64>(keel::MutArrayRef<keel::f64>(Y.doubleDataMut(), m * m), m, m),
         keel::MutMatRef<keel::f64>(keel::MutArrayRef<keel::f64>(Z.doubleDataMut(), m * m), m, m));
     return { keel::move(X), keel::move(Y), keel::move(Z) };
+}
+
+void sphere(const Value &nOpt, keel::MutArrayRef<Value> outs, keel::Allocator *mr)
+{
+    keel::usize n = 20u;
+    if (!nOpt.isUnset())
+        n = keel::as<keel::usize>(argcheck::expectedPositiveInteger(
+            argcheck::expectedReal(nOpt, 1, "n", "sphere"), 1, "n", "sphere"));
+    auto s = sphere(n, mr);
+    if (outs.size() > 0u) outs[0] = keel::move(s.X);
+    if (outs.size() > 1u) outs[1] = keel::move(s.Y);
+    if (outs.size() > 2u) outs[2] = keel::move(s.Z);
+}
+
+void cylinder(const Value &rOrN, const Value &nOpt, keel::MutArrayRef<Value> outs, keel::Allocator *mr)
+{
+    keel::usize n = 20u;
+    Value R;
+    if (rOrN.isUnset()) {
+        R = Value::matrix(1u, 2u, ValueType::DOUBLE, mr);
+        R.doubleDataMut()[0] = 1.0;
+        R.doubleDataMut()[1] = 1.0;
+    } else if (rOrN.isScalar() && nOpt.isUnset()) {
+        n = keel::as<keel::usize>(argcheck::expectedPositiveInteger(
+            argcheck::expectedReal(rOrN, 1, "n", "cylinder"), 1, "n", "cylinder"));
+        R = Value::matrix(1u, 2u, ValueType::DOUBLE, mr);
+        R.doubleDataMut()[0] = 1.0;
+        R.doubleDataMut()[1] = 1.0;
+    } else {
+        R = rOrN;
+        if (!nOpt.isUnset())
+            n = keel::as<keel::usize>(argcheck::expectedPositiveInteger(
+                argcheck::expectedReal(nOpt, 2, "n", "cylinder"), 2, "n", "cylinder"));
+    }
+    auto s = cylinder(R, n, mr);
+    if (outs.size() > 0u) outs[0] = keel::move(s.X);
+    if (outs.size() > 1u) outs[1] = keel::move(s.Y);
+    if (outs.size() > 2u) outs[2] = keel::move(s.Z);
+}
+
+void ellipsoid(const Value &xc, const Value &yc, const Value &zc,
+               const Value &xr, const Value &yr, const Value &zr,
+               const Value &nOpt, keel::MutArrayRef<Value> outs, keel::Allocator *mr)
+{
+    keel::usize n = 20u;
+    if (!nOpt.isUnset())
+        n = keel::as<keel::usize>(argcheck::expectedPositiveInteger(
+            argcheck::expectedReal(nOpt, 7, "n", "ellipsoid"), 7, "n", "ellipsoid"));
+    auto s = ellipsoid(xc.toScalar(), yc.toScalar(), zc.toScalar(),
+                       xr.toScalar(), yr.toScalar(), zr.toScalar(), n, mr);
+    if (outs.size() > 0u) outs[0] = keel::move(s.X);
+    if (outs.size() > 1u) outs[1] = keel::move(s.Y);
+    if (outs.size() > 2u) outs[2] = keel::move(s.Z);
 }
 
 // ── peaks ────────────────────────────────────────────────────────────
@@ -513,6 +625,29 @@ Value pagemtimes(const Value &x, TranspOp tx, const Value &y, TranspOp ty, keel:
     if (x.type() == ValueType::SINGLE || y.type() == ValueType::SINGLE)
         return pagemtimesImpl<keel::f32  >(x, tx, y, ty, mr);
     return     pagemtimesImpl<keel::f64 >(x, tx, y, ty, mr);
+}
+
+Value pagemtimes(const Value &x, const Value &a1, const Value &a2, const Value &a3, keel::Allocator *mr)
+{
+    if (a2.isUnset() && a3.isUnset())
+        return pagemtimes(x, a1, mr);
+    if (!a2.isUnset() && !a3.isUnset()) {
+        auto parseFlag = [](const Value &v) -> TranspOp {
+            if (!v.isText())
+                throw Error("pagemtimes: transpose flag must be a string",
+                            0, 0, "pagemtimes", "", "numkit:pagemtimes:flagType");
+            const keel::String s = v.toString();
+            if (s == "none")       return TranspOp::None;
+            if (s == "transpose")  return TranspOp::Transpose;
+            if (s == "ctranspose") return TranspOp::CTranspose;
+            throw Error(keel::format("pagemtimes: invalid transpose flag '{}' "
+                                     "(expected 'none', 'transpose', or 'ctranspose')", s),
+                        0, 0, "pagemtimes", "", "numkit:pagemtimes:invalidFlag");
+        };
+        return pagemtimes(x, parseFlag(a1), a2, parseFlag(a3), mr);
+    }
+    throw Error("pagemtimes: expected 2 or 4 arguments",
+                0, 0, "pagemtimes", "", "numkit:pagemtimes:nargin");
 }
 
 

@@ -20,6 +20,8 @@
 #include <numkit/builtin/strfun.hpp>
 #include <numkit/builtin/iofun.hpp>
 
+#include <numkit/value/argcheck.hpp>
+#include <numkit/value/dims_args.hpp>
 #include <numkit/value/value.hpp>
 #include <numkit/value/error.hpp>
 
@@ -871,6 +873,148 @@ Value convertContainedStringsToChars(const Value &v, keel::Allocator *mr)
         return s;
     }
     return v;
+}
+
+Value dec2bin(const Value &d, const Value &minDigits, keel::Allocator *mr)
+{
+    keel::i32 n = (!minDigits.isEmpty())
+        ? argcheck::expectedInteger(
+            argcheck::expectedReal(minDigits, 2, "n", "dec2bin"), 2, "n", "dec2bin")
+        : 0;
+    return dec2bin(d, n, mr);
+}
+
+Value dec2hex(const Value &d, const Value &minDigits, keel::Allocator *mr)
+{
+    keel::i32 n = (!minDigits.isEmpty())
+        ? argcheck::expectedInteger(
+            argcheck::expectedReal(minDigits, 2, "n", "dec2hex"), 2, "n", "dec2hex")
+        : 0;
+    return dec2hex(d, n, mr);
+}
+
+Value dec2base(const Value &d, const Value &baseVal, const Value &minDigits, keel::Allocator *mr)
+{
+    const keel::f64 bv = argcheck::expectedReal(baseVal, 2, "base", "dec2base");
+    argcheck::expectedInteger(bv, 2, "base", "dec2base");
+    argcheck::expectedBetween(bv, 2, 36, 2, "base", "dec2base");
+    const keel::i32 base = keel::as<keel::i32>(bv);
+    const keel::i32 len = (!minDigits.isEmpty())
+        ? argcheck::expectedInteger(
+            argcheck::expectedReal(minDigits, 3, "len", "dec2base"), 3, "len", "dec2base")
+        : 0;
+    return dec2base(d, base, len, mr);
+}
+
+Value base2dec(const Value &s, const Value &baseVal, keel::Allocator *mr)
+{
+    const keel::f64 bv = argcheck::expectedReal(baseVal, 2, "base", "base2dec");
+    argcheck::expectedInteger(bv, 2, "base", "base2dec");
+    argcheck::expectedBetween(bv, 2, 36, 2, "base", "base2dec");
+    return base2dec(s, keel::as<keel::i32>(bv), mr);
+}
+
+void rat(const Value &x, const Value &tol, keel::MutArrayRef<Value> outs, keel::Allocator *mr)
+{
+    const keel::f64 userTol = !tol.isEmpty() ? tol.toScalar() : -1.0;
+    if (outs.size() <= 1u) {
+        if (!outs.empty())
+            outs[0] = rat(x, userTol > 0 ? userTol : 0.0, mr);
+        return;
+    }
+    const auto &dims = x.dims();
+    const keel::usize n = x.numel();
+    Value N = dims.is3D()
+        ? Value::matrix3d(dims.rows(), dims.cols(), dims.pages(), ValueType::DOUBLE, mr)
+        : Value::matrix(dims.rows(), dims.cols(), ValueType::DOUBLE, mr);
+    Value D = dims.is3D()
+        ? Value::matrix3d(dims.rows(), dims.cols(), dims.pages(), ValueType::DOUBLE, mr)
+        : Value::matrix(dims.rows(), dims.cols(), ValueType::DOUBLE, mr);
+    keel::f64 *Nd = N.doubleDataMut();
+    keel::f64 *Dd = D.doubleDataMut();
+    keel::ArenaTemp scratch = keel::get_scratch(mr);
+    const keel::ArrayRef<keel::f64> xv = x.viewDouble(scratch);
+    for (keel::usize i = 0; i < n; ++i) {
+        const keel::f64 v = xv[i];
+        if (!keel::is_finite(v)) {
+            if (keel::is_nan(v)) {
+                Nd[i] = keel::Limits<keel::f64>::quiet_nan();
+                Dd[i] = keel::Limits<keel::f64>::quiet_nan();
+            } else {
+                Nd[i] = v;
+                Dd[i] = 1.0;
+            }
+            continue;
+        }
+        const keel::f64 t = (userTol > 0) ? userTol : defaultRatTol(v);
+        const auto exp = ratExpansion(v, t);
+        Nd[i] = keel::as<keel::f64>(exp.p);
+        Dd[i] = keel::as<keel::f64>(exp.q);
+    }
+    outs[0] = keel::move(N);
+    outs[1] = keel::move(D);
+}
+
+Value rats(const Value &x, const Value &lenVal, keel::Allocator *mr)
+{
+    keel::i32 len = (!lenVal.isEmpty())
+        ? argcheck::expectedInteger(
+            argcheck::expectedReal(lenVal, 2, "len", "rats"), 2, "len", "rats")
+        : 13;
+    return rats(x, len, mr);
+}
+
+void strtok(const Value &str, const Value &delimVal, keel::MutArrayRef<Value> outs, keel::Allocator *mr)
+{
+    const keel::String delim = (!delimVal.isUnset())
+        ? delimVal.toString()
+        : keel::String::from(" \t\r\n\f\v");
+    auto [tok, rem] = numkit::builtin::strtok(str, delim, mr);
+    if (!outs.empty())
+        outs[0] = keel::move(tok);
+    if (outs.size() >= 2u)
+        outs[1] = keel::move(rem);
+}
+
+Value strings(keel::ArrayRef<Value> dimsArgs, keel::Allocator *mr)
+{
+    keel::ArenaTemp scratch = keel::get_scratch(mr);
+    auto d = parseDimsArgsND(dimsArgs, "strings", scratch.allocator());
+    return stringsND(keel::ArrayRef<keel::usize>(d.data(), d.size()), mr);
+}
+
+Value compose(const Value &fmt, const Value &x, keel::ArrayRef<Value> opts, keel::Allocator *mr)
+{
+    (void)opts;
+    return compose(fmt, x, mr);
+}
+
+Value strjust(const Value &M, const Value &sideVal, keel::Allocator *mr)
+{
+    keel::String side = keel::String::from("right");
+    if (!sideVal.isUnset()) {
+        if (!sideVal.isText())
+            throw Error("strjust: side must be a char or string",
+                        0, 0, "strjust", "", "numkit:strjust:badSide");
+        side = sideVal.toString();
+    }
+    return strjust(M, side, mr);
+}
+
+Value split(const Value &s, const Value &delim, const Value &dim, keel::Allocator *mr)
+{
+    (void)dim;
+    if (delim.isUnset()) {
+        Value sp = Value::fromString(" ", mr);
+        return split(s, sp, mr);
+    }
+    return split(s, delim, mr);
+}
+
+Value join(const Value &arr, const Value &delim, const Value &dim, keel::Allocator *mr)
+{
+    (void)dim;
+    return join(arr, delim.isUnset() ? Value::Empty : delim, mr);
 }
 
 } // namespace numkit::builtin

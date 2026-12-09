@@ -47,6 +47,13 @@ using ::numkit::sys::randperm;
 /// @see prod, mean, cumsum
 [[nodiscard]] Value sum(const Value &x, keel::i32 dim, keel::Allocator *mr = nullptr);
 
+/// @brief Option-aware sum of array elements (`sum(x, ...)`).
+/// @param x Input array.
+/// @param opts Optional flags/dims (`dim`, `vecdim`, `'all'`, `'default'`/`'double'`/`'native'`, `'omitnan'`/`'includenan'`).
+/// @param mr Memory resource for allocations.
+/// @return Sum array.
+[[nodiscard]] Value sum(const Value &x, keel::ArrayRef<Value> opts, keel::Allocator *mr = nullptr);
+
 /// @brief Product of array elements along first non-singleton dimension (`prod(x)`).
 /// @param x Input array.
 /// @param mr Memory resource.
@@ -62,6 +69,13 @@ using ::numkit::sys::randperm;
 /// @see sum, mean, cumprod
 [[nodiscard]] Value prod(const Value &x, keel::i32 dim, keel::Allocator *mr = nullptr);
 
+/// @brief Option-aware product of array elements (`prod(x, ...)`).
+/// @param x Input array.
+/// @param opts Optional flags/dims (`dim`, `vecdim`, `'all'`, `'default'`/`'double'`/`'native'`, `'omitnan'`/`'includenan'`).
+/// @param mr Memory resource.
+/// @return Product array.
+[[nodiscard]] Value prod(const Value &x, keel::ArrayRef<Value> opts, keel::Allocator *mr = nullptr);
+
 /// @brief Mean (arithmetic average) of array elements (`mean(x)`).
 /// @param x Input array.
 /// @param mr Memory resource.
@@ -76,6 +90,13 @@ using ::numkit::sys::randperm;
 /// @return Mean array.
 /// @see sum, median
 [[nodiscard]] Value mean(const Value &x, keel::i32 dim, keel::Allocator *mr = nullptr);
+
+/// @brief Option-aware mean (arithmetic average) of array elements (`mean(x, ...)`).
+/// @param x Input array.
+/// @param opts Optional flags/dims (`dim`, `vecdim`, `'all'`, `'default'`/`'double'`/`'native'`, `'omitnan'`/`'includenan'`).
+/// @param mr Memory resource.
+/// @return Mean array.
+[[nodiscard]] Value mean(const Value &x, keel::ArrayRef<Value> opts, keel::Allocator *mr = nullptr);
 
 /// @brief Largest elements in array. Returns tuple `(values, indices)` (`[M, I] = max(x)`).
 /// @param x Input array.
@@ -146,6 +167,20 @@ keel::Tuple<Value, Value> minOmitNan(const Value &x, keel::i32 dim, keel::Alloca
 /// @param mr Memory resource.
 /// @return Element-wise minimum.
 [[nodiscard]] Value minOmitNanBinary(const Value &a, const Value &b, keel::Allocator *mr = nullptr);
+
+/// @brief Option-aware maximum reduction or elementwise maximum (`[M, I] = max(a, ...)`).
+/// @param a First array operand.
+/// @param opts Optional second array or reduction dimension/flags (`[]`, `dim`, `'all'`, `'omitnan'`, `'includenan'`, `'linear'`).
+/// @param outs Output slots (`1` for values, `2` for `[values, indices]`).
+/// @param mr Memory resource.
+void max(const Value &a, keel::ArrayRef<Value> opts, keel::MutArrayRef<Value> outs, keel::Allocator *mr = nullptr);
+
+/// @brief Option-aware minimum reduction or elementwise minimum (`[M, I] = min(a, ...)`).
+/// @param a First array operand.
+/// @param opts Optional second array or reduction dimension/flags (`[]`, `dim`, `'all'`, `'omitnan'`, `'includenan'`, `'linear'`).
+/// @param outs Output slots (`1` for values, `2` for `[values, indices]`).
+/// @param mr Memory resource.
+void min(const Value &a, keel::ArrayRef<Value> opts, keel::MutArrayRef<Value> outs, keel::Allocator *mr = nullptr);
 
 /// @brief Cumulative sum of array elements (`cumsum(x)`).
 /// @param x Input array.
@@ -231,8 +266,115 @@ keel::Tuple<Value, Value> minOmitNan(const Value &x, keel::i32 dim, keel::Alloca
 /// @return Logical array.
 [[nodiscard]] Value allOf(const Value &x, keel::i32 dim = 0, keel::Allocator *mr = nullptr);
 
+/// @brief Option-aware logical any reduction (`any(x, ...)`).
+/// @param x Input array.
+/// @param opts Optional `'all'`, scalar `dim`, or dimension vector.
+/// @param mr Memory resource.
+/// @return Logical array.
+[[nodiscard]] Value any(const Value &x, keel::ArrayRef<Value> opts, keel::Allocator *mr = nullptr);
+
+/// @brief Option-aware logical all reduction (`all(x, ...)`).
+/// @param x Input array.
+/// @param opts Optional `'all'`, scalar `dim`, or dimension vector.
+/// @param mr Memory resource.
+/// @return Logical array.
+[[nodiscard]] Value all(const Value &x, keel::ArrayRef<Value> opts, keel::Allocator *mr = nullptr);
+
+/// @brief Option-aware cumulative sum (`cumsum(x, ...)`).
+/// @param x Input array.
+/// @param opts Optional `dim`, `'forward'`/`'reverse'`, `'omitnan'`/`'includenan'`.
+/// @param mr Memory resource.
+/// @return Cumulative sum array.
+[[nodiscard]] Value cumsum(const Value &x, keel::ArrayRef<Value> opts, keel::Allocator *mr = nullptr);
+
+/// @brief Option-aware cumulative product (`cumprod(x, ...)`).
+/// @param x Input array.
+/// @param opts Optional `dim`, `'forward'`/`'reverse'`, `'omitnan'`/`'includenan'`.
+/// @param mr Memory resource.
+/// @return Cumulative product array.
+[[nodiscard]] Value cumprod(const Value &x, keel::ArrayRef<Value> opts, keel::Allocator *mr = nullptr);
+
+/// @brief Option-aware cumulative maximum (`[Y, I] = cummax(x, ...)`).
+/// @param x Input array.
+/// @param opts Optional `dim`, `'forward'`/`'reverse'`, `'omitnan'`/`'includenan'`.
+/// @param outs Output slots (`1` for values, `2` for `[values, indices]`).
+/// @param mr Memory resource.
+void cummax(const Value &x, keel::ArrayRef<Value> opts, keel::MutArrayRef<Value> outs, keel::Allocator *mr = nullptr);
+
+/// @brief Option-aware cumulative minimum (`[Y, I] = cummin(x, ...)`).
+/// @param x Input array.
+/// @param opts Optional `dim`, `'forward'`/`'reverse'`, `'omitnan'`/`'includenan'`.
+/// @param outs Output slots (`1` for values, `2` for `[values, indices]`).
+/// @param mr Memory resource.
+void cummin(const Value &x, keel::ArrayRef<Value> opts, keel::MutArrayRef<Value> outs, keel::Allocator *mr = nullptr);
+
+/// @brief Option-aware discrete differences (`diff(x, n, dim)`).
+/// @param x Input array.
+/// @param opts Optional `[n, dim]`.
+/// @param mr Memory resource.
+/// @return Difference array.
+[[nodiscard]] Value diff(const Value &x, keel::ArrayRef<Value> opts, keel::Allocator *mr = nullptr);
+
+// ── Grid Vectors & Storage Conversion ───────────────────────────────────────
+
+/// @brief Generates linearly spaced row vector (`linspace(d1, d2)` / `linspace(d1, d2, n)`).
+/// @param d1 Start scalar value.
+/// @param d2 End scalar value.
+/// @param n Optional point count (default 100 when unset).
+/// @param mr Memory resource.
+/// @return Row vector of linearly spaced points.
+[[nodiscard]] Value linspace(const Value &d1, const Value &d2, const Value &n = Value(), keel::Allocator *mr = nullptr);
+
+/// @brief Generates logarithmically spaced row vector (`logspace(d1, d2)` / `logspace(d1, d2, n)`).
+/// @param d1 Start exponent scalar.
+/// @param d2 End exponent scalar (or `pi` for `10^d1 .. pi`).
+/// @param n Optional point count (default 50 when unset).
+/// @param mr Memory resource.
+/// @return Row vector of logarithmically spaced points.
+[[nodiscard]] Value logspace(const Value &d1, const Value &d2, const Value &n = Value(), keel::Allocator *mr = nullptr);
+
+/// @brief Converts sparse storage to full dense representation (`full(x)`).
+/// @param x Input array.
+/// @param mr Memory resource.
+/// @return Dense array.
+[[nodiscard]] Value full(const Value &x, keel::Allocator *mr = nullptr);
+
 // ── Random Number Generation ────────────────────────────────────────────────
-// See RngContext-taking declarations re-exported at header top.
+
+/// @brief Uniformly distributed pseudorandom numbers (`rand(...)`).
+/// @param opts Optional leading `RandStream` object, legacy state/seed flags, size arguments, and type name.
+/// @param rng Session RNG context used when no `RandStream` object is passed.
+/// @param mr Memory resource.
+/// @return Array of uniform pseudorandom values (or queried RNG state/seed).
+[[nodiscard]] Value rand(keel::ArrayRef<Value> opts, sys::RngContext *rng, keel::Allocator *mr = nullptr);
+
+/// @brief Normally distributed pseudorandom numbers (`randn(...)`).
+/// @param opts Optional leading `RandStream` object, legacy state/seed flags, size arguments, and type name.
+/// @param rng Session RNG context used when no `RandStream` object is passed.
+/// @param mr Memory resource.
+/// @return Array of standard normal pseudorandom values (or queried RNG state/seed).
+[[nodiscard]] Value randn(keel::ArrayRef<Value> opts, sys::RngContext *rng, keel::Allocator *mr = nullptr);
+
+/// @brief Uniformly distributed pseudorandom integers (`randi(...)`).
+/// @param opts Optional leading `RandStream` object, upper bound or `[imin, imax]`, size arguments, and type name.
+/// @param rng Session RNG context used when no `RandStream` object is passed.
+/// @param mr Memory resource.
+/// @return Array of pseudorandom integers.
+[[nodiscard]] Value randi(keel::ArrayRef<Value> opts, sys::RngContext *rng, keel::Allocator *mr = nullptr);
+
+/// @brief Random permutation of integers (`randperm(n[, k])`).
+/// @param opts Optional leading `RandStream` object, integer `n`, and optional selection count `k`.
+/// @param rng Session RNG context used when no `RandStream` object is passed.
+/// @param mr Memory resource.
+/// @return Row vector of permuted integers `1..n`.
+[[nodiscard]] Value randperm(keel::ArrayRef<Value> opts, sys::RngContext *rng, keel::Allocator *mr = nullptr);
+
+/// @brief Control random number generator seed and state (`rng(...)`).
+/// @param opts Optional seed, `'default'`, `'shuffle'`, generator name, or state struct.
+/// @param rng Session RNG context.
+/// @param outs Output slot (`0` to skip state snapshot, `1` to return previous state struct).
+/// @param mr Memory resource.
+void rng(keel::ArrayRef<Value> opts, sys::RngContext *rng, keel::MutArrayRef<Value> outs, keel::Allocator *mr = nullptr);
 
 /// @}
 } // namespace numkit::builtin

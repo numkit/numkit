@@ -8,8 +8,10 @@
 #include <keel/array.h>
 #include <keel/string.h>
 #include <keel/utf8.h>
+#include <numkit/builtin/iofun.hpp>
 #include <numkit/builtin/strfun.hpp>
 
+#include <numkit/value/argcheck.hpp>
 #include <numkit/value/value.hpp>
 #include <numkit/value/error.hpp>
 
@@ -383,6 +385,14 @@ Value sprintf(const Value &fmt, keel::ArrayRef<Value> args, keel::Allocator *mr)
         return Value::fromString("", p);
     keel::String result = formatCyclic(fmt.toString(), args, 0, mr);
     return Value::fromString(result, p);
+}
+
+Value sprintfCall(keel::ArrayRef<Value> opts, keel::Allocator *mr)
+{
+    argcheck::checkNargin(opts.size(), 0u, 256u, "sprintf");
+    if (opts.empty())
+        return Value::fromString("", mr);
+    return sprintf(opts[0], opts.slice(1u), mr);
 }
 
 } // namespace numkit::builtin

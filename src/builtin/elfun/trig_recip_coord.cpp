@@ -579,4 +579,56 @@ Value sph2cart(keel::ArrayRef<Value> args, keel::Allocator *mr)
     return sph2cart(args[0], args[1], args[2], mr).x;
 }
 
+void cart2pol(const Value &x, const Value &y, const Value &z,
+              keel::MutArrayRef<Value> outs, keel::Allocator *mr)
+{
+    if (outs.empty()) return;
+    if (!z.isUnset()) {
+        auto [theta, rho, zv] = cart2pol(x, y, z, mr);
+        outs[0] = keel::move(theta);
+        if (outs.size() > 1u) outs[1] = keel::move(rho);
+        if (outs.size() > 2u) outs[2] = keel::move(zv);
+        return;
+    }
+    auto [theta, rho] = cart2pol(x, y, mr);
+    outs[0] = keel::move(theta);
+    if (outs.size() > 1u) outs[1] = keel::move(rho);
+}
+
+void pol2cart(const Value &theta, const Value &rho, const Value &z,
+              keel::MutArrayRef<Value> outs, keel::Allocator *mr)
+{
+    if (outs.empty()) return;
+    if (!z.isUnset()) {
+        auto [xv, yv, zv] = pol2cart(theta, rho, z, mr);
+        outs[0] = keel::move(xv);
+        if (outs.size() > 1u) outs[1] = keel::move(yv);
+        if (outs.size() > 2u) outs[2] = keel::move(zv);
+        return;
+    }
+    auto [xv, yv] = pol2cart(theta, rho, mr);
+    outs[0] = keel::move(xv);
+    if (outs.size() > 1u) outs[1] = keel::move(yv);
+}
+
+void cart2sph(const Value &x, const Value &y, const Value &z,
+              keel::MutArrayRef<Value> outs, keel::Allocator *mr)
+{
+    if (outs.empty()) return;
+    auto [az, el, r] = cart2sph(x, y, z, mr);
+    outs[0] = keel::move(az);
+    if (outs.size() > 1u) outs[1] = keel::move(el);
+    if (outs.size() > 2u) outs[2] = keel::move(r);
+}
+
+void sph2cart(const Value &az, const Value &el, const Value &r,
+              keel::MutArrayRef<Value> outs, keel::Allocator *mr)
+{
+    if (outs.empty()) return;
+    auto [xv, yv, zv] = sph2cart(az, el, r, mr);
+    outs[0] = keel::move(xv);
+    if (outs.size() > 1u) outs[1] = keel::move(yv);
+    if (outs.size() > 2u) outs[2] = keel::move(zv);
+}
+
 } // namespace numkit::builtin

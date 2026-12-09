@@ -11,6 +11,7 @@
 #include <keel/utf8.h>
 #include <keel/vmath.h>
 #include <numkit/builtin/datatypes.hpp>
+#include <numkit/builtin/elfun.hpp>
 
 #include <numkit/value/argcheck.hpp>
 #include <numkit/value/error.hpp>
@@ -37,6 +38,11 @@ namespace {
 template <typename T>
 Value numericConstructor(ValueType targetType, const Value &x, keel::Allocator *mr)
 {
+    if (x.isUnset()) {
+        auto r = Value::matrix(1, 1, targetType, mr);
+        *static_cast<T *>(r.rawDataMut()) = static_cast<T>(0);
+        return r;
+    }
     argcheck::require(x, mtypeName(targetType), "x", 1, argcheck::kNumericLogicalChar);
     if (x.isComplex()) {
         if (targetType == ValueType::SINGLE) {
@@ -226,6 +232,28 @@ Value cast(const Value &x, keel::StringRef classname, keel::Allocator *mr)
                  0, 0, "cast", "", "numkit:cast:badClass");
 }
 
+Value cast(const Value &v, const Value &targetOrLike, const Value &proto, keel::Allocator *mr)
+{
+    if (!targetOrLike.isText())
+        throw Error("cast: second arg must be a class name or 'like'",
+                    0, 0, "cast", "", "numkit:cast:badClass");
+    const keel::String target = targetOrLike.toString();
+    if (target == "like") {
+        if (proto.isUnset())
+            argcheck::checkNargin(2u, 3u, "cast");
+        const keel::StringRef cname = proto.isSingleComplex()
+                                          ? keel::StringRef("single")
+                                          : keel::StringRef(mtypeName(proto.type()));
+        Value r = cast(v, cname, mr);
+        if (proto.isComplex() && !r.isComplex())
+            r = complex(r, mr);
+        return r;
+    }
+    if (!proto.isUnset())
+        argcheck::checkNargin(3u, 2u, 2u, "cast");
+    return cast(v, target, mr);
+}
+
 
 // Map a reference engine classname string → (ValueType, element-size-in-bytes).
 
@@ -264,6 +292,14 @@ Value typecast(const Value &x, keel::StringRef classname, keel::Allocator *mr)
     if (totalBytes > 0)
         keel::mem_copy(out.rawDataMut(), x.rawData(), totalBytes);
     return out;
+}
+
+Value typecast(const Value &x, const Value &datatype, keel::Allocator *mr)
+{
+    if (!datatype.isText())
+        throw Error("typecast: classname must be a char or string",
+                    0, 0, "typecast", "", "numkit:typecast:badClass");
+    return typecast(x, datatype.toString(), mr);
 }
 
 Value swapbytes(const Value &x, keel::Allocator *mr)

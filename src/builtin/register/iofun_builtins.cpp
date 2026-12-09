@@ -10,23 +10,15 @@
 #include <keel/string.h>
 #include <keel/utf8.h>
 #include <numkit/builtin/iofun.hpp>
+#include <numkit/builtin/strfun.hpp>
 #include <numkit/core/engine.hpp>
 #include <numkit/core/types.hpp>
+#include <numkit/runtime/io.hpp>
+#include <numkit/sys/bind.hpp>
 #include <numkit/value/argcheck.hpp>
+#include <numkit/value/error.hpp>
+#include <numkit/value/shape_ops.hpp>
 #include <numkit/value/value.hpp>
-
-// Each registered adapter in iofun/*_reg.cpp enforces argcheck::checkNargin.
-namespace numkit::builtin::detail {
-void builtin_disp(keel::ArrayRef<Value>, keel::usize, keel::MutArrayRef<Value>, CallContext&);
-void builtin_display(keel::ArrayRef<Value>, keel::usize, keel::MutArrayRef<Value>, CallContext&);
-void builtin_fprintf(keel::ArrayRef<Value>, keel::usize, keel::MutArrayRef<Value>, CallContext&);
-void builtin_fscanf(keel::ArrayRef<Value>, keel::usize, keel::MutArrayRef<Value>, CallContext&);
-void builtin_sprintf(keel::ArrayRef<Value>, keel::usize, keel::MutArrayRef<Value>, CallContext&);
-void builtin_sscanf(keel::ArrayRef<Value>, keel::usize, keel::MutArrayRef<Value>, CallContext&);
-void builtin_textscan(keel::ArrayRef<Value>, keel::usize, keel::MutArrayRef<Value>, CallContext&);
-void builtin_textread(keel::ArrayRef<Value>, keel::usize, keel::MutArrayRef<Value>, CallContext&);
-} // namespace numkit::builtin::detail
-#include <keel/number.h>
 
 namespace numkit::builtin::detail {
 
@@ -307,15 +299,76 @@ void register_web_io(Engine &engine);
 void register_archive_io(Engine &engine);
 void register_hdf5_io(Engine &engine);
 
+namespace {
+
+inline keel::MutArrayRef<Value> sliceRequestedOuts(keel::MutArrayRef<Value> outs, keel::usize nargout) noexcept
+{
+    const keel::usize want = (nargout == 0u) ? 1u : nargout;
+    return keel::MutArrayRef<Value>(outs.data(), want < outs.size() ? want : outs.size());
+}
+
+void builtin_disp(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value>, CallContext &ctx)
+{
+    argcheck::checkNargin(args.size(), 1, 1, "disp");
+    if (args[0].isObject()) {
+        coreEngine(ctx).outputText(coreEngine(ctx).formatObjectDisplay("", args[0]));
+        return;
+    }
+    coreEngine(ctx).outputText(::numkit::builtin::dispFormat(args[0]));
+}
+
+void builtin_display(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value>, CallContext &ctx)
+{
+    argcheck::checkNargin(args.size(), 1, 2, "display");
+    keel::String name = (args.size() >= 2 && args[1].isText())
+                            ? args[1].toString()
+                            : keel::String("ans", ctx.engine->allocator());
+    if (args[0].isObject()) {
+        coreEngine(ctx).displayObject(name, args[0]);
+        return;
+    }
+    coreEngine(ctx).outputText(args[0].formatDisplay(name));
+}
+
+void builtin_fprintf(keel::ArrayRef<Value> args, keel::usize nargout, keel::MutArrayRef<Value> outs,
+                     CallContext &ctx)
+{
+    argcheck::checkNargin(args.size(), 1, "fprintf");
+    const bool toFile = (args.size() >= 2 && args[0].isNumeric() && args[0].numel() == 1
+                         && args[0].toScalar() >= 3.0);
+    keel::usize count = ::numkit::runtime::fprintf(coreEngine(ctx), args);
+    if ((nargout >= 1 || toFile) && !outs.empty())
+        outs[0] = Value::scalar(keel::as<keel::f64>(count), ctx.engine->allocator());
+}
+
+void builtin_fscanf(keel::ArrayRef<Value> args, keel::usize nargout, keel::MutArrayRef<Value> outs, CallContext &ctx)
+{
+    argcheck::checkNargin(args.size(), 1, 3, "fscanf");
+    ::numkit::runtime::fscanf(coreEngine(ctx), args, sliceRequestedOuts(outs, nargout));
+}
+
+void builtin_textscan(keel::ArrayRef<Value> args, keel::usize nargout, keel::MutArrayRef<Value> outs, CallContext &ctx)
+{
+    ::numkit::runtime::textscan(coreEngine(ctx), args, sliceRequestedOuts(outs, nargout));
+}
+
+void builtin_textread(keel::ArrayRef<Value> args, keel::usize nargout, keel::MutArrayRef<Value> outs, CallContext &ctx)
+{
+    argcheck::checkNargin(args.size(), 1, "textread");
+    ::numkit::runtime::textread(coreEngine(ctx), args, sliceRequestedOuts(outs, nargout));
+}
+
+} // namespace
+
 void register_iofun(Engine &engine) {
-    engine.registerFunction("sprintf",    &::numkit::builtin::detail::builtin_sprintf);
-    engine.registerFunction("disp",       &::numkit::builtin::detail::builtin_disp);
-    engine.registerFunction("display",    &::numkit::builtin::detail::builtin_display);
-    engine.registerFunction("fprintf",    &::numkit::builtin::detail::builtin_fprintf);
-    engine.registerFunction("fscanf",     &::numkit::builtin::detail::builtin_fscanf);
-    engine.registerFunction("sscanf",     &::numkit::builtin::detail::builtin_sscanf);
-    engine.registerFunction("textscan",   &::numkit::builtin::detail::builtin_textscan);
-    engine.registerFunction("textread",   &::numkit::builtin::detail::builtin_textread);
+    engine.registerFunction("sprintf",    &::numkit::sys::bindOpts<"sprintf", 0u, 0u, &::numkit::builtin::sprintfCall>);
+    engine.registerFunction("disp",       &builtin_disp);
+    engine.registerFunction("display",    &builtin_display);
+    engine.registerFunction("fprintf",    &builtin_fprintf);
+    engine.registerFunction("fscanf",     &builtin_fscanf);
+    engine.registerFunction("sscanf",     &::numkit::sys::bindMultiOpts<"sscanf", 1u, 0u, 4u, &::numkit::builtin::sscanf>);
+    engine.registerFunction("textscan",   &builtin_textscan);
+    engine.registerFunction("textread",   &builtin_textread);
     engine.registerFunction("jsonencode", &::numkit::builtin::detail::builtin_jsonencode);
     engine.registerFunction("jsondecode", &::numkit::builtin::detail::builtin_jsondecode);
     register_web_io(engine);

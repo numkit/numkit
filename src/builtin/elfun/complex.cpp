@@ -181,6 +181,8 @@ Value complex(const Value &re, keel::Allocator *mr)
 
 Value complex(const Value &re, const Value &im, keel::Allocator *mr)
 {
+    if (im.isUnset())
+        return complex(re, mr);
     const bool outSingle = (re.type() == ValueType::SINGLE || re.isSingleComplex() ||
                             im.type() == ValueType::SINGLE || im.isSingleComplex());
     if (re.isScalar() && im.isScalar() && !outSingle)

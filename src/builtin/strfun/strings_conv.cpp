@@ -20,7 +20,9 @@
 #include <numkit/builtin/strfun.hpp>
 #include <numkit/builtin/iofun.hpp>
 
+#include <numkit/value/argcheck.hpp>
 #include <numkit/value/value.hpp>
+#include <numkit/value/value_type.hpp>
 #include <numkit/value/error.hpp>
 
 
@@ -844,5 +846,68 @@ Value mat2str(const Value &x, keel::i32 precision, keel::Allocator *mr)
     return Value::fromString(out, mr);
 }
 
+Value num2str(const Value &x, const Value &spec, keel::Allocator *mr)
+{
+    if (spec.isUnset())
+        return num2str(x, mr);
+    if (spec.isText())
+        return num2str(x, spec.toString(), mr);
+    return num2str(x, argcheck::expectedInteger(
+        argcheck::expectedReal(spec, 1, "precision", "num2str"), 1, "precision", "num2str"), mr);
+}
+
+Value mat2str(const Value &x, const Value &opt1, const Value &opt2, keel::Allocator *mr)
+{
+    keel::i32 prec = 15;
+    bool withClass = false;
+    const Value *opts[2] = {&opt1, &opt2};
+    for (const Value *ap : opts) {
+        const Value &a = *ap;
+        if (a.isUnset()) continue;
+        if (a.isText()) {
+            keel::String s = a.toString();
+            s.to_ascii_lower_in_place();
+            if (s == "class") withClass = true;
+        } else if (!a.isEmpty()) {
+            prec = argcheck::expectedInteger(
+                argcheck::expectedReal(a, 2, "precision", "mat2str"), 2, "precision", "mat2str");
+        }
+    }
+    Value r = mat2str(x, prec, mr);
+    if (withClass) {
+        keel::String wrapped = keel::format("{}({})", mtypeName(x.type()), r.toString());
+        r = Value::fromString(wrapped, mr);
+    }
+    return r;
+}
+
+Value validatestring(const Value &str, const Value &validStrings,
+                     keel::ArrayRef<Value> opts, keel::Allocator *mr)
+{
+    argcheck::checkNargin(2u + opts.size(), 2u, 5u, "validatestring");
+    return validatestring(str, validStrings, mr);
+}
+
+Value string(keel::ArrayRef<Value> args, keel::Allocator *mr)
+{
+    if (args.empty())
+        return Value::stringScalar("", mr);
+    return toString(args[0], mr);
+}
+
+Value charArray(const Value &x, keel::ArrayRef<Value> opts, keel::Allocator *mr)
+{
+    (void)opts;
+    return toChar(x, mr);
+}
+
+Value strvcat(keel::ArrayRef<Value> args, keel::Allocator *mr)
+{
+    for (const auto &a : args) {
+        if (!a.isEmpty())
+            return toChar(a, mr);
+    }
+    return Value::matrix(0, 0, ValueType::CHAR, mr);
+}
 
 } // namespace numkit::builtin

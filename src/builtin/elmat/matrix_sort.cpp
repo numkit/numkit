@@ -8,6 +8,7 @@
 #include <keel/arena.h>
 #include <keel/array.h>
 #include <keel/complex.h>
+#include <keel/utf8.h>
 #include <keel/linalg.h>
 #include <keel/memory.h>
 #include <keel/tuple.h>
@@ -189,6 +190,35 @@ Value peaks(keel::usize n, keel::Allocator *mr)
     return Z;
 }
 
+void peaks(const Value &nOpt, keel::MutArrayRef<Value> outs, keel::Allocator *mr)
+{
+    keel::usize n = 49u;
+    if (!nOpt.isUnset()) {
+        const keel::f64 dn = nOpt.toScalar();
+        if (dn < 0.0 || dn > 1.0e9 || keel::is_nan(dn))
+            throw Error("peaks: n must be a non-negative integer",
+                        0, 0, "peaks", "", "numkit:peaks:badN");
+        n = keel::as<keel::usize>(dn);
+    }
+    if (outs.size() <= 1u) {
+        if (!outs.empty())
+            outs[0] = peaks(n, mr);
+        return;
+    }
+    if (n == 0u) {
+        Value empty = Value::matrix(0u, 0u, ValueType::DOUBLE, mr);
+        for (keel::usize i = 0u; i < outs.size(); ++i)
+            outs[i] = empty;
+        return;
+    }
+    Value v = (n == 1u) ? Value::scalar(0.0, mr) : linspace(-3.0, 3.0, n, mr);
+    auto [X, Y] = meshgrid(v, v, mr);
+    outs[0] = keel::move(X);
+    outs[1] = keel::move(Y);
+    if (outs.size() >= 3u)
+        outs[2] = peaks(n, mr);
+}
+
 Value diag(const Value &x, keel::Allocator *mr)
 {
     return diag(x, 0, mr);
@@ -220,6 +250,17 @@ Value diag(const Value &x, keel::i32 k, keel::Allocator *mr)
         throw Error("diag: inputs must be numeric, char, or logical",
                     0, 0, "diag", "", "numkit:diag:badType");
     }
+}
+
+Value diag(const Value &x, const Value &k, keel::Allocator *mr)
+{
+    keel::i32 kVal = 0;
+    if (!k.isUnset()) {
+        const keel::i64 kv = argcheck::expectedInteger(
+            argcheck::expectedReal(k, 2, "k", "diag"), 2, "k", "diag");
+        kVal = keel::as<keel::i32>(kv);
+    }
+    return numkit::narrowComplex(diag(x, kVal, mr), mr);
 }
 
 Value sortValues(const Value &x, keel::i32 dim, bool descend,
@@ -316,6 +357,143 @@ keel::Tuple<Value, Value> sortrows(const Value &x, keel::ArrayRef<keel::i32> col
     return sortRowsImpl(x, cols.data(), cols.size(), mr);
 }
 
+void sort(const Value &x, keel::ArrayRef<Value> opts, keel::MutArrayRef<Value> outs, keel::Allocator *mr)
+{
+    keel::i32 dim = -1;
+    bool descend = false;
+    NanPlace nanPlace = NanPlace::Auto;
+    auto lower = [](keel::StringRef sv) {
+        keel::String s = keel::String::from(sv);
+        for (keel::usize idx = 0u; idx < s.size(); ++idx)
+            s[idx] = keel::to_ascii_lower(s[idx]);
+        return s;
+    };
+    for (keel::usize i = 0u; i < opts.size(); ++i) {
+        if (opts[i].isEmpty()) continue;
+        if (opts[i].isText()) {
+            const keel::String d = lower(opts[i].toString());
+            if (d == "descend") descend = true;
+            else if (d == "ascend") descend = false;
+            else if (d == "missingplacement" && i + 1u < opts.size()) {
+                const keel::String v = lower(opts[i + 1u].toString());
+                nanPlace = (v == "first") ? NanPlace::First
+                         : (v == "last")  ? NanPlace::Last
+                                          : NanPlace::Auto;
+                ++i;
+            }
+        } else {
+            dim = argcheck::dimArg(opts[i], "sort");
+        }
+    }
+    const ValueType vt = x.type();
+    if (outs.size() <= 1u) {
+        if (vt == ValueType::DOUBLE || vt == ValueType::SINGLE ||
+            isIntegerType(vt) || vt == ValueType::LOGICAL ||
+            vt == ValueType::CHAR || vt == ValueType::COMPLEX) {
+            if (!outs.empty())
+                outs[0] = sortValues(x, dim, descend, nanPlace, mr);
+            return;
+        }
+    }
+    if (isIntegerType(vt) || vt == ValueType::LOGICAL || vt == ValueType::CHAR) {
+        Value xd = sys::toDoubleArray(x, mr);
+        auto [sortedD, idxD] = sort(xd, dim, descend, nanPlace, mr);
+        if (outs.size() > 0u) outs[0] = sys::narrowDoubleToType(sortedD, vt, mr);
+        if (outs.size() > 1u) outs[1] = keel::move(idxD);
+        return;
+    }
+    auto [sorted, idx] = sort(x, dim, descend, nanPlace, mr);
+    if (outs.size() > 0u) outs[0] = keel::move(sorted);
+    if (outs.size() > 1u) outs[1] = keel::move(idx);
+}
+
+void sortrows(const Value &x, keel::ArrayRef<Value> opts, keel::MutArrayRef<Value> outs, keel::Allocator *mr)
+{
+    keel::ArenaTemp scratch = keel::get_scratch(mr);
+    keel::Array<keel::i32> cols(scratch.allocator());
+
+    auto dirDescend = [](keel::StringRef sv) -> bool {
+        keel::String s = keel::String::from(sv);
+        for (keel::usize idx = 0u; idx < s.size(); ++idx)
+            s[idx] = keel::to_ascii_lower(s[idx]);
+        if (s == "ascend") return false;
+        if (s == "descend") return true;
+        throw Error("sortrows: direction must be 'ascend' or 'descend'",
+                    0, 0, "sortrows", "", "numkit:sortrows:badDirection");
+    };
+    auto collectDirs = [&](const Value &v, keel::Array<keel::u8> &out) {
+        if (v.type() == ValueType::CELL ||
+            (v.type() == ValueType::STRING && v.numel() > 1u)) {
+            const auto &vec = v.cellDataVec();
+            for (const auto &e : vec)
+                out.push_back(dirDescend(e.toString()) ? 1u : 0u);
+        } else {
+            out.push_back(dirDescend(v.toString()) ? 1u : 0u);
+        }
+    };
+    auto isDirArg = [](const Value &v) {
+        return v.isText() || v.isCell();
+    };
+
+    if (!opts.empty() && !opts[0].isEmpty()) {
+        const auto &c = opts[0];
+        if (isDirArg(c)) {
+            const keel::usize C = x.dims().cols();
+            keel::Array<keel::u8> dirs(scratch.allocator());
+            collectDirs(c, dirs);
+            if (dirs.size() == 1u) {
+                const bool d = dirs[0] != 0u;
+                for (keel::usize k = 1u; k <= C; ++k)
+                    cols.push_back(d ? -keel::as<keel::i32>(k) : keel::as<keel::i32>(k));
+            } else {
+                if (dirs.size() != C)
+                    throw Error("sortrows: number of directions must match the "
+                                "number of columns",
+                                0, 0, "sortrows", "", "numkit:sortrows:dirCount");
+                for (keel::usize k = 0u; k < C; ++k)
+                    cols.push_back(dirs[k] ? -keel::as<keel::i32>(k + 1u)
+                                           : keel::as<keel::i32>(k + 1u));
+            }
+        } else {
+            const keel::ArrayRef<keel::f64> cv = c.viewDouble(scratch);
+            cols.reserve(cv.size());
+            for (keel::usize i = 0u; i < cv.size(); ++i) {
+                const keel::f64 v = cv[i];
+                if (v != keel::floor(v))
+                    throw Error("sortrows: column index must be an integer",
+                                0, 0, "sortrows", "", "numkit:sortrows:badCol");
+                cols.push_back(keel::as<keel::i32>(v));
+            }
+            if (opts.size() >= 2u && !opts[1].isEmpty()) {
+                if (!isDirArg(opts[1]))
+                    throw Error("sortrows: direction must be 'ascend' or 'descend'",
+                                0, 0, "sortrows", "", "numkit:sortrows:badDirection");
+                keel::Array<keel::u8> dirs(scratch.allocator());
+                collectDirs(opts[1], dirs);
+                if (dirs.size() == 1u) {
+                    const bool d = dirs[0] != 0u;
+                    for (auto &cc : cols) {
+                        const keel::i32 a = (cc < 0) ? -cc : cc;
+                        cc = d ? -a : a;
+                    }
+                } else {
+                    if (dirs.size() != cols.size())
+                        throw Error("sortrows: number of directions must match "
+                                    "the number of sort columns",
+                                    0, 0, "sortrows", "", "numkit:sortrows:dirCount");
+                    for (keel::usize i = 0u; i < cols.size(); ++i) {
+                        const keel::i32 a = (cols[i] < 0) ? -cols[i] : cols[i];
+                        cols[i] = dirs[i] ? -a : a;
+                    }
+                }
+            }
+        }
+    }
+    auto [sorted, idx] = sortrows(x, keel::ArrayRef<keel::i32>(cols.data(), cols.size()), mr);
+    if (outs.size() > 0u) outs[0] = keel::move(sorted);
+    if (outs.size() > 1u) outs[1] = keel::move(idx);
+}
+
 Value find(const Value &x, keel::Allocator *mr)
 {
     if (!x.isLogical() && x.type() != ValueType::DOUBLE)
@@ -409,6 +587,44 @@ void find(const Value &x, keel::usize k, bool fromLast, keel::MutArrayRef<Value>
             outs[2] = keel::move(valV);
         }
     }
+}
+
+void find(const Value &x, const Value &k, const Value &dir, keel::MutArrayRef<Value> outs, keel::Allocator *mr)
+{
+    if (outs.empty()) return;
+    const bool haveK = !k.isUnset() && !k.isEmpty();
+    keel::usize kReq = 0u;
+    if (haveK) {
+        if (k.numel() != 1u)
+            throw Error("find: Second argument must be a positive scalar integer.",
+                        0, 0, "find", "", "numkit:find:badK");
+        const keel::f64 kd = k.toScalar();
+        if (!keel::is_finite(kd) || kd < 1.0 || kd != keel::floor(kd))
+            throw Error("find: Second argument must be a positive scalar integer.",
+                        0, 0, "find", "", "numkit:find:badK");
+        kReq = keel::as<keel::usize>(kd);
+    }
+    bool fromLast = false;
+    if (!dir.isUnset() && !dir.isEmpty()) {
+        if (!dir.isText())
+            throw Error("find: third argument must be 'first' or 'last'",
+                        0, 0, "find", "", "numkit:find:badDir");
+        keel::String d = dir.toString();
+        for (char &ch : d)
+            if (ch >= 'A' && ch <= 'Z') ch = keel::as<char>(ch + 32);
+        if (d == "last") fromLast = true;
+        else if (d == "first") fromLast = false;
+        else
+            throw Error("find: third argument must be 'first' or 'last'",
+                        0, 0, "find", "", "numkit:find:badDir");
+    }
+    const keel::usize kArg = haveK ? kReq : 0u;
+    if (outs.size() <= 1u) {
+        outs[0] = find(x, kArg, fromLast, mr);
+        return;
+    }
+    const keel::usize nOut = keel::min<keel::usize>(outs.size(), 3u);
+    find(x, kArg, fromLast, keel::MutArrayRef<Value>(outs.data(), nOut), mr);
 }
 
 } // namespace numkit::builtin

@@ -1,236 +1,21 @@
-// toolboxes/builtin/src/language/types/builtin_types.cpp
+// src/builtin/datatypes/validateattributes.cpp
 //
-// CallContext register half (Phase 2b multi-block split).
+// Engine-free validateattributes implementation.
+
 #include <keel/arena.h>
+#include <keel/complex.h>
 #include <keel/core.h>
 #include <keel/format.h>
 #include <keel/math.h>
 #include <keel/memory.h>
 #include <keel/ref.h>
-#include <numkit/core/engine.hpp>
-#include <numkit/value/argcheck.hpp>
-#include <numkit/builtin/elmat.hpp>
-#include <numkit/builtin/elfun.hpp>
-#include <numkit/builtin/strfun.hpp>
+#include <keel/string.h>
 #include <numkit/builtin/datatypes.hpp>
 #include <numkit/value/error.hpp>
 #include <numkit/value/value.hpp>
-#include <keel/algo.h>
-#include <keel/array.h>
-#include <keel/atomic.h>
-#include <keel/bits.h>
-#include <keel/complex.h>
-#include <keel/vmath.h>
-#include <numkit/sys/coercions.hpp>
-#include <numkit/sys/parallel_for.hpp>
-#include <numkit/sys/tensor_dispatch.hpp>
-#include <numkit/value/dims_args.hpp>
-#include <numkit/value/shape_ops.hpp>
-#include <numkit/value/value_factory.hpp>
+#include <numkit/value/value_type.hpp>
 
 namespace numkit::builtin {
-using namespace numkit::builtin;  // C4c localized (umbrella removed)
-
-namespace detail {
-
-// Numeric-constructor adapters need the zero-arg reference engine form:
-// double(), int32(), etc. -> scalar zero of that type.
-template <typename T, ValueType targetType, Value (*ConvertFn)(const Value &, keel::Allocator *)>
-void builtin_numericConstructor(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs,
-                            CallContext &ctx)
-{
-    keel::Allocator *mr = ctx.engine->allocator();
-    if (args.empty()) {
-        auto r = Value::matrix(1, 1, targetType, mr);
-        *static_cast<T *>(r.rawDataMut()) = static_cast<T>(0);
-        outs[0] = keel::move(r);
-        return;
-    }
-    outs[0] = ConvertFn(args[0], mr);
-}
-
-void builtin_double(keel::ArrayRef<Value> args, keel::usize n, keel::MutArrayRef<Value> outs, CallContext &ctx)
-{ builtin_numericConstructor<keel::f64, ValueType::DOUBLE, toDouble>(args, n, outs, ctx); }
-
-void builtin_single(keel::ArrayRef<Value> args, keel::usize n, keel::MutArrayRef<Value> outs, CallContext &ctx)
-{ builtin_numericConstructor<keel::f32, ValueType::SINGLE, single>(args, n, outs, ctx); }
-
-void builtin_int8(keel::ArrayRef<Value> args, keel::usize n, keel::MutArrayRef<Value> outs, CallContext &ctx)
-{ builtin_numericConstructor<keel::i8, ValueType::INT8, int8>(args, n, outs, ctx); }
-void builtin_int16(keel::ArrayRef<Value> args, keel::usize n, keel::MutArrayRef<Value> outs, CallContext &ctx)
-{ builtin_numericConstructor<keel::i16, ValueType::INT16, int16>(args, n, outs, ctx); }
-void builtin_int32(keel::ArrayRef<Value> args, keel::usize n, keel::MutArrayRef<Value> outs, CallContext &ctx)
-{ builtin_numericConstructor<keel::i32, ValueType::INT32, int32>(args, n, outs, ctx); }
-void builtin_int64(keel::ArrayRef<Value> args, keel::usize n, keel::MutArrayRef<Value> outs, CallContext &ctx)
-{ builtin_numericConstructor<keel::i64, ValueType::INT64, int64>(args, n, outs, ctx); }
-void builtin_uint8(keel::ArrayRef<Value> args, keel::usize n, keel::MutArrayRef<Value> outs, CallContext &ctx)
-{ builtin_numericConstructor<keel::u8, ValueType::UINT8, uint8>(args, n, outs, ctx); }
-void builtin_uint16(keel::ArrayRef<Value> args, keel::usize n, keel::MutArrayRef<Value> outs, CallContext &ctx)
-{ builtin_numericConstructor<keel::u16, ValueType::UINT16, uint16>(args, n, outs, ctx); }
-void builtin_uint32(keel::ArrayRef<Value> args, keel::usize n, keel::MutArrayRef<Value> outs, CallContext &ctx)
-{ builtin_numericConstructor<keel::u32, ValueType::UINT32, uint32>(args, n, outs, ctx); }
-void builtin_uint64(keel::ArrayRef<Value> args, keel::usize n, keel::MutArrayRef<Value> outs, CallContext &ctx)
-{ builtin_numericConstructor<keel::u64, ValueType::UINT64, uint64>(args, n, outs, ctx); }
-
-void builtin_logical(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs, CallContext &ctx)
-{
-    argcheck::checkNargin(args.size(), 1, 1, "logical");
-    outs[0] = logical(args[0], ctx.engine->allocator());
-}
-
-// ── Simple predicate adapters ────────────────────────────────────────────
-#define NUMKIT_PRED_REG(FN)                                                             \
-    void builtin_##FN(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs,               \
-                  CallContext &ctx)                                                 \
-    {                                                                               \
-        argcheck::checkNargin(args.size(), 1, 1, #FN); \
-        outs[0] = FN(args[0], ctx.engine->allocator());                             \
-    }
-
-NUMKIT_PRED_REG(isnumeric)
-NUMKIT_PRED_REG(islogical)
-NUMKIT_PRED_REG(ischar)
-NUMKIT_PRED_REG(isstring)
-NUMKIT_PRED_REG(iscell)
-NUMKIT_PRED_REG(isstruct)
-NUMKIT_PRED_REG(isempty)
-NUMKIT_PRED_REG(isscalar)
-NUMKIT_PRED_REG(isreal)
-NUMKIT_PRED_REG(isinteger)
-NUMKIT_PRED_REG(isfloat)
-NUMKIT_PRED_REG(issingle)
-NUMKIT_PRED_REG(issparse)
-NUMKIT_PRED_REG(isnan)
-NUMKIT_PRED_REG(isinf)
-NUMKIT_PRED_REG(isfinite)
-NUMKIT_PRED_REG(isvector)
-NUMKIT_PRED_REG(isrow)
-NUMKIT_PRED_REG(iscolumn)
-NUMKIT_PRED_REG(ismatrix)
-NUMKIT_PRED_REG(issortedrows)
-NUMKIT_PRED_REG(isuniform)
-NUMKIT_PRED_REG(anymissing)
-
-#undef NUMKIT_PRED_REG
-
-void builtin_ismissing(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs,
-                   CallContext &ctx)
-{
-    argcheck::checkNargin(args.size(), 1, "ismissing");
-    const Value &ind = (args.size() >= 2) ? args[1] : Value::Empty;
-    outs[0] = ismissing(args[0], ind, ctx.engine->allocator());
-}
-
-void builtin_standardizeMissing(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs,
-                            CallContext &ctx)
-{
-    argcheck::checkNargin(args.size(), 2, "standardizeMissing");
-    outs[0] = standardizeMissing(args[0], args[1], ctx.engine->allocator());
-}
-
-void builtin_issorted(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs, CallContext &ctx)
-{
-    argcheck::checkNargin(args.size(), 1, "issorted");
-    const Value &mode = (args.size() >= 2) ? args[1] : Value::Empty;
-    outs[0] = issorted(args[0], mode, ctx.engine->allocator());
-}
-
-// flintmax/intmax/intmin/realmax/realmin all share an "optional type-name
-// string" calling convention; one adapter per fn keeps error messages
-// useful.
-#define NUMKIT_LIMIT_REG(FN)                                                              \
-    void builtin_##FN(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs, CallContext &ctx) \
-    {                                                                                  \
-        const Value &t = args.empty() ? Value::Empty : args[0];                       \
-        outs[0] = FN(t, ctx.engine->allocator());                                       \
-    }
-
-NUMKIT_LIMIT_REG(flintmax)
-NUMKIT_LIMIT_REG(intmax)
-NUMKIT_LIMIT_REG(intmin)
-NUMKIT_LIMIT_REG(realmax)
-NUMKIT_LIMIT_REG(realmin)
-
-#undef NUMKIT_LIMIT_REG
-
-void builtin_allfinite(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs, CallContext &ctx)
-{
-    argcheck::checkNargin(args.size(), 1, 1, "allfinite");
-    outs[0] = allfinite(args[0], ctx.engine->allocator());
-}
-
-void builtin_anynan(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs, CallContext &ctx)
-{
-    argcheck::checkNargin(args.size(), 1, 1, "anynan");
-    outs[0] = anynan(args[0], ctx.engine->allocator());
-}
-
-void builtin_isequal(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs, CallContext &ctx)
-{
-    argcheck::checkNargin(args.size(), 2, "isequal");
-    auto *mr = ctx.engine->allocator();
-    bool eq = true;
-    for (keel::usize i = 1; i < args.size() && eq; ++i)
-        eq = valuesEqual(args[0], args[i], false, mr);
-    outs[0] = Value::logicalScalar(eq, mr);
-}
-
-void builtin_isequaln(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs, CallContext &ctx)
-{
-    argcheck::checkNargin(args.size(), 2, "isequaln");
-    auto *mr = ctx.engine->allocator();
-    bool eq = true;
-    for (keel::usize i = 1; i < args.size() && eq; ++i)
-        eq = valuesEqual(args[0], args[i], true, mr);
-    outs[0] = Value::logicalScalar(eq, mr);
-}
-
-void builtin_class(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs, CallContext &ctx)
-{
-    if (args.empty())
-        throw Error("class: requires 1 argument", 0, 0, "class", "",
-                     "numkit:class:nargin");
-    outs[0] = classOf(args[0], ctx.engine->allocator());
-}
-
-// ── Pack 36 adapters ─────────────────────────────────────────────────
-void builtin_cast(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs, CallContext &ctx)
-{
-    argcheck::checkNargin(args.size(), 2, 3, "cast");
-    if (!args[1].isText())
-        throw Error("cast: second arg must be a class name or 'like'",
-                     0, 0, "cast", "", "numkit:cast:badClass");
-    auto *mr = ctx.engine->allocator();
-    // 'like' form: cast(x, 'like', y) — pull class name from y.
-    if (args[1].toString() == "like") {
-        argcheck::checkNargin(args.size(), 3, 3, "cast");
-        const keel::StringRef cname = args[2].isSingleComplex()
-                                          ? keel::StringRef("single")
-                                          : keel::StringRef(mtypeName(args[2].type()));
-        Value r = cast(args[0], cname, mr);
-        if (args[2].isComplex() && !r.isComplex())
-            r = complex(r, mr);
-        outs[0] = keel::move(r);
-        return;
-    }
-    outs[0] = cast(args[0], args[1].toString(), mr);
-}
-
-void builtin_swapbytes(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs, CallContext &ctx)
-{
-    argcheck::checkNargin(args.size(), 1, 1, "swapbytes");
-    outs[0] = swapbytes(args[0], ctx.engine->allocator());
-}
-
-void builtin_typecast(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs, CallContext &ctx)
-{
-    argcheck::checkNargin(args.size(), 1, 2, "typecast");
-    argcheck::checkNargin(args.size(), 2, 2, "typecast");
-    if (!args[1].isText())
-        throw Error("typecast: classname must be a char or string",
-                     0, 0, "typecast", "", "numkit:typecast:badClass");
-    outs[0] = typecast(args[0], args[1].toString(), ctx.engine->allocator());
-}
 
 namespace {
 
@@ -306,55 +91,52 @@ keel::String formatValidatePrefix(keel::StringRef funcName, keel::StringRef varN
     return out;
 }
 
-void throwValidateAttrError(keel::StringRef prefix, keel::StringRef detail,
-                            keel::StringRef idSuffix)
+[[noreturn]] void throwValidateAttrError(keel::StringRef prefix, keel::StringRef detail,
+                                         keel::StringRef idSuffix)
 {
     throw Error(keel::format("{}{}", prefix, detail), 0, 0, "validateattributes", "",
                 keel::format("numkit:validateattributes:{}", idSuffix));
 }
 
-bool isNumericOrLogical(const Value &val)
+bool isNumericOrLogical(const Value &val) noexcept
 {
     return val.isNumeric() || val.isLogical();
 }
 
 } // namespace
 
-void builtin_validateattributes(keel::ArrayRef<Value> args, keel::usize,
-                            keel::MutArrayRef<Value>, CallContext &ctx)
+void validateattributes(const Value &val, const Value &classes, const Value &attrs,
+                        const Value &arg4, const Value &arg5, const Value &arg6,
+                        keel::Allocator *mr)
 {
-    argcheck::checkNargin(args.size(), 3, 6, "validateattributes");
-    const Value &val = args[0];
-    const Value &classes = args[1];
-    const Value &attrs = args[2];
-
     keel::String funcName;
     keel::String varName;
     keel::i64 argIndex = 0;
 
-    if (args.size() >= 4) {
-        if (args.size() == 4 && args[3].isNumeric() && args[3].isScalar()) {
-            argIndex = static_cast<keel::i64>(args[3].toScalar());
-        } else if (args[3].isText()) {
-            funcName = args[3].toString();
-        } else if (!args[3].isEmpty()) {
+    if (!arg4.isUnset()) {
+        if (arg5.isUnset() && arg6.isUnset() && arg4.isNumeric() && arg4.isScalar()) {
+            argIndex = static_cast<keel::i64>(arg4.toScalar());
+        } else if (arg4.isText()) {
+            funcName = arg4.toString();
+        } else if (!arg4.isEmpty()) {
             throw Error("validateattributes: fourth argument must be a function name or argument index",
                         0, 0, "validateattributes", "", "numkit:validateattributes:badInput");
         }
     }
-    if (args.size() >= 5) {
-        if (args[4].isText()) {
-            varName = args[4].toString();
-        } else if (!args[4].isEmpty()) {
+    if (!arg5.isUnset()) {
+        if (arg5.isText()) {
+            varName = arg5.toString();
+        } else if (!arg5.isEmpty()) {
             throw Error("validateattributes: fifth argument must be a variable name",
                         0, 0, "validateattributes", "", "numkit:validateattributes:badInput");
         }
     }
-    if (args.size() >= 6) {
-        if (!args[5].isNumeric() || !args[5].isScalar())
+    if (!arg6.isUnset()) {
+        if (!arg6.isNumeric() || !arg6.isScalar()) {
             throw Error("validateattributes: argument index must be a positive integer scalar",
                         0, 0, "validateattributes", "", "numkit:validateattributes:badInput");
-        argIndex = static_cast<keel::i64>(args[5].toScalar());
+        }
+        argIndex = static_cast<keel::i64>(arg6.toScalar());
     }
 
     const keel::String prefix = formatValidatePrefix(funcName, varName, argIndex);
@@ -365,9 +147,10 @@ void builtin_validateattributes(keel::ArrayRef<Value> args, keel::usize,
         if (classes.isCell()) {
             for (keel::usize i = 0; i < classes.numel(); ++i) {
                 const Value &elem = classes.cellAt(i);
-                if (!elem.isText())
+                if (!elem.isText()) {
                     throw Error("validateattributes: classes must be a cell array of character vectors or string array",
                                 0, 0, "validateattributes", "", "numkit:validateattributes:badClasses");
+                }
                 if (matchesClassSpec(val, elem.toString())) {
                     classOk = true;
                     break;
@@ -395,11 +178,12 @@ void builtin_validateattributes(keel::ArrayRef<Value> args, keel::usize,
 
     const bool attrsIsCell = attrs.isCell();
     const bool attrsIsString = attrs.isString();
-    if (!attrsIsCell && !attrsIsString)
+    if (!attrsIsCell && !attrsIsString) {
         throw Error("validateattributes: attributes must be a cell array or string array",
                     0, 0, "validateattributes", "", "numkit:validateattributes:badAttributes");
+    }
 
-    keel::ArenaTemp scratch = keel::get_scratch(ctx.engine->allocator());
+    keel::ArenaTemp scratch = keel::get_scratch(mr);
     bool haveValD = false;
     keel::ArrayRef<keel::f64> valD;
     auto getValD = [&]() -> keel::ArrayRef<keel::f64> {
@@ -415,9 +199,10 @@ void builtin_validateattributes(keel::ArrayRef<Value> args, keel::usize,
         keel::String attrName;
         if (attrsIsCell) {
             const Value &elem = attrs.cellAt(i);
-            if (!elem.isText())
+            if (!elem.isText()) {
                 throw Error("validateattributes: attribute name must be a string or character vector",
                             0, 0, "validateattributes", "", "numkit:validateattributes:badAttributes");
+            }
             attrName = elem.toString();
         } else {
             attrName = attrs.stringElem(i);
@@ -458,13 +243,15 @@ void builtin_validateattributes(keel::ArrayRef<Value> args, keel::usize,
             if (!ok)
                 throwValidateAttrError(prefix, "to be a character vector or string scalar.", "expectedScalarText");
         } else if (a.equals_ignore_ascii_case("size")) {
-            if (!attrsIsCell || i + 1 >= nAttrs)
+            if (!attrsIsCell || i + 1 >= nAttrs) {
                 throw Error("validateattributes: 'size' attribute requires a size vector",
                             0, 0, "validateattributes", "", "numkit:validateattributes:badAttributes");
+            }
             const Value &szVal = attrs.cellAt(++i);
-            if (!szVal.isNumeric())
+            if (!szVal.isNumeric()) {
                 throw Error("validateattributes: 'size' argument must be numeric",
                             0, 0, "validateattributes", "", "numkit:validateattributes:badAttributes");
+            }
             const keel::ArrayRef<keel::f64> szD = szVal.viewDouble(scratch);
             const keel::usize k = szD.size();
             if (static_cast<keel::usize>(val.dims().ndims()) > k)
@@ -478,43 +265,51 @@ void builtin_validateattributes(keel::ArrayRef<Value> args, keel::usize,
                     throwValidateAttrError(prefix, "to have the expected size.", "incorrectSize");
             }
         } else if (a.equals_ignore_ascii_case("numel")) {
-            if (!attrsIsCell || i + 1 >= nAttrs)
+            if (!attrsIsCell || i + 1 >= nAttrs) {
                 throw Error("validateattributes: 'numel' attribute requires a scalar value",
                             0, 0, "validateattributes", "", "numkit:validateattributes:badAttributes");
+            }
             const Value &nVal = attrs.cellAt(++i);
-            if (!nVal.isNumeric() || !nVal.isScalar())
+            if (!nVal.isNumeric() || !nVal.isScalar()) {
                 throw Error("validateattributes: 'numel' argument must be a numeric scalar",
                             0, 0, "validateattributes", "", "numkit:validateattributes:badAttributes");
+            }
             if (static_cast<keel::f64>(val.numel()) != nVal.toScalar())
                 throwValidateAttrError(prefix, "to have the expected number of elements.", "incorrectNumel");
         } else if (a.equals_ignore_ascii_case("ncols")) {
-            if (!attrsIsCell || i + 1 >= nAttrs)
+            if (!attrsIsCell || i + 1 >= nAttrs) {
                 throw Error("validateattributes: 'ncols' attribute requires a scalar value",
                             0, 0, "validateattributes", "", "numkit:validateattributes:badAttributes");
+            }
             const Value &nVal = attrs.cellAt(++i);
-            if (!nVal.isNumeric() || !nVal.isScalar())
+            if (!nVal.isNumeric() || !nVal.isScalar()) {
                 throw Error("validateattributes: 'ncols' argument must be a numeric scalar",
                             0, 0, "validateattributes", "", "numkit:validateattributes:badAttributes");
+            }
             if (static_cast<keel::f64>(val.dims().cols()) != nVal.toScalar())
                 throwValidateAttrError(prefix, "to have the expected number of columns.", "incorrectNcols");
         } else if (a.equals_ignore_ascii_case("nrows")) {
-            if (!attrsIsCell || i + 1 >= nAttrs)
+            if (!attrsIsCell || i + 1 >= nAttrs) {
                 throw Error("validateattributes: 'nrows' attribute requires a scalar value",
                             0, 0, "validateattributes", "", "numkit:validateattributes:badAttributes");
+            }
             const Value &nVal = attrs.cellAt(++i);
-            if (!nVal.isNumeric() || !nVal.isScalar())
+            if (!nVal.isNumeric() || !nVal.isScalar()) {
                 throw Error("validateattributes: 'nrows' argument must be a numeric scalar",
                             0, 0, "validateattributes", "", "numkit:validateattributes:badAttributes");
+            }
             if (static_cast<keel::f64>(val.dims().rows()) != nVal.toScalar())
                 throwValidateAttrError(prefix, "to have the expected number of rows.", "incorrectNrows");
         } else if (a.equals_ignore_ascii_case("ndims")) {
-            if (!attrsIsCell || i + 1 >= nAttrs)
+            if (!attrsIsCell || i + 1 >= nAttrs) {
                 throw Error("validateattributes: 'ndims' attribute requires a scalar value",
                             0, 0, "validateattributes", "", "numkit:validateattributes:badAttributes");
+            }
             const Value &nVal = attrs.cellAt(++i);
-            if (!nVal.isNumeric() || !nVal.isScalar())
+            if (!nVal.isNumeric() || !nVal.isScalar()) {
                 throw Error("validateattributes: 'ndims' argument must be a numeric scalar",
                             0, 0, "validateattributes", "", "numkit:validateattributes:badAttributes");
+            }
             if (static_cast<keel::f64>(val.dims().ndims()) != nVal.toScalar())
                 throwValidateAttrError(prefix, "to have the expected number of dimensions.", "incorrectNdims");
         } else if (a.equals_ignore_ascii_case("real")) {
@@ -590,8 +385,7 @@ void builtin_validateattributes(keel::ArrayRef<Value> args, keel::usize,
             if (isNumericOrLogical(val)) {
                 const keel::ArrayRef<keel::f64> vd = getValD();
                 for (keel::usize k = 0; k < vd.size(); ++k) {
-                    const keel::f64 v = vd[k];
-                    if (!(v > 0.0))
+                    if (!(vd[k] > 0.0))
                         throwValidateAttrError(prefix, "to be positive.", "expectedPositive");
                 }
             }
@@ -601,8 +395,7 @@ void builtin_validateattributes(keel::ArrayRef<Value> args, keel::usize,
             if (isNumericOrLogical(val)) {
                 const keel::ArrayRef<keel::f64> vd = getValD();
                 for (keel::usize k = 0; k < vd.size(); ++k) {
-                    const keel::f64 v = vd[k];
-                    if (!(v >= 0.0))
+                    if (!(vd[k] >= 0.0))
                         throwValidateAttrError(prefix, "to be nonnegative.", "expectedNonnegative");
                 }
             }
@@ -719,13 +512,15 @@ void builtin_validateattributes(keel::ArrayRef<Value> args, keel::usize,
                 }
             }
         } else if (a == ">" || a == ">=" || a == "<" || a == "<=") {
-            if (!attrsIsCell || i + 1 >= nAttrs)
+            if (!attrsIsCell || i + 1 >= nAttrs) {
                 throw Error("validateattributes: relational attribute requires a numeric scalar bound",
                             0, 0, "validateattributes", "", "numkit:validateattributes:badAttributes");
+            }
             const Value &bVal = attrs.cellAt(++i);
-            if (!bVal.isNumeric() || !bVal.isScalar() || bVal.isComplex())
+            if (!bVal.isNumeric() || !bVal.isScalar() || bVal.isComplex()) {
                 throw Error("validateattributes: relational bound must be a real numeric scalar",
                             0, 0, "validateattributes", "", "numkit:validateattributes:badAttributes");
+            }
             if (val.isComplex())
                 throwValidateAttrError(prefix, "to be real.", "expectedReal");
             const keel::f64 b = bVal.toScalar();
@@ -751,7 +546,5 @@ void builtin_validateattributes(keel::ArrayRef<Value> args, keel::usize,
         }
     }
 }
-
-} // namespace detail
 
 } // namespace numkit::builtin

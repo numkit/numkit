@@ -231,8 +231,126 @@ NUMKIT_DEFINE_UNARY_FORWARDER(realsqrt)
 
 #undef NUMKIT_DEFINE_UNARY_FORWARDER
 
+void log2(const Value &x, keel::MutArrayRef<Value> outs, keel::Allocator *mr)
+{
+    if (outs.empty())
+        return;
+    if (outs.size() == 1u) {
+        outs[0] = log2(x, &outs[0], mr);
+        return;
+    }
+
+    const keel::usize n = x.numel();
+    if (n == 0u) {
+        if (x.isComplex()) {
+            Value f = createLike(x, ValueType::COMPLEX, mr);
+            if (x.isSingleComplex())
+                f.setSingleComplex(true);
+            outs[0] = keel::move(f);
+        } else if (x.type() == ValueType::SINGLE) {
+            outs[0] = createLike(x, ValueType::SINGLE, mr);
+        } else {
+            outs[0] = createLike(x, ValueType::DOUBLE, mr);
+        }
+        outs[1] = createLike(x, ValueType::DOUBLE, mr);
+        return;
+    }
+
+    auto splitCx = [](const keel::c64 &z, keel::i32 &ei) noexcept -> keel::c64 {
+        const keel::f64 re = z.real();
+        const keel::f64 im = z.imag();
+        if (!keel::is_finite(re) || !keel::is_finite(im)) {
+            ei = 0;
+            return z;
+        }
+        const keel::f64 m = keel::max(keel::abs(re), keel::abs(im));
+        if (m == 0.0) {
+            ei = 0;
+            return z;
+        }
+        (void)keel::frexp(m, &ei);
+        return keel::c64(keel::ldexp(re, -ei), keel::ldexp(im, -ei));
+    };
+
+    if (x.isComplex()) {
+        const bool singleCx = x.isSingleComplex();
+        if (x.isScalar() && !singleCx) {
+            keel::i32 ei = 0;
+            const keel::c64 fv = splitCx(x.toComplex(), ei);
+            outs[0] = narrowComplex(Value::complexScalar(fv, mr), mr);
+            outs[1] = Value::scalar(keel::as<keel::f64>(ei), mr);
+            return;
+        }
+        Value f = vmath_detail::allocOrSteal(x, ValueType::COMPLEX, &outs[0], mr, singleCx);
+        Value e = createLikeUninit(x, ValueType::DOUBLE, mr);
+        const keel::c64 *src = x.complexData();
+        keel::c64 *fd = f.complexDataMut();
+        keel::f64 *ed = e.doubleDataMut();
+        for (keel::usize i = 0u; i < n; ++i) {
+            keel::i32 ei = 0;
+            fd[i] = splitCx(src[i], ei);
+            ed[i] = keel::as<keel::f64>(ei);
+        }
+        outs[0] = vmath_detail::finishComplexResult(keel::move(f), mr);
+        outs[1] = keel::move(e);
+        return;
+    }
+
+    if (x.type() == ValueType::SINGLE) {
+        Value f = vmath_detail::allocOrSteal(x, ValueType::SINGLE, &outs[0], mr);
+        Value e = createLikeUninit(x, ValueType::DOUBLE, mr);
+        const keel::f32 *src = x.singleData();
+        keel::f32 *fd = f.singleDataMut();
+        keel::f64 *ed = e.doubleDataMut();
+        for (keel::usize i = 0u; i < n; ++i) {
+            const keel::f32 v = src[i];
+            keel::i32 ei = 0;
+            fd[i] = keel::is_finite(v) ? keel::frexp(v, &ei) : v;
+            ed[i] = keel::as<keel::f64>(ei);
+        }
+        outs[0] = keel::move(f);
+        outs[1] = keel::move(e);
+        return;
+    }
+
+    if (x.isScalar()) {
+        const keel::f64 v = x.toScalar();
+        keel::i32 ei = 0;
+        const keel::f64 fv = keel::is_finite(v) ? keel::frexp(v, &ei) : v;
+        outs[0] = Value::scalar(fv, mr);
+        outs[1] = Value::scalar(keel::as<keel::f64>(ei), mr);
+        return;
+    }
+
+    Value f = vmath_detail::allocOrSteal(x, ValueType::DOUBLE, &outs[0], mr);
+    Value e = createLikeUninit(x, ValueType::DOUBLE, mr);
+    keel::f64 *fd = f.doubleDataMut();
+    keel::f64 *ed = e.doubleDataMut();
+    if (x.type() == ValueType::DOUBLE) {
+        const keel::f64 *src = x.doubleData();
+        for (keel::usize i = 0u; i < n; ++i) {
+            const keel::f64 v = src[i];
+            keel::i32 ei = 0;
+            fd[i] = keel::is_finite(v) ? keel::frexp(v, &ei) : v;
+            ed[i] = keel::as<keel::f64>(ei);
+        }
+    } else {
+        x.copyAsDouble(fd);
+        for (keel::usize i = 0u; i < n; ++i) {
+            const keel::f64 v = fd[i];
+            keel::i32 ei = 0;
+            fd[i] = keel::is_finite(v) ? keel::frexp(v, &ei) : v;
+            ed[i] = keel::as<keel::f64>(ei);
+        }
+    }
+    outs[0] = keel::move(f);
+    outs[1] = keel::move(e);
+}
+
 Value pow2(const Value &f, const Value &e, keel::Allocator *mr)
 {
+    if (e.isUnset())
+        return pow2(f, nullptr, mr);
     if (!f.isEmpty() && !e.isEmpty() && !f.isComplex() && !e.isComplex() && e.isScalar()) {
         const keel::f64 ef = keel::floor(e.toScalar());
         if (f.type() == ValueType::DOUBLE && e.type() == ValueType::DOUBLE &&

@@ -5,7 +5,9 @@
 #include <keel/ref.h>
 #include <keel/smart_ptr.h>
 #include <keel/string.h>
+#include <numkit/builtin/iofun.hpp>
 #include <numkit/builtin/lang.hpp>
+#include <numkit/sys/bind.hpp>
 #include <numkit/value/error.hpp>
 #include <numkit/core/engine.hpp>
 #include "core/engine/callback_builtin.hpp"
@@ -17,8 +19,6 @@
 
 
 namespace numkit::builtin::detail {
-void builtin_runNative(keel::ArrayRef<Value>, keel::usize, keel::MutArrayRef<Value>, CallContext&);
-void builtin_system(keel::ArrayRef<Value>, keel::usize, keel::MutArrayRef<Value>, CallContext&);
 struct FevalCallbackBuiltin : CallbackBuiltin
 {
     keel::Arc<VmContinuation> tryStart(keel::ArrayRef<Value> args, keel::usize nargout,
@@ -186,13 +186,78 @@ void builtin_isvarname(keel::ArrayRef<Value> args, keel::usize,
     outs[0] = ::numkit::builtin::isvarname(args, ctx.engine->allocator());
 }
 
+void builtin_str2num(keel::ArrayRef<Value> args, keel::usize nargout,
+                     keel::MutArrayRef<Value> outs, CallContext &ctx)
+{
+    argcheck::checkNargin(args.size(), 1, "str2num");
+    // reference engine str2num evaluates the (bracket-wrapped) string as an expression,
+    // so it parses matrices, ranges and arithmetic — str2num('[1 2;3 4]')=
+    // [1 2;3 4], '1:5'=1..5, '2+3'=5. For a multi-row char matrix, each row
+    // forms a row of the numeric output (separated by ';'). Any parse/eval
+    // failure (or a non-numeric result) yields [] (0x0 double); the optional
+    // 2nd output is a logical success flag: [X, tf] = str2num(s).
+    bool ok = false;
+    Value result = Value::Empty;
+    auto *mr = ctx.engine->allocator();
+    if (args[0].isText()) {
+        const Value &s = args[0];
+        const keel::usize rows = s.dims().rows();
+        const keel::usize cols = s.dims().cols();
+        if (s.isChar() && !s.dims().is3D() && rows > 1 && cols == 1) {
+            const char *cd = s.charData();
+            bool allDigits = true;
+            for (keel::usize r = 0; r < rows; ++r) {
+                if (cd[r] < '0' || cd[r] > '9') {
+                    allDigits = false;
+                    break;
+                }
+            }
+            if (allDigits) {
+                result = Value::matrix(rows, 1, ValueType::DOUBLE, mr);
+                keel::f64 *dd = result.doubleDataMut();
+                for (keel::usize r = 0; r < rows; ++r)
+                    dd[r] = keel::as<keel::f64>(cd[r] - '0');
+                ok = true;
+            }
+        }
+        if (!ok) {
+            try {
+                keel::String expr = keel::String::from("[", mr);
+                if (s.isChar() && !s.dims().is3D() && rows > 1) {
+                    const char *cd = s.charData();
+                    expr.reserve(rows * (cols + 1) + 2);
+                    for (keel::usize r = 0; r < rows; ++r) {
+                        if (r > 0) expr.push_back(';');
+                        for (keel::usize c = 0; c < cols; ++c)
+                            expr.push_back(cd[r + c * rows]);
+                    }
+                } else {
+                    const keel::String ts = s.toString();
+                    expr.append(ts.as_ref());
+                }
+                expr.push_back(']');
+                Value v = coreEngine(ctx).eval(expr, /*suppressTopLevelDisplay=*/true);
+                if (v.isNumeric() || v.isLogical()) {
+                    result = keel::move(v);
+                    ok = true;
+                }
+            } catch (...) {
+                ok = false;
+            }
+        }
+    }
+    outs[0] = ok ? keel::move(result) : Value::Empty;
+    if (nargout >= 2 && outs.size() >= 2)
+        outs[1] = Value::logicalScalar(ok, mr);
+}
+
 } // namespace
 
 void register_lang(Engine &engine)
 {
     // OS process execution built-ins
-    engine.registerFunction("system",              &builtin_system);
-    engine.registerFunction("runNative",           &builtin_runNative);
+    engine.registerFunction("system",              &sys::bindMulti<"system", 1u, 2u, 2u, &builtin::systemCmd>);
+    engine.registerFunction("runNative",           &sys::bindMulti<"runNative", 1u, 1u, 2u, &builtin::runNative>);
 
     // Function handles and language helpers
     engine.registerFunction("feval",               &builtin_feval);
@@ -205,6 +270,7 @@ void register_lang(Engine &engine)
     engine.registerFunction("memoize",             &builtin_memoize);
     engine.registerFunction("savepath",            &builtin_savepath);
     engine.registerFunction("isvarname",           &builtin_isvarname);
+    engine.registerFunction("str2num",             &builtin_str2num);
 }
 
 

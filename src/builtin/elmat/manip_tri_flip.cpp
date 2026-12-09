@@ -269,6 +269,22 @@ Value triu(const Value &x, keel::i32 k, keel::Allocator *mr)
     return r;
 }
 
+Value tril(const Value &x, const Value &k, keel::Allocator *mr)
+{
+    const keel::i32 kVal = (!k.isUnset() && !k.isEmpty())
+        ? argcheck::expectedInteger(argcheck::expectedReal(k, 2, "k", "tril"), 2, "k", "tril")
+        : 0;
+    return numkit::narrowComplex(tril(x, kVal, mr), mr);
+}
+
+Value triu(const Value &x, const Value &k, keel::Allocator *mr)
+{
+    const keel::i32 kVal = (!k.isUnset() && !k.isEmpty())
+        ? argcheck::expectedInteger(argcheck::expectedReal(k, 2, "k", "triu"), 2, "k", "triu")
+        : 0;
+    return numkit::narrowComplex(triu(x, kVal, mr), mr);
+}
+
 // ────────────────────────────────────────────────────────────────────
 // flip — generalized N-D flip
 // ────────────────────────────────────────────────────────────────────
@@ -276,6 +292,14 @@ Value triu(const Value &x, keel::i32 k, keel::Allocator *mr)
 Value flip(const Value &x, keel::i32 dim1Based, keel::Allocator *mr)
 {
     return x.flip(dim1Based, mr);
+}
+
+Value flip(const Value &x, const Value &dim, keel::Allocator *mr)
+{
+    const keel::i32 d = (!dim.isUnset() && !dim.isEmpty())
+        ? argcheck::dimArg(dim, "flip")
+        : 0;
+    return numkit::narrowComplex(flip(x, d, mr), mr);
 }
 
 // ────────────────────────────────────────────────────────────────────
@@ -383,9 +407,12 @@ Value repelem(const Value &x, const Value &counts, keel::Allocator *mr)
 Value repelem(const Value &x, const Value &rCounts, const Value &cCounts,
               keel::Allocator *mr)
 {
+    if (cCounts.isUnset())
+        return numkit::narrowComplex(repelem(x, rCounts, mr), mr);
     if (rCounts.isScalar() && cCounts.isScalar())   // fast path
-        return repelem(x, keel::as<keel::usize>(rCounts.toScalar()),
-                          keel::as<keel::usize>(cCounts.toScalar()), mr);
+        return numkit::narrowComplex(
+            repelem(x, keel::as<keel::usize>(rCounts.toScalar()),
+                       keel::as<keel::usize>(cCounts.toScalar()), mr), mr);
 
     const auto &d = x.dims();
     if (d.ndim() > 2)

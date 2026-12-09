@@ -579,6 +579,38 @@ CartTriple sph2cart(const Value &az, const Value &el, const Value &r, keel::Allo
 /// @return Struct containing `{x, y, z}`.
 [[nodiscard]] Value sph2cart(keel::ArrayRef<Value> args, keel::Allocator *mr = nullptr);
 
+/// @brief Multi-output 2D/3D Cartesian to polar/cylindrical transform (`[theta, rho[, z]] = cart2pol(x, y[, z])`).
+/// @param x X Cartesian coordinates.
+/// @param y Y Cartesian coordinates.
+/// @param z Optional Z Cartesian coordinates (pass unset `Value{}` for 2D form).
+/// @param outs Output buffer receiving 1..3 outputs (`theta`, `rho`, `z`).
+/// @param mr Memory resource for allocations (nullptr for default).
+void cart2pol(const Value &x, const Value &y, const Value &z, keel::MutArrayRef<Value> outs, keel::Allocator *mr = nullptr);
+
+/// @brief Multi-output 2D/3D polar/cylindrical to Cartesian transform (`[x, y[, z]] = pol2cart(theta, rho[, z])`).
+/// @param theta Azimuth angle array in radians.
+/// @param rho Radial distance array.
+/// @param z Optional Z height coordinates (pass unset `Value{}` for 2D form).
+/// @param outs Output buffer receiving 1..3 outputs (`x`, `y`, `z`).
+/// @param mr Memory resource for allocations (nullptr for default).
+void pol2cart(const Value &theta, const Value &rho, const Value &z, keel::MutArrayRef<Value> outs, keel::Allocator *mr = nullptr);
+
+/// @brief Multi-output 3D Cartesian to spherical transform (`[az, el, r] = cart2sph(x, y, z)`).
+/// @param x X Cartesian coordinates.
+/// @param y Y Cartesian coordinates.
+/// @param z Z Cartesian coordinates.
+/// @param outs Output buffer receiving 1..3 outputs (`az`, `el`, `r`).
+/// @param mr Memory resource for allocations (nullptr for default).
+void cart2sph(const Value &x, const Value &y, const Value &z, keel::MutArrayRef<Value> outs, keel::Allocator *mr = nullptr);
+
+/// @brief Multi-output 3D spherical to Cartesian transform (`[x, y, z] = sph2cart(az, el, r)`).
+/// @param az Azimuth angle in radians.
+/// @param el Elevation angle in radians.
+/// @param r Radial distance from origin.
+/// @param outs Output buffer receiving 1..3 outputs (`x`, `y`, `z`).
+/// @param mr Memory resource for allocations (nullptr for default).
+void sph2cart(const Value &az, const Value &el, const Value &r, keel::MutArrayRef<Value> outs, keel::Allocator *mr = nullptr);
+
 // ── Exponentials and Logarithms ─────────────────────────────────────────────
 
 /// @brief Natural exponential (`y = exp(x)`).
@@ -631,6 +663,16 @@ CartTriple sph2cart(const Value &az, const Value &el, const Value &r, keel::Allo
 /// @return Array of same shape containing `log2(x)`.
 /// @see log, log10, pow2, nextpow2
 [[nodiscard]] Value log2(const Value &x, keel::Allocator *mr = nullptr);
+
+/// @brief Multi-output base-2 logarithm and floating-point dissection (`[f, e] = log2(x)`).
+///
+/// When `outs.size() == 1`, computes `log2(x)` elementwise.
+/// When `outs.size() >= 2`, decomposes `x = f .* 2.^e` with `0.5 <= |f| < 1` for finite non-zero inputs.
+///
+/// @param x Input array.
+/// @param outs Output buffer receiving 1 or 2 outputs (`[f]` or `[f, e]`).
+/// @param mr Memory resource for allocations (nullptr for default).
+void log2(const Value &x, keel::MutArrayRef<Value> outs, keel::Allocator *mr = nullptr);
 
 /// @brief Computes `log(1 + x)` accurately for small `x`.
 ///
@@ -860,6 +902,18 @@ CartTriple sph2cart(const Value &az, const Value &el, const Value &r, keel::Allo
 /// @return Array of same shape with rounded elements.
 /// @see floor, ceil, fix, roundN
 [[nodiscard]] Value round(const Value &x, keel::Allocator *mr = nullptr);
+
+/// @brief Rounds elements with optional digit count and rounding type (`round(x, n, type)`).
+///
+/// Supports `round(x, [])` (nearest integer), `round(x, n)` (decimal places),
+/// and `round(x, n, 'decimals'|'significant')`.
+///
+/// @param x Input array.
+/// @param n Optional digit count (unset/empty defaults to nearest integer).
+/// @param type Optional rounding mode text (`'decimals'` or `'significant'`).
+/// @param mr Memory resource for allocations (nullptr for default).
+/// @return Array of same shape with rounded elements.
+[[nodiscard]] Value round(const Value &x, const Value &n, const Value &type = Value(), keel::Allocator *mr = nullptr);
 
 /// @brief Rounds elements to N decimal digits or N significant digits (`round(x, n, type)`).
 ///

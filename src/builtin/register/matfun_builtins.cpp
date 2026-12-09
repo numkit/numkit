@@ -1,31 +1,25 @@
-// src/bundle/src/register/builtin/builtin_matfun.cpp
+// src/builtin/register/matfun_builtins.cpp
+//
+// Declarative registration for numkit::builtin matrix functions.
 
-#include <keel/core.h>
 #include <keel/ref.h>
-#include <keel/string.h>
 #include <numkit/builtin/matfun.hpp>
 #include <numkit/core/engine.hpp>
-#include <numkit/value/argcheck.hpp>
-#include <numkit/value/value.hpp>
+#include <numkit/sys/bind.hpp>
 
 namespace numkit::builtin::detail {
 
 namespace {
 
-void builtin_idivide(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs,
-                 CallContext &ctx) {
-    argcheck::checkNargin(args.size(), 2, 3, "idivide");
-    keel::String opt = keel::String::from("fix");
-    if (args.size() >= 3 && args[2].isText()) {
-        opt = args[2].toString();
-    }
-    outs[0] = numkit::builtin::idivide(args[0], args[1], opt, ctx.engine->allocator());
-}
+static constexpr BuiltinEntry kMatfunBuiltins[] = {
+    sys::entryN<"idivide", 2u, 3u, &numkit::builtin::idivide>(),
+};
 
 } // namespace
 
-void register_matfun(Engine &engine) {
-    engine.registerFunction("idivide", &builtin_idivide);
+void register_matfun(Engine &engine)
+{
+    engine.registerFunctions(keel::ArrayRef<BuiltinEntry>(kMatfunBuiltins));
 }
 
 } // namespace numkit::builtin::detail

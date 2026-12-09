@@ -32,7 +32,7 @@ std::regex compileRegex(keel::StringRef pat, bool ignoreCase)
     }
 }
 
-// Named-token support. std::regex (ECMAScript) does not accept MATLAB's
+// Named-token support. std::regex (ECMAScript) does not accept the reference engine's
 // `(?<name>...)` named groups, so rewrite each one to a plain capture
 // group `(...)` and record name → 1-based capture-group index. Lookbehind
 // `(?<=` / `(?<!`, lookahead `(?=` / `(?!`, and non-capturing `(?:` are
@@ -493,6 +493,80 @@ Value regexptranslate(keel::StringRef op, keel::StringRef s, keel::Allocator *mr
 Value regexptranslate(keel::StringRef op, const Value &str, keel::Allocator *mr)
 {
     return regexptranslate(op, str.toString(), mr);
+}
+
+namespace {
+
+void regexpDispatch(const Value &s, const Value &pat, keel::ArrayRef<Value> opts,
+                    keel::MutArrayRef<Value> outs, bool ignoreCase, const char *fn,
+                    keel::Allocator *mr)
+{
+    keel::StringRef opt;
+    bool once = false;
+    for (const auto &arg : opts) {
+        if (!arg.isText())
+            throw Error(keel::format("{}: option must be a string", fn),
+                        0, 0, fn, "", keel::format("numkit:{}:badOption", fn));
+        const keel::StringRef o = arg.asStringRef();
+        if (o.equals_ignore_ascii_case("once")) { once = true; continue; }
+        if (opt.empty()) opt = o;
+    }
+    if (once) {
+        if (!outs.empty())
+            outs[0] = regexpFindOnce(s, pat, opt, ignoreCase, mr);
+        return;
+    }
+    if (!opt.empty() || outs.size() <= 1u) {
+        if (!outs.empty())
+            outs[0] = regexpFind(s, pat, opt, ignoreCase, mr);
+        return;
+    }
+    static const char *order[] = {"start", "end", "tokenExtents",
+                                  "match", "tokens", "names", "split"};
+    const keel::usize k = keel::min<keel::usize>(outs.size(), 7u);
+    for (keel::usize i = 0; i < k; ++i)
+        outs[i] = regexpFind(s, pat, order[i], ignoreCase, mr);
+}
+
+} // namespace
+
+void regexp(const Value &str, const Value &pat, keel::ArrayRef<Value> opts,
+            keel::MutArrayRef<Value> outs, keel::Allocator *mr)
+{
+    regexpDispatch(str, pat, opts, outs, /*ignoreCase=*/false, "regexp", mr);
+}
+
+void regexpi(const Value &str, const Value &pat, keel::ArrayRef<Value> opts,
+             keel::MutArrayRef<Value> outs, keel::Allocator *mr)
+{
+    regexpDispatch(str, pat, opts, outs, /*ignoreCase=*/true, "regexpi", mr);
+}
+
+Value regexprep(const Value &str, const Value &pat, const Value &rep,
+                keel::ArrayRef<Value> opts, keel::Allocator *mr)
+{
+    bool ignoreCase = false;
+    bool once = false;
+    for (const auto &arg : opts) {
+        if (arg.isText()) {
+            const keel::StringRef o = arg.asStringRef();
+            if      (o.equals_ignore_ascii_case("ignorecase")) ignoreCase = true;
+            else if (o.equals_ignore_ascii_case("once"))       once = true;
+        }
+    }
+    return regexprep(str, pat, rep, ignoreCase, once, mr);
+}
+
+Value regexptranslate(const Value &op, const Value &str, const Value &opt3, keel::Allocator *mr)
+{
+    (void)opt3;
+    if (!op.isText())
+        throw Error("regexptranslate: op must be a char or string",
+                    0, 0, "regexptranslate", "", "numkit:regexptranslate:badOp");
+    if (!str.isText())
+        throw Error("regexptranslate: str must be a char or string",
+                    0, 0, "regexptranslate", "", "numkit:regexptranslate:badStr");
+    return regexptranslate(op.toString(), str.toString(), mr);
 }
 
 void regexValidate(keel::StringRef pattern, bool ignoreCase)

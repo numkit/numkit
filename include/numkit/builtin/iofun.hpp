@@ -72,6 +72,19 @@ keel::i32 fprintf(std::FILE *stream, keel::StringRef fmt, keel::ArrayRef<Value> 
 /// @param mr Memory resource.
 void sscanf(keel::ArrayRef<Value> args, keel::MutArrayRef<Value> outs, keel::Allocator *mr = nullptr);
 
+/// @brief Executes an operating system shell command (`[status, cmdout] = system(cmd)`).
+/// @param cmd Shell command string Value.
+/// @param echoOpt Optional echo option Value.
+/// @param outs Output spans (`[status]` or `[status, cmdout]`).
+/// @param mr Memory resource.
+void systemCmd(const Value &cmd, const Value &echoOpt, keel::MutArrayRef<Value> outs, keel::Allocator *mr = nullptr);
+
+/// @brief Runs a `.m` script using the native interpreter specified by `NUMKIT_INTERP` (`[status, out] = runNative(script)`).
+/// @param script Script file path Value.
+/// @param outs Output spans (`[status]` or `[status, out]`).
+/// @param mr Memory resource.
+void runNative(const Value &script, keel::MutArrayRef<Value> outs, keel::Allocator *mr = nullptr);
+
 
 /// @}
 } // namespace numkit::builtin

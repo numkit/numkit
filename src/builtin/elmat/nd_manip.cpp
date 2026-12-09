@@ -65,6 +65,35 @@ Value ipermute(const Value &x, keel::ArrayRef<keel::i32> perm, keel::Allocator *
     return x.ipermute(perm, mr);
 }
 
+namespace {
+
+keel::Array<keel::i32> permFromValue(const Value &v, keel::Allocator *mr)
+{
+    keel::ArenaTemp scratch = keel::get_scratch(mr);
+    const keel::ArrayRef<keel::f64> dv = v.viewDouble(scratch);
+    keel::Array<keel::i32> p(mr);
+    p.reserve(dv.size());
+    for (keel::usize i = 0u; i < dv.size(); ++i)
+        p.push_back(keel::as<keel::i32>(dv[i]));
+    return p;
+}
+
+} // namespace
+
+Value permute(const Value &x, const Value &order, keel::Allocator *mr)
+{
+    keel::ArenaTemp scratch = keel::get_scratch(mr);
+    auto perm = permFromValue(order, scratch.allocator());
+    return permute(x, keel::ArrayRef<keel::i32>(perm.data(), perm.size()), mr);
+}
+
+Value ipermute(const Value &x, const Value &order, keel::Allocator *mr)
+{
+    keel::ArenaTemp scratch = keel::get_scratch(mr);
+    auto perm = permFromValue(order, scratch.allocator());
+    return ipermute(x, keel::ArrayRef<keel::i32>(perm.data(), perm.size()), mr);
+}
+
 // ────────────────────────────────────────────────────────────────────
 // squeeze
 // ────────────────────────────────────────────────────────────────────
@@ -307,6 +336,13 @@ Value cat(keel::i32 dim, keel::ArrayRef<Value> values, keel::Allocator *mr)
     }
 }
 
+Value cat(keel::ArrayRef<Value> args, keel::Allocator *mr)
+{
+    argcheck::checkNargin(args.size(), 2u, "cat");
+    const keel::i32 dim = argcheck::dimArg(args[0], "cat");
+    return cat(dim, args.slice(1u), mr);
+}
+
 // ────────────────────────────────────────────────────────────────────
 // blkdiag
 // ────────────────────────────────────────────────────────────────────
@@ -389,6 +425,22 @@ ShiftDimAuto shiftdimAuto(const Value &x, keel::Allocator *mr)
 {
     auto res = x.shiftdimAuto(mr);
     return { keel::move(res.first), res.second };
+}
+
+void shiftdim(const Value &x, const Value &n, keel::MutArrayRef<Value> outs, keel::Allocator *mr)
+{
+    if (!n.isUnset() && !n.isEmpty()) {
+        const keel::i32 nVal = argcheck::expectedInteger(
+            argcheck::expectedReal(n, 2, "n", "shiftdim"), 2, "n", "shiftdim");
+        if (!outs.empty())
+            outs[0] = shiftdim(x, nVal, mr);
+        return;
+    }
+    auto res = shiftdimAuto(x, mr);
+    if (!outs.empty())
+        outs[0] = keel::move(res.v);
+    if (outs.size() > 1u)
+        outs[1] = Value::scalar(keel::as<keel::f64>(res.dropped), mr);
 }
 
 } // namespace numkit::builtin

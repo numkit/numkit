@@ -299,6 +299,52 @@ Value repmatND(const Value &x, keel::ArrayRef<keel::usize> tiles, keel::Allocato
     return r;
 }
 
+Value repmat(const Value &x, const Value &reps, keel::ArrayRef<Value> extraReps, keel::Allocator *mr)
+{
+    keel::ArenaTemp scratch = keel::get_scratch(mr);
+    keel::Array<keel::usize> tiles(scratch.allocator());
+    auto tileOf = [](keel::f64 d, keel::i32 argPos) {
+        argcheck::expectedNonNegative(
+            argcheck::expectedInteger(d, argPos, "tile", "repmat"), argPos, "tile", "repmat");
+        return keel::as<keel::usize>(d);
+    };
+
+    if (extraReps.empty()) {
+        const keel::usize k = reps.numel();
+        if (k == 0u)
+            throw Error("repmat: tile vector must not be empty",
+                        0, 0, "repmat", "", "numkit:repmat:badTileVec");
+        if (k == 1u) {
+            const keel::usize s = tileOf(reps.toScalar(), 2);
+            tiles.assign({s, s});
+        } else {
+            argcheck::arrayDimReal(reps, "repmat");
+            const keel::ArrayRef<keel::f64> rv = reps.viewDouble(scratch);
+            tiles.reserve(k);
+            for (keel::usize i = 0u; i < k; ++i)
+                tiles.push_back(tileOf(rv[i], 2));
+        }
+    } else {
+        tiles.reserve(1u + extraReps.size());
+        tiles.push_back(tileOf(argcheck::expectedReal(reps, 2, "tile", "repmat"), 2));
+        for (keel::usize i = 0u; i < extraReps.size(); ++i) {
+            const keel::i32 pos = keel::as<keel::i32>(i + 3u);
+            tiles.push_back(tileOf(argcheck::expectedReal(extraReps[i], pos, "tile", "repmat"), pos));
+        }
+    }
+
+    const auto &inDims = x.dims();
+    const keel::i32 outNdim = keel::max(inDims.ndim(), keel::as<keel::i32>(tiles.size()));
+    if (outNdim <= 3 && tiles.size() <= 3u && x.type() == ValueType::DOUBLE) {
+        const keel::usize m = tiles[0];
+        const keel::usize n = (tiles.size() >= 2u) ? tiles[1] : 1u;
+        const keel::usize p = (tiles.size() >= 3u) ? tiles[2] : 1u;
+        return numkit::narrowComplex(repmat(x, m, n, p, mr), mr);
+    }
+    return numkit::narrowComplex(
+        repmatND(x, keel::ArrayRef<keel::usize>(tiles.data(), tiles.size()), mr), mr);
+}
+
 // ────────────────────────────────────────────────────────────────────
 // fliplr / flipud
 // ────────────────────────────────────────────────────────────────────
@@ -319,7 +365,7 @@ Value fliplr(const Value &x, keel::Allocator *mr)
     if (x.numel() == 0) return r;
 
     keel::linalg::flip_bytes_bno(x.rawData(), r.rawDataMut(), R, C, P, elementSize(t));
-    return r;
+    return numkit::narrowComplex(r, mr);
 }
 
 Value flipud(const Value &x, keel::Allocator *mr)
@@ -337,7 +383,7 @@ Value flipud(const Value &x, keel::Allocator *mr)
     if (x.numel() == 0) return r;
 
     keel::linalg::flip_bytes_bno(x.rawData(), r.rawDataMut(), 1u, R, C * P, elementSize(t));
-    return r;
+    return numkit::narrowComplex(r, mr);
 }
 
 // ────────────────────────────────────────────────────────────────────
@@ -437,12 +483,12 @@ Value rot90(const Value &x, keel::i32 k, keel::Allocator *mr)
     return r;
 }
 
-// ────────────────────────────────────────────────────────────────────
-// circshift
-// ────────────────────────────────────────────────────────────────────
-//
-// reference engine:
-//   circshift(V, k)        — vector: rotate by k (positive = right/down).
-//   circshift(M, k)        — matrix: shift along first non-singleton dim.
+Value rot90(const Value &x, const Value &k, keel::Allocator *mr)
+{
+    const keel::i32 kVal = (!k.isUnset() && !k.isEmpty())
+        ? argcheck::expectedInteger(argcheck::expectedReal(k, 2, "k", "rot90"), 2, "k", "rot90")
+        : 1;
+    return numkit::narrowComplex(rot90(x, kVal, mr), mr);
+}
 
 } // namespace numkit::builtin

@@ -20,6 +20,7 @@
 #include <numkit/builtin/strfun.hpp>
 #include <numkit/builtin/iofun.hpp>
 
+#include <numkit/value/argcheck.hpp>
 #include <numkit/value/value.hpp>
 #include <numkit/value/error.hpp>
 
@@ -141,6 +142,53 @@ findAllBetweenPairs(keel::StringRef ss, const Value &start, const Value &end,
         cursor = ePos + ep.size();
     }
     return matches;
+}
+
+bool parseIgnoreCaseOption(keel::ArrayRef<Value> opts)
+{
+    for (keel::usize i = 0; i + 1 < opts.size(); ++i) {
+        if (!opts[i].isText()) continue;
+        keel::String k = opts[i].toString();
+        k.to_ascii_lower_in_place();
+        if (k == "ignorecase")
+            return opts[i + 1].toBool();
+    }
+    return false;
+}
+
+bool parseBetweenBoundaries(keel::ArrayRef<Value> opts, keel::usize baseArity, const char *fn)
+{
+    if (opts.empty()) return false;
+    if (opts.size() != 2u) {
+        if (opts.size() > 2u)
+            argcheck::checkNargin(baseArity + opts.size(), baseArity, baseArity + 2u, fn);
+        argcheck::checkNargin(baseArity + opts.size(), baseArity, baseArity, fn);
+    }
+    argcheck::expectedChoice(opts[0], {"boundaries"},
+                             keel::as<keel::i32>(baseArity + 1u), "Name", fn);
+    const keel::usize b = argcheck::expectedChoice(
+        opts[1], {"inclusive", "exclusive"},
+        keel::as<keel::i32>(baseArity + 2u), "Boundaries", fn);
+    return b == 0;
+}
+
+keel::usize defaultPadWidth(const Value &s)
+{
+    if (s.isCell()) {
+        keel::usize mx = 0;
+        const keel::usize nn = s.numel();
+        for (keel::usize i = 0; i < nn; ++i)
+            mx = keel::max(mx, s.cellAt(i).toString().size());
+        return mx;
+    }
+    if (s.isString()) {
+        keel::usize mx = 0;
+        const keel::usize nn = s.numel();
+        for (keel::usize i = 0; i < nn; ++i)
+            mx = keel::max(mx, s.stringElem(i).size());
+        return mx;
+    }
+    return s.toString().size();
 }
 
 } // namespace
@@ -678,5 +726,81 @@ Value replaceBetween(const Value &s, const Value &start, const Value &end, const
     return replaceBetween(s, start, end, newText, false, mr);
 }
 
+Value count(const Value &s, const Value &pat, keel::ArrayRef<Value> opts, keel::Allocator *mr)
+{
+    (void)opts;
+    return count(s, pat, mr);
+}
+
+Value matches(const Value &s, const Value &pat, keel::ArrayRef<Value> opts, keel::Allocator *mr)
+{
+    (void)opts;
+    return matches(s, pat, mr);
+}
+
+Value contains(const Value &s, const Value &pat, keel::ArrayRef<Value> opts, keel::Allocator *mr)
+{
+    return contains(s, pat, parseIgnoreCaseOption(opts), mr);
+}
+
+Value startsWith(const Value &s, const Value &prefix, keel::ArrayRef<Value> opts, keel::Allocator *mr)
+{
+    return startsWith(s, prefix, parseIgnoreCaseOption(opts), mr);
+}
+
+Value endsWith(const Value &s, const Value &suffix, keel::ArrayRef<Value> opts, keel::Allocator *mr)
+{
+    return endsWith(s, suffix, parseIgnoreCaseOption(opts), mr);
+}
+
+Value extractBetween(const Value &s, const Value &start, const Value &end,
+                     keel::ArrayRef<Value> opts, keel::Allocator *mr)
+{
+    return extractBetween(s, start, end, parseBetweenBoundaries(opts, 3u, "extractBetween"), mr);
+}
+
+Value eraseBetween(const Value &s, const Value &start, const Value &end,
+                   keel::ArrayRef<Value> opts, keel::Allocator *mr)
+{
+    return eraseBetween(s, start, end, parseBetweenBoundaries(opts, 3u, "eraseBetween"), mr);
+}
+
+Value replaceBetween(const Value &s, const Value &start, const Value &end, const Value &newText,
+                     keel::ArrayRef<Value> opts, keel::Allocator *mr)
+{
+    return replaceBetween(s, start, end, newText, parseBetweenBoundaries(opts, 4u, "replaceBetween"), mr);
+}
+
+Value pad(const Value &s, const Value &opt1, const Value &opt2, const Value &opt3, keel::Allocator *mr)
+{
+    const bool haveN = !opt1.isEmpty() && !opt1.isText();
+    keel::usize n;
+    const Value *sidePtr;
+    const Value *chPtr;
+    if (haveN) {
+        n = argcheck::arrayDim(opt1, "pad");
+        sidePtr = &opt2;
+        chPtr = &opt3;
+    } else {
+        n = defaultPadWidth(s);
+        sidePtr = &opt1;
+        chPtr = &opt2;
+    }
+    const Value &side = sidePtr->isEmpty() ? Value::Empty : *sidePtr;
+    const Value &ch   = chPtr->isEmpty()   ? Value::Empty : *chPtr;
+    return pad(s, n, side, ch, mr);
+}
+
+Value convertCharsToStrings(const Value &x, keel::ArrayRef<Value> opts, keel::Allocator *mr)
+{
+    (void)opts;
+    return convertCharsToStrings(x, mr);
+}
+
+Value convertStringsToChars(const Value &x, keel::ArrayRef<Value> opts, keel::Allocator *mr)
+{
+    (void)opts;
+    return convertStringsToChars(x, mr);
+}
 
 } // namespace numkit::builtin

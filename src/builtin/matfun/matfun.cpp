@@ -4,6 +4,7 @@
 
 #include <keel/memory.h>
 #include <keel/ref.h>
+#include <keel/string.h>
 #include <numkit/builtin/matfun.hpp>
 #include <numkit/value/error.hpp>
 #include <numkit/value/value.hpp>
@@ -57,6 +58,14 @@ Value idivide(const Value &a, const Value &b, keel::StringRef mode, keel::Alloca
         throw numkit::Error("idivide: opt must be 'fix', 'floor', 'ceil', or 'round'");
 
     return numkit::builtin::cast(q, mtypeName(resultType), mr);
+}
+
+Value idivide(const Value &a, const Value &b, const Value &opt, keel::Allocator *mr)
+{
+    keel::String mode = keel::String::from("fix");
+    if (!opt.isUnset() && opt.isText())
+        mode = opt.toString();
+    return idivide(a, b, keel::StringRef(mode), mr);
 }
 
 } // namespace numkit::builtin

@@ -38,6 +38,15 @@ namespace numkit::builtin {
 /// @see numkit::builtin::rdivide, numkit::builtin::ldivide
 [[nodiscard]] Value idivide(const Value &a, const Value &b, keel::StringRef mode = "fix", keel::Allocator *mr = nullptr);
 
+/// @brief Integer division with optional rounding mode Value (`idivide(A, B, opt)`).
+///
+/// @param a Numerator matrix or scalar.
+/// @param b Denominator matrix or scalar.
+/// @param opt Optional rounding mode text Value (`"fix"`, `"floor"`, `"ceil"`, `"round"`, or unset).
+/// @param mr Memory resource for allocations (nullptr for default).
+/// @return Quotient after integer division, maintaining integer type of operands.
+[[nodiscard]] Value idivide(const Value &a, const Value &b, const Value &opt, keel::Allocator *mr = nullptr);
+
 
 /// @}
 } // namespace numkit::builtin
