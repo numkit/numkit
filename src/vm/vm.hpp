@@ -439,6 +439,35 @@ private:
     void execCellOp(const Instruction &I, Value *R, CallFrame &frame);
     bool execCallTransposedTry(const Instruction &I, Value *&R, CallFrame &frame,
                                keel::Array<CallCacheEntry> &resolvedFuncs);
+    void execLoadEnd(const Instruction &I, Value *R);
+    void execMulAddSubSlow(const Instruction &I, Value *R);
+    bool execForInitRange(const Instruction &I, Value *R, const BytecodeChunk &chunk,
+                          const Instruction *ip, DebugController *dbgCtl);
+    void execColonOp(const Instruction &I, Value *R);
+    bool execIndexGetSlow(const Instruction &I, Value *R,
+                          CallFrame &frame, const Instruction *ip);
+    bool execIndexGet2DSlow(const Instruction &I, Value *R,
+                            CallFrame &frame, const Instruction *ip);
+    bool execRowGetSlow(const Instruction &I, Value *R,
+                        CallFrame &frame, const Instruction *ip);
+    bool execColGetSlow(const Instruction &I, Value *R,
+                        CallFrame &frame, const Instruction *ip);
+    bool execIndexGetND(const Instruction &I, Value *R,
+                        CallFrame &frame, const Instruction *ip);
+    void execIndexDeleteOp(const Instruction &I, Value *R);
+    void execStructAndUpvalOp(const Instruction &I, Value *R,
+                              CallFrame &frame, const BytecodeChunk &chunk);
+    void execCallSuperCtor(const Instruction &I, Value *R, const BytecodeChunk &chunk);
+    void execCallSuperMethod(const Instruction &I, Value *R, const BytecodeChunk &chunk);
+    bool execCallIndirectFlatten(const Instruction &I, Value *R,
+                                 CallFrame &frame, const Instruction *ip);
+    bool execAssertDef(const Instruction &I, Value *&R, CallFrame &frame,
+                       const Instruction *ip, const BytecodeChunk &chunk);
+    void execClearDyn(const Instruction &I, Value *R,
+                      CallFrame &frame, const BytecodeChunk &chunk);
+    void execExistVar(const Instruction &I, Value *R,
+                      CallFrame &frame, const BytecodeChunk &chunk);
+    [[noreturn]] void execThrowOp(const Instruction &I, const Value *R);
 
     DebugController *debugCtl();
 };

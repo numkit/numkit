@@ -191,6 +191,8 @@ void exportChunkGlobalsAndPersistents(Engine &engine, Environment &globalsEnv,
 void importChunkGlobalsAndPersistents(Engine &engine, Environment &globalsEnv,
                                       const BytecodeChunk &chunk, Value *R,
                                       keel::u32 nregs, bool isTopLevel, bool seedMissing);
+void rebuildLocalVarMap(keel::Array<keel::Pair<keel::String, Value>> &out,
+                        const BytecodeChunk &chunk, const Value *R, keel::u32 nregs);
 
 inline bool isArithScalar(const Value &v) noexcept
 {

@@ -1,0 +1,694 @@
+// src/compiler/compiler_fast_builtins.cpp
+// Fast builtin resolution, element-wise fusion, paired permute, and command calls.
+#include <keel/core.h>
+#include <keel/number.h>
+#include <keel/format.h>
+#include <keel/utf8.h>
+#include "compiler/compiler.hpp"
+#include "compiler/compiler_internal.hpp"
+#include "engine/stack_guard.hpp"
+#include "vm/vm.hpp"
+#include <numkit/core/engine.hpp>
+#include <numkit/value/error.hpp>
+
+namespace numkit {
+
+namespace {
+
+[[nodiscard]] constexpr bool isClearFlag(keel::StringRef s) noexcept
+{
+    return s == "all" || s == "classes" || s == "functions"
+        || s == "global" || s == "-regexp" || s == "import";
+}
+
+} // namespace
+
+// ============================================================
+// Builtin ID resolution (compile-time)
+// ============================================================
+
+FastBuiltinId Compiler::resolveBuiltinId(keel::StringRef name, keel::usize nargs)
+{
+    if (nargs == 1) {
+        if (name == "abs")   return FastBuiltinId::Abs;
+        if (name == "floor") return FastBuiltinId::Floor;
+        if (name == "ceil")  return FastBuiltinId::Ceil;
+        if (name == "round") return FastBuiltinId::Round;
+        if (name == "fix")   return FastBuiltinId::Fix;
+        if (name == "sqrt")  return FastBuiltinId::Sqrt;
+        if (name == "exp")   return FastBuiltinId::Exp;
+        if (name == "log")   return FastBuiltinId::Log;
+        if (name == "log2")  return FastBuiltinId::Log2;
+        if (name == "log10") return FastBuiltinId::Log10;
+        if (name == "sin")   return FastBuiltinId::Sin;
+        if (name == "cos")   return FastBuiltinId::Cos;
+        if (name == "tan")   return FastBuiltinId::Tan;
+        if (name == "sign")  return FastBuiltinId::Sign;
+        if (name == "isnan") return FastBuiltinId::IsNan;
+        if (name == "isinf") return FastBuiltinId::IsInf;
+    }
+    if (nargs == 2) {
+        if (name == "mod")   return FastBuiltinId::Mod;
+        if (name == "rem")   return FastBuiltinId::Rem;
+        if (name == "max")   return FastBuiltinId::Max;
+        if (name == "min")   return FastBuiltinId::Min;
+        if (name == "pow")   return FastBuiltinId::Pow;
+        if (name == "atan2") return FastBuiltinId::Atan2;
+    }
+    return FastBuiltinId::None;
+}
+
+keel::u16 Compiler::compileFused(const ASTNode *node, keel::usize ruleIdx,
+                               keel::ArrayRef<const ASTNode *> operands)
+{
+    // 1. Compile the operand sub-exprs into a contiguous register block
+    //    (same shape as call args) so the VM can read R[base..base+n).
+    keel::Array<keel::u16> opRegs;
+    opRegs.reserve(operands.size());
+    for (const ASTNode *op : operands)
+        opRegs.push_back(compileNode(op));
+    const keel::u16 opBase = keel::as<keel::u16>(nextReg_);
+    for (keel::u16 r : opRegs) {
+        keel::u16 slot = tempReg();
+        if (r != slot) emitAB(OpCode::MOVE, slot, r);
+    }
+    // 2. FUSE_EWISE with placeholder dst (a) and skip (e) — patched in step 4.
+    emit(Instruction::make_abcde(OpCode::FUSE_EWISE, /*dst*/ 0, opBase,
+                                 keel::as<keel::u16>(operands.size()),
+                                 keel::as<keel::i32>(ruleIdx), /*skip*/ 0));
+    const keel::usize fusePos = chunk_.code.size() - 1;
+    const keel::usize spanStart = chunk_.code.size();
+    // 3. Fallback = the normally compiled idiom (exact per-op semantics). The
+    //    flag stops the nested compileCall from re-attempting fusion; reset is
+    //    exception-safe (compileNode may throw RegisterExhaustionError).
+    keel::u16 fbDst;
+    {
+        auto savedConstCache = constRegCache_.clone();
+        RegBitset savedScalars{scalarRegs_.words.clone()};
+        struct Guard {
+            bool &f;
+            keel::HashMap<const ASTNode *, keel::u16> &opMap;
+            keel::HashMap<const ASTNode *, keel::u16> savedOpMap;
+            Guard(bool &x, keel::HashMap<const ASTNode *, keel::u16> &m)
+                : f(x), opMap(m), savedOpMap(m.clone())
+            {
+                f = true;
+            }
+            ~Guard()
+            {
+                f = false;
+                opMap = keel::move(savedOpMap);
+            }
+        } guard(inFusionFallback_, fusedOperandRegs_);
+        fusedOperandRegs_.clear();
+        for (keel::usize i = 0; i < operands.size(); ++i)
+            fusedOperandRegs_.put(operands[i], keel::as<keel::u16>(opBase + i));
+        // Fall back to the node's OWN normal compile (the guard stops it from
+        // re-attempting fusion, and fusedOperandRegs_ reuses the pre-evaluated
+        // operand registers so side-effecting operands never evaluate twice).
+        switch (node->type) {
+            case NodeType::BINARY_OP: fbDst = compileBinaryOp(node); break;
+            case NodeType::UNARY_OP:  fbDst = compileUnaryOp(node);  break;
+            default:                  fbDst = compileCall(node);     break;
+        }
+        constRegCache_ = keel::move(savedConstCache);
+        scalarRegs_ = keel::move(savedScalars);
+    }
+    // 4. Both paths write fbDst; on success FUSE_EWISE skips the fallback span.
+    const keel::usize span = chunk_.code.size() - spanStart;
+    if (span > 65534) {
+        chunk_.code[fusePos] = Instruction::make_abc(OpCode::MOVE, fbDst, fbDst, 0);
+        return fbDst;
+    }
+    chunk_.code[fusePos].a = fbDst;
+    chunk_.code[fusePos].e = keel::as<keel::u16>(span);
+    // Both paths write fbDst — FUSE_EWISE on success (then skips the span),
+    // the fallback's last op on decline. Funnel through one explicit MOVE
+    // (placed AFTER the skipped span, so it runs on both paths) into a fresh
+    // result register. Without this, an enclosing assignment's MOVE-elimination
+    // keys off the fallback's last instruction and never receives the
+    // FUSE-success write, so the target variable is left unset.
+    const keel::u16 res = tempReg();
+    emitAB(OpCode::MOVE, res, fbDst);
+    return res;
+}
+
+keel::i32 Compiler::tryCompileFused(const ASTNode *node)
+{
+    if (inFusionFallback_ || !engine_.fusionEnabled() || nextReg_ >= 65000)
+        return -1;
+    auto isKnownIdent = [&](const keel::String &name) -> bool {
+        if (varRegisters_.contains(name) || upvalueRegs_.contains(name)
+            || engine_.isReservedName(name))
+            return true;
+        if (isTopLevel_ && engine_.getVariable(name) != nullptr)
+            return true;
+        return false;
+    };
+    auto isKnownSubtree = [&](auto &self, const ASTNode *op, keel::i32 depth) -> bool {
+        if (!op || depth > 12)
+            return depth <= 12;
+        while (op && (op->type == NodeType::UNARY_OP || op->type == NodeType::FIELD_ACCESS)
+               && !op->children.empty()) {
+            op = op->children[0].get();
+        }
+        if (!op)
+            return true;
+        if (op->type == NodeType::IDENTIFIER)
+            return isKnownIdent(op->strValue);
+        if (op->type == NodeType::MATRIX_LITERAL)
+            return op->children.empty();
+        if (op->type == NodeType::COLON_EXPR) {
+            for (const auto &ch : op->children)
+                if (!self(self, ch.get(), depth + 1))
+                    return false;
+            return true;
+        }
+        if (op->type == NodeType::BINARY_OP && op->children.size() == 2)
+            return self(self, op->children[0].get(), depth + 1)
+                && self(self, op->children[1].get(), depth + 1);
+        if (op->type == NodeType::INDEX && !op->children.empty()) {
+            const ASTNode *head = op->children[0].get();
+            if (!head || head->type != NodeType::IDENTIFIER)
+                return false;
+            if (!varRegisters_.contains(head->strValue) && !upvalueRegs_.contains(head->strValue))
+                return false;
+            for (keel::usize k = 1; k < op->children.size(); ++k)
+                if (!self(self, op->children[k].get(), depth + 1))
+                    return false;
+            return true;
+        }
+        if (op->type == NodeType::CALL && !op->children.empty()) {
+            const ASTNode *head = op->children[0].get();
+            if (op->children.size() == 2 && op->children[1]->type == NodeType::COLON_EXPR &&
+                op->children[1]->children.empty())
+                return self(self, head, depth + 1);
+            if (!head || head->type != NodeType::IDENTIFIER)
+                return false;
+            if (varRegisters_.contains(head->strValue) || upvalueRegs_.contains(head->strValue)) {
+                for (keel::usize k = 1; k < op->children.size(); ++k)
+                    if (!self(self, op->children[k].get(), depth + 1))
+                        return false;
+                return true;
+            }
+            if (isKnownIdent(head->strValue) || !engine_.hasCallableName(head->strValue))
+                return false;
+            for (keel::usize k = 1; k < op->children.size(); ++k)
+                if (!self(self, op->children[k].get(), depth + 1))
+                    return false;
+            return true;
+        }
+        return true;
+    };
+    // Guard variable-indexed CALL nodes (`x(x >= c)`): if `node` is `CALL(ident, ...)`
+    // where `ident` is a known variable (not a builtin), ensure top-level workspace
+    // variables do not hijack a same-named builtin function unless `ident` is a local/
+    // upvalue register or no function with that name exists.
+    if (node->type == NodeType::CALL && !node->children.empty()
+        && node->children[0] && node->children[0]->type == NodeType::IDENTIFIER) {
+        const keel::String &nm = node->children[0]->strValue;
+        if (isKnownIdent(nm) && !varRegisters_.contains(nm) && !upvalueRegs_.contains(nm)
+            && (engine_.isKnownLeafName(nm) || engine_.hasFunction(nm))) {
+            return -1;
+        }
+    }
+    const auto &rules = engine_.fusionRules();
+    for (keel::usize ri = 0; ri < rules.size(); ++ri) {
+        auto operands = rules[ri].match(node);
+        if (!operands)
+            continue;
+        bool allPure = true;
+        for (const ASTNode *op : *operands) {
+            if (!isKnownSubtree(isKnownSubtree, op, 0)) {
+                allPure = false;
+                break;
+            }
+        }
+        if (!allPure)
+            return -1;
+        return compileFused(node, ri, operands->as_ref());
+    }
+    return -1;
+}
+
+// Paired N-D permute/ipermute elimination (`ipermute(f(permute(V, p), ...), p)` or
+// `permute(f(permute(V, p1), ...), p2)` where `p2 == inv(p1)`): emits optimistic
+// `CALL_TRANSPOSED_TRY` with `#P<digits>` so Tier-2 JIT executes `f` directly along
+// physical axis `p1(1)` with unit-stride AVX2 strips and zero permute allocations,
+// falling back seamlessly to exact `permute -> CALL -> ipermute` otherwise.
+keel::i32 Compiler::tryCompilePairedPermuteCall(const ASTNode *node, keel::u16 callNargout)
+{
+    if (callNargout <= 1 && !inFusionFallback_ && node->children.size() == 3
+        && node->children[0]->type == NodeType::IDENTIFIER
+        && (node->children[0]->strValue == "ipermute" || node->children[0]->strValue == "permute")) {
+        const keel::String &outerFn = node->children[0]->strValue;
+        auto isShadowedVar = [&](keel::StringRef nm) -> bool {
+            return varRegisters_.contains(nm) || upvalueRegs_.contains(nm)
+                   || nestedFuncInfo_.contains(nm)
+                   || (isTopLevel_ && !engine_.isReservedName(nm)
+                       && engine_.getVariable(nm) != nullptr);
+        };
+        const ASTNode *innerCall = node->children[1].get();
+        keel::SmallArray<keel::usize, 8> pOut;
+        if (!isShadowedVar(outerFn) && !isShadowedVar("permute")
+            && innerCall && innerCall->type == NodeType::CALL
+            && innerCall->children.size() >= 2 && innerCall->children.size() <= 16
+            && innerCall->children[0] && innerCall->children[0]->type == NodeType::IDENTIFIER
+            && !refsTopLevelEnd(node->children[2].get())
+            && extractPermVec(node->children[2].get(), pOut)) {
+            const keel::String   &fn      = innerCall->children[0]->strValue;
+            const keel::usize     nargs   = innerCall->children.size() - 1u;
+            const bool            fnIsVar = isShadowedVar(fn);
+            const keel::StringRef fileSub = fnIsVar ? keel::StringRef{} : resolveFileSubfunc(fn);
+            const bool specialCmd =
+                (fn == "who" || fn == "whos" || fn == "clear" || fn == "eval"
+                 || fn == "evalin" || fn == "assignin" || fn == "load");
+            const bool isFastBuiltin =
+                fileSub.empty() && resolveBuiltinId(fn, nargs) != FastBuiltinId::None;
+            if (!fnIsVar && !specialCmd && !isFastBuiltin) {
+                bool argsOk = true;
+                keel::u16 permMask = 0u;
+                keel::usize numPermuted = 0u;
+                keel::SmallArray<keel::usize, 8> pInCommon;
+                const ASTNode *firstInPermNode = nullptr;
+                for (keel::usize k = 0u; k < nargs; ++k) {
+                    const ASTNode *arg = innerCall->children[k + 1u].get();
+                    if (!arg || arg->type == NodeType::CELL_INDEX || refsTopLevelEnd(arg)) {
+                        argsOk = false;
+                        break;
+                    }
+                    if (arg->type == NodeType::CALL && arg->children.size() == 3
+                        && arg->children[0] && arg->children[0]->type == NodeType::IDENTIFIER
+                        && arg->children[0]->strValue == "permute"
+                        && !refsTopLevelEnd(arg->children[1].get())
+                        && !refsTopLevelEnd(arg->children[2].get())) {
+                        keel::SmallArray<keel::usize, 8> pIn;
+                        if (extractPermVec(arg->children[2].get(), pIn) && pIn.size() == pOut.size()) {
+                            bool cancels = true;
+                            if (outerFn == "ipermute") {
+                                for (keel::usize i = 0u; i < pIn.size(); ++i)
+                                    if (pIn[i] != pOut[i]) cancels = false;
+                            } else {
+                                for (keel::usize i = 0u; i < pIn.size(); ++i)
+                                    if (pIn[pOut[i] - 1u] != i + 1u) cancels = false;
+                            }
+                            if (cancels) {
+                                if (pInCommon.empty()) {
+                                    pInCommon       = keel::move(pIn);
+                                    firstInPermNode = arg->children[2].get();
+                                } else {
+                                    for (keel::usize i = 0u; i < pIn.size(); ++i)
+                                        if (pIn[i] != pInCommon[i]) cancels = false;
+                                }
+                                if (cancels) {
+                                    permMask |= keel::as<keel::u16>(1u << k);
+                                    ++numPermuted;
+                                }
+                            }
+                        }
+                    }
+                }
+                if (argsOk && numPermuted >= 1u && firstInPermNode != nullptr) {
+                    keel::Array<keel::u16> argRegs;
+                    argRegs.reserve(nargs);
+                    for (keel::usize k = 0u; k < nargs; ++k) {
+                        const ASTNode *arg = innerCall->children[k + 1u].get();
+                        if ((permMask & keel::as<keel::u16>(1u << k)) != 0u)
+                            argRegs.push_back(compileNode(arg->children[1].get()));
+                        else
+                            argRegs.push_back(compileNode(arg));
+                    }
+                    const keel::u16 argBase = keel::as<keel::u16>(nextReg_);
+                    for (keel::usize k = 0u; k < nargs; ++k) {
+                        const keel::u16 slot = tempReg();
+                        if (argRegs[k] != slot)
+                            emitAB(OpCode::MOVE, slot, argRegs[k]);
+                    }
+                    const keel::u16 dst = tempReg();
+                    keel::String permDigits;
+                    for (keel::usize ax : pInCommon)
+                        permDigits.push_back(keel::as<char>('0' + ax));
+                    const keel::StringRef callTarget = fileSub.empty() ? fn.as_ref() : fileSub;
+                    const keel::String    taggedName = keel::format("{}#P{}", callTarget, permDigits);
+                    const keel::i32 taggedIdx  = addStringConstant(taggedName);
+                    const keel::i32 funcIdx    = addStringConstant(callTarget);
+                    const keel::i32 permFnIdx  = addStringConstant("permute");
+                    const keel::i32 outerFnIdx = addStringConstant(outerFn);
+
+                    const keel::usize tryPos = currentPos();
+                    emit(Instruction::make_abcdef(
+                        OpCode::CALL_TRANSPOSED_TRY, dst, argBase,
+                        keel::as<keel::u16>(nargs), taggedIdx, permMask, 0));
+
+                    const keel::u16 permInVecReg = compileNode(firstInPermNode);
+                    for (keel::usize k = 0u; k < nargs; ++k) {
+                        if ((permMask & keel::as<keel::u16>(1u << k)) != 0u) {
+                            const keel::u16 rSlot = keel::as<keel::u16>(argBase + k);
+                            const keel::u16 pBase = keel::as<keel::u16>(nextReg_);
+                            const keel::u16 p0    = tempReg();
+                            const keel::u16 p1    = tempReg();
+                            emitAB(OpCode::MOVE, p0, rSlot);
+                            emitAB(OpCode::MOVE, p1, permInVecReg);
+                            emit(Instruction::make_abcde(OpCode::CALL, rSlot, pBase, 2u, permFnIdx, 1u));
+                        }
+                    }
+                    const keel::usize callIdx = chunk_.code.size();
+                    emit(Instruction::make_abcde(
+                        OpCode::CALL, dst, argBase, keel::as<keel::u16>(nargs), funcIdx, 1u));
+                    recordCallArgNames(innerCall, callIdx);
+
+                    const keel::u16 permOutVecReg = (outerFn == "ipermute")
+                                                        ? permInVecReg
+                                                        : compileNode(node->children[2].get());
+                    const keel::u16 oBase = keel::as<keel::u16>(nextReg_);
+                    const keel::u16 o0    = tempReg();
+                    const keel::u16 o1    = tempReg();
+                    emitAB(OpCode::MOVE, o0, dst);
+                    emitAB(OpCode::MOVE, o1, permOutVecReg);
+                    emit(Instruction::make_abcde(OpCode::CALL, dst, oBase, 2u, outerFnIdx, 1u));
+
+                    chunk_.code[tryPos].f = keel::as<keel::u16>(currentPos() - tryPos - 1u);
+                    return keel::as<keel::i32>(dst);
+                }
+            }
+        }
+    }
+    return -1;
+}
+
+keel::i32 Compiler::tryCompileWorkspaceBuiltinCall(const ASTNode *node,
+                                                   keel::StringRef name,
+                                                   keel::usize nargs)
+{
+    // ── Workspace introspection builtins → opcodes inside functions ──
+    if (!isTopLevel_) {
+        // exist(expr) or exist(expr, filter) → EXIST_VAR dst, nameReg, filterReg
+        if (name == "exist" && (nargs == 1 || nargs == 2)) {
+            keel::u16 nameReg = compileNode(node->children[1].get());
+            keel::u16 filterReg = 0;
+            if (nargs == 2) {
+                filterReg = compileNode(node->children[2].get());
+            }
+            keel::u16 dst = tempReg();
+            emitABC(OpCode::EXIST_VAR, dst, nameReg, filterReg);
+            return keel::as<keel::i32>(dst);
+        }
+    }
+
+    // clear(expr) works both inside functions and at top-level
+    if (name == "clear") {
+        bool anyBrace = false;
+        keel::Array<keel::u16> argRegs;
+        argRegs.reserve(nargs);
+        for (keel::usize i = 1; i <= nargs; ++i) {
+            auto *argNode = node->children[i].get();
+            if (argNode->type == NodeType::STRING_LITERAL) {
+                if (const keel::u16 *regp = varRegisters_.get(argNode->strValue);
+                    regp && engine_.isReservedName(argNode->strValue) == 0) {
+                    emitA(OpCode::CLEAR_VAR, *regp);
+                    emitUpvalStoreIfShared(argNode->strValue, *regp);
+                }
+                if (isTopLevel_ || mayInjectVars_)
+                    argRegs.push_back(compileNode(argNode));
+            } else {
+                const bool isBrace = (argNode->type == NodeType::CELL_INDEX);
+                if (isBrace)
+                    anyBrace = true;
+                keel::u16 nameReg = isBrace ? compileNodeExpand(argNode) : compileNode(argNode);
+                emitAB(OpCode::CLEAR_DYN, nameReg, keel::as<keel::u16>(nargs));
+                if (isTopLevel_ || mayInjectVars_)
+                    argRegs.push_back(nameReg);
+            }
+        }
+        if (nargs == 0) {
+            for (auto [vname, reg] : varRegisters_) {
+                if (engine_.isReservedName(vname) == 0) {
+                    emitA(OpCode::CLEAR_VAR, reg);
+                    emitUpvalStoreIfShared(vname, reg);
+                }
+            }
+        }
+        // On top-level (or when dynamic injection may exist), also call externalFunc.
+        if (isTopLevel_ || mayInjectVars_) {
+            keel::u16 argBase = nextReg_;
+            for (keel::usize i = 0; i < argRegs.size(); ++i) {
+                keel::u16 slot = tempReg();
+                if (argRegs[i] != slot)
+                    emitAB(OpCode::MOVE, slot, argRegs[i]);
+            }
+            keel::u16 dst = tempReg();
+            keel::i32 funcIdx = addStringConstant(name);
+            emit(Instruction::make_abcde(anyBrace ? OpCode::CALL_FLATTEN : OpCode::CALL,
+                                         dst,
+                                         argBase,
+                                         keel::as<keel::u16>(nargs),
+                                         funcIdx,
+                                         0));
+            return keel::as<keel::i32>(dst);
+        }
+        return keel::as<keel::i32>(tempReg());
+    }
+
+    if (!isTopLevel_ && nargoutContext_ == 0) {
+        // who(expr...) / whos(expr...) → WHO/WHOS with args (statement context only;
+        // nargout > 0 falls through to CALL so the builtin returns the cell/struct array)
+        if (name == "who" || name == "whos") {
+            OpCode op = (name == "who") ? OpCode::WHO : OpCode::WHOS;
+            if (nargs == 0) {
+                emitAB(op, 0, 0);
+            } else {
+                keel::Array<keel::u16> argRegs;
+                for (keel::usize i = 1; i <= nargs; ++i)
+                    argRegs.push_back(compileNode(node->children[i].get()));
+                keel::u16 base = nextReg_;
+                for (keel::usize i = 0; i < argRegs.size(); ++i) {
+                    keel::u16 slot = tempReg();
+                    if (argRegs[i] != slot)
+                        emitAB(OpCode::MOVE, slot, argRegs[i]);
+                }
+                emitAB(op, base, keel::as<keel::u16>(argRegs.size()));
+            }
+            return keel::as<keel::i32>(tempReg());
+        }
+    }
+    return -1;
+}
+
+// ============================================================
+// Command-style calls: clear all, hold on, grid on, etc.
+//
+// The parser generates COMMAND_CALL nodes with:
+//   strValue   = function name
+//   children[] = arguments (all STRING_LITERAL)
+//
+// We compile these as standard CALL opcodes with string args,
+// which the VM dispatches through externalFuncs_ like any other call.
+// ============================================================
+
+keel::u16 Compiler::compileCommandCall(const ASTNode *node)
+{
+    const keel::String &name = node->strValue;
+    keel::usize nargs = node->children.size();
+
+    // Variable-headed command-syntax misparse inside functions: `x -1`, `x /2`, `x -y`
+    if (!isTopLevel_ && nargs == 1
+        && name != "clear" && name != "who" && name != "whos"
+        && name != "exist" && !engine_.isVarDeclCommand(name)
+        && (varRegisters_.contains(name) || upvalueRegs_.contains(name)
+            || engine_.isReservedName(name) != 0)) {
+        const keel::String &arg = node->children[0]->strValue;
+        if (arg.size() >= 2 && (arg[0] == '-' || arg[0] == '/')) {
+            const keel::StringRef rest = arg.substr(1);
+            auto parsed = keel::parse_f64(rest);
+            const bool isNum = parsed.is_ok();
+            const keel::f64 numVal = isNum ? parsed.value() : 0.0;
+            auto isIdent = [](keel::StringRef s) {
+                if (s.empty())
+                    return false;
+                keel::u8 c0 = keel::as<keel::u8>(s[0]);
+                if (!keel::is_ascii_alpha(c0) && c0 != '_')
+                    return false;
+                for (keel::usize k = 1; k < s.size(); ++k) {
+                    keel::u8 ck = keel::as<keel::u8>(s[k]);
+                    if (!keel::is_ascii_alnum(ck) && ck != '_')
+                        return false;
+                }
+                return true;
+            };
+            if (isNum || isIdent(rest)) {
+                keel::u16 lhsReg = varRegRead(name);
+                keel::u16 rhsReg = 0;
+                if (isNum) {
+                    keel::i32 cIdx = addConstant(numVal);
+                    rhsReg = tempReg();
+                    emitAD(OpCode::LOAD_CONST, rhsReg, cIdx);
+                    scalarRegs_.set(rhsReg);
+                } else {
+                    rhsReg = varRegRead(rest);
+                }
+                keel::u16 resReg = emitPlainBinary(arg.substr(0, 1), lhsReg, rhsReg);
+                keel::u16 ansReg = varRegWrite("ans");
+                if (ansReg != resReg)
+                    emitAB(OpCode::MOVE, ansReg, resReg);
+                emitUpvalStoreIfShared("ans", ansReg);
+                if (!node->suppressOutput) {
+                    keel::i32 nameIdx = addStringConstant("ans");
+                    emitAD(OpCode::DISPLAY, ansReg, nameIdx);
+                }
+                return ansReg;
+            }
+        }
+    }
+
+    if (name == "clear") {
+        // Determine what kind of clear this is
+        bool isFlag = nargs > 0 && isClearFlag(node->children[0]->strValue);
+        bool isClearAll = nargs == 0
+                          || (nargs > 0
+                              && (node->children[0]->strValue == "all"
+                                  || node->children[0]->strValue == "classes"));
+
+        // Step 1: emit CLEAR_VAR opcodes for local registers
+        if (isClearAll) {
+            for (auto [vname, reg] : varRegisters_) {
+                if (engine_.isReservedName(vname) == 0) {
+                    emitA(OpCode::CLEAR_VAR, reg);
+                    emitUpvalStoreIfShared(vname, reg);
+                }
+            }
+        } else if (!isFlag) {
+            for (keel::usize i = 0; i < nargs; ++i) {
+                const keel::String &varName = node->children[i]->strValue;
+                if (engine_.isReservedName(varName) == 0) {
+                    if (const keel::u16 *regp = varRegisters_.get(varName)) {
+                        emitA(OpCode::CLEAR_VAR, *regp);
+                        emitUpvalStoreIfShared(varName, *regp);
+                    }
+                }
+            }
+        }
+        // Flags (functions, global, -regexp, import) don't clear local registers
+
+        // Step 2: call externalFunc for side effects on top level,
+        // or for flags / dynamic frames that need runtime handling.
+        if (isTopLevel_ || isFlag || mayInjectVars_) {
+            keel::u16 argBase = nextReg_;
+            for (keel::usize i = 0; i < nargs; ++i) {
+                keel::u16 slot = tempReg();
+                keel::i32 strIdx = addStringConstant(node->children[i]->strValue);
+                emitAD(OpCode::LOAD_STRING, slot, strIdx);
+            }
+            keel::u16 dst = tempReg();
+            keel::i32 funcIdx = addStringConstant(name);
+            emit(Instruction::make_abcde(OpCode::CALL,
+                                         dst,
+                                         argBase,
+                                         keel::as<keel::u16>(nargs),
+                                         funcIdx,
+                                         0));
+            return dst;
+        }
+
+        return tempReg();
+    }
+
+    // ── who/whos inside function → opcode ──
+    if (!isTopLevel_ && (name == "who" || name == "whos")) {
+        // Check for unsupported flags — fall through to generic CALL
+        if (nargs > 0 && node->children[0]->strValue == "-file") {
+            // Fall through to generic command call (externalFunc warns)
+        } else {
+            OpCode op = (name == "who") ? OpCode::WHO : OpCode::WHOS;
+            if (nargs == 0) {
+                emitAB(op, 0, 0);
+            } else {
+                keel::u16 base = nextReg_;
+                for (keel::usize i = 0; i < nargs; ++i) {
+                    keel::u16 slot = tempReg();
+                    keel::i32 strIdx = addStringConstant(node->children[i]->strValue);
+                    emitAD(OpCode::LOAD_STRING, slot, strIdx);
+                }
+                emitAB(op, base, keel::as<keel::u16>(nargs));
+            }
+            return tempReg();
+        }
+    }
+
+    // ── exist x [type] inside function → EXIST_VAR ──
+    if (!isTopLevel_ && name == "exist" && (nargs == 1 || nargs == 2)) {
+        keel::u16 nameReg = tempReg();
+        keel::i32 strIdx = addStringConstant(node->children[0]->strValue);
+        emitAD(OpCode::LOAD_STRING, nameReg, strIdx);
+        keel::u16 filterReg = 0;
+        if (nargs == 2) {
+            filterReg = tempReg();
+            keel::i32 fIdx = addStringConstant(node->children[1]->strValue);
+            emitAD(OpCode::LOAD_STRING, filterReg, fIdx);
+        }
+        keel::u16 dst = tempReg();
+        emitABC(OpCode::EXIST_VAR, dst, nameReg, filterReg);
+        return dst;
+    }
+
+    // ── Generic command call ──
+    if (engine_.isVarDeclCommand(name)) {
+        keel::Array<keel::StringRef> rawArgs;
+        rawArgs.reserve(nargs);
+        for (keel::usize i = 0; i < nargs; ++i)
+            rawArgs.push_back(node->children[i]->strValue.as_ref());
+        keel::Array<keel::String> declared;
+        engine_.extractVarDeclCommandNames(name, rawArgs.as_ref(), declared);
+        for (const auto &tok : declared) {
+            if (!engine_.isReservedName(tok)) {
+                keel::u16 reg = varRegWrite(tok);
+                if (!mayClear_)
+                    definedRegs_.set(reg);
+            }
+        }
+    }
+
+    // Compile arguments: each child is a STRING_LITERAL
+    const NestedFuncInfo *ninfo = (!varRegisters_.contains(name)
+                                   && !upvalueRegs_.contains(name))
+                                      ? nestedFuncInfo_.get(name)
+                                      : nullptr;
+    keel::u16 argBase = nextReg_;
+    for (keel::usize i = 0; i < nargs; ++i) {
+        keel::u16 slot = tempReg();
+        keel::i32 strIdx = addStringConstant(node->children[i]->strValue);
+        emitAD(OpCode::LOAD_STRING, slot, strIdx);
+    }
+    keel::usize totalCallArgs = nargs;
+    if (ninfo) {
+        for (const auto &uvName : ninfo->upvalueNames) {
+            keel::u16 slot = tempReg();
+            if (const keel::u16 *box = allScopeUpvalueBoxRegs_.get(uvName)) {
+                keel::u16 boxReg = *box;
+                if (boxReg != slot)
+                    emitAB(OpCode::MOVE, slot, boxReg);
+            }
+            ++totalCallArgs;
+        }
+    }
+
+    keel::u16 dst = tempReg();
+    keel::StringRef cmdSub = (!ninfo && !varRegisters_.contains(name) && !upvalueRegs_.contains(name))
+                                 ? resolveFileSubfunc(name)
+                                 : keel::StringRef{};
+    keel::i32 funcIdx = addStringConstant(
+        ninfo ? ninfo->compiledName.as_ref()
+              : (!cmdSub.empty() ? cmdSub : name.as_ref()));
+    emit(
+        Instruction::make_abcde(OpCode::CALL, dst, argBase,
+                                keel::as<keel::u16>(totalCallArgs), funcIdx,
+                                node->captureResult ? 1 : 0));
+
+    // Display result if no semicolon (rare for commands, but correct)
+    if (!node->suppressOutput) {
+        keel::i32 nameIdx = addStringConstant("ans");
+        emitAD(OpCode::DISPLAY, dst, nameIdx);
+    }
+
+    return dst;
+}
+} // namespace numkit

@@ -348,6 +348,9 @@ private:
     keel::u16 compileIndexAssign(const ASTNode *node);
 
     keel::u16 compileCall(const ASTNode *node);
+    keel::i32 tryCompilePairedPermuteCall(const ASTNode *node, keel::u16 callNargout);
+    keel::i32 tryCompileWorkspaceBuiltinCall(const ASTNode *node, keel::StringRef name,
+                                             keel::usize nargs);
     keel::i32 tryCompileFused(const ASTNode *node);
     keel::u16 compileFused(const ASTNode *node, keel::usize ruleIdx,
                           keel::ArrayRef<const ASTNode *> operands);

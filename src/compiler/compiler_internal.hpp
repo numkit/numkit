@@ -3,6 +3,7 @@
 #pragma once
 
 #include <keel/core.h>
+#include <keel/small_array.h>
 #include <keel/string.h>
 #include <numkit/core/ast.hpp>
 #include "compiler/compiler.hpp"
@@ -57,6 +58,31 @@ inline bool refsTopLevelEnd(const ASTNode *n)
         if (refsTopLevelEnd(c.get()))
             return true;
     return false;
+}
+
+// Extract a 2..8-element permutation vector literal `[p1 p2 ...]` for
+// paired permute/ipermute optimization. Returns false on any non-literal
+// or invalid permutation.
+inline bool extractPermVec(const ASTNode *pn, keel::SmallArray<keel::usize, 8> &out)
+{
+    out.clear();
+    if (!pn || pn->type != NodeType::MATRIX_LITERAL || pn->children.size() != 1
+        || !pn->children[0])
+        return false;
+    const auto       &row = pn->children[0]->children;
+    const keel::usize R   = row.size();
+    if (R < 2u || R > 8u) return false;
+    keel::u32 seen = 0u;
+    for (keel::usize i = 0u; i < R; ++i) {
+        if (!row[i] || row[i]->type != NodeType::NUMBER_LITERAL) return false;
+        const keel::f64   dv = row[i]->numValue;
+        const keel::usize uv = keel::as<keel::usize>(dv);
+        if (dv < 1.0 || keel::as<keel::f64>(uv) != dv || uv > R) return false;
+        if ((seen & (1u << (uv - 1u))) != 0u) return false;
+        seen |= (1u << (uv - 1u));
+        out.push_back(uv);
+    }
+    return true;
 }
 
 } // namespace numkit

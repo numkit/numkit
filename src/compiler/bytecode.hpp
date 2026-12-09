@@ -434,7 +434,7 @@ struct BytecodeChunk
     // Names of variables the compiler emits a write for (STORE, param intro,
     // for-loop var, catch var, global/persistent decl, etc). Reads alone do
     // not populate this set. Used by DebugWorkspace::names() to decide if a
-    // built-in (pi, eps, …) should be visible — MATLAB only lists built-ins
+    // built-in (pi, eps, …) should be visible — reference engine only lists built-ins
     // in `whos` once they've been shadowed by an assignment.
     keel::HashSet<keel::String> assignedVars;
 
@@ -570,9 +570,9 @@ enum class FastBuiltinId : keel::i8
 
 [[nodiscard]] constexpr bool isUnaryFastBuiltin(FastBuiltinId id) noexcept
 {
-    const keel::i8 v = static_cast<keel::i8>(id);
-    return v >= static_cast<keel::i8>(FastBuiltinId::Abs)
-        && v <= static_cast<keel::i8>(FastBuiltinId::IsInf);
+    const keel::i8 v = keel::to_underlying(id);
+    return v >= keel::to_underlying(FastBuiltinId::Abs)
+        && v <= keel::to_underlying(FastBuiltinId::IsInf);
 }
 
 [[nodiscard]] constexpr const char *fastBuiltinName(FastBuiltinId id) noexcept

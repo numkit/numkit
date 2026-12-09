@@ -12,9 +12,7 @@
 #include <keel/utf8.h>
 #include <numkit/core/engine.hpp>
 #include <numkit/core/types.hpp>
-#include <numkit/sys/crypto.hpp>
 #include <numkit/value/argcheck.hpp>
-#include <numkit/value/datatypes.hpp>
 #include <numkit/value/value.hpp>
 #include <numkit/value/object.hpp>
 #include <numkit/value/error.hpp>
@@ -23,18 +21,6 @@
 namespace numkit::lang {
 
 namespace {
-
-void rt_makeValidName(keel::ArrayRef<Value> args, keel::usize nargout,
-                      keel::MutArrayRef<Value> outs, CallContext &ctx)
-{
-    argcheck::checkNargin(args.size(), 1u, 5u, "makeValidName");
-    auto *mr = ctx.engine ? ctx.engine->allocator() : nullptr;
-    const keel::usize outCount = (nargout >= 2u && outs.size() >= 2u) ? 2u : 1u;
-    numkit::makeValidName(args[0],
-                          args.slice(1u, args.size() - 1u),
-                          keel::MutArrayRef<Value>(outs.data(), keel::min(outCount, outs.size())),
-                          mr);
-}
 
 Value metaConcat(keel::ArrayRef<Value> v, keel::Allocator *mr)
 {
@@ -116,21 +102,6 @@ bool metaPropGet(const Value &self, keel::StringRef name, Value &out, CallContex
         return false;
     out = *val;
     return true;
-}
-
-bool checkIsClassOrSub(const Value &v, const char *target, Engine &eng)
-{
-    if (!v.isObject())
-        return false;
-    const keel::StringRef cn = v.objectClassNameRef();
-    if (cn == target)
-        return true;
-    if (const BuiltinClass *cls = eng.findClass(cn)) {
-        for (const auto &s : cls->superclasses)
-            if (s == target)
-                return true;
-    }
-    return false;
 }
 
 void rt_functions(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs,
@@ -357,16 +328,6 @@ void rt_metaclass(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Val
     outs[0] = buildMetaClass(cn, coreEngine(ctx), mr);
 }
 
-void rt_iscategorical(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs,
-                       CallContext &ctx)
-{
-    if (args.size() != 1)
-        throw Error("iscategorical: requires 1 argument", 0, 0, "iscategorical", "",
-                    "numkit:iscategorical:nargin");
-    outs[0] = Value::logicalScalar(checkIsClassOrSub(args[0], "categorical", coreEngine(ctx)),
-                                   ctx.engine->allocator());
-}
-
 struct RegEntry {
     const char *name;
     void (*fn)(keel::ArrayRef<Value>, keel::usize, keel::MutArrayRef<Value>, CallContext &);
@@ -384,7 +345,6 @@ constexpr RegEntry kReflectionFns[] = {
     {"ismethod", &rt_ismethod},
     {"superclasses", &rt_superclasses},
     {"metaclass", &rt_metaclass},
-    {"iscategorical", &rt_iscategorical},
 };
 
 } // namespace
@@ -418,10 +378,6 @@ void registerReflectionRuntime(Engine &engine)
 
     for (const auto &entry : kReflectionFns)
         engine.registerFunction(entry.name, entry.fn);
-    engine.registerFunction("makeValidName", &rt_makeValidName);
-    engine.registerFunction("lang", "makeValidName", &rt_makeValidName);
-    engine.registerFunction("matlab.lang", "makeValidName", &rt_makeValidName);
-    numkit::sys::registerCryptoBuiltins(engine);
 }
 
 } // namespace numkit::lang

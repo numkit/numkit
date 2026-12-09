@@ -115,7 +115,7 @@ void Compiler::preImportGlobals(const ASTNode *ast)
             existing = engine_.getVariable(name);
         }
         // Import any defined value (including `[]` empty matrices, which
-        // are legal MATLAB values). Only unset / deleted slots get skipped.
+        // are legal values). Only unset / deleted slots get skipped.
         if (existing && !existing->isUnset() && !existing->isDeleted()) {
             if (nextReg_ >= keel::as<keel::i32>(kInvalidReg))
                 throw numkit::Error(

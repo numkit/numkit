@@ -25,7 +25,7 @@ keel::u16 Compiler::compileFunctionDef(const ASTNode *node,
     // Compile function body into a separate BytecodeChunk. Which
     // bucket it lands in depends on whether we're inside a script
     // scope — script-local functions live in their own store so
-    // `clear all` can't touch them (MATLAB parity).
+    // `clear all` can't touch them (reference parity).
     BytecodeChunk funcChunk = compileFunction(node, keel::move(sourceCode));
 
     UserFunction uf;
@@ -812,41 +812,6 @@ keel::u16 Compiler::compileDeleteAssign(const ASTNode *node)
 
     emitUpvalStoreIfShared(target->strValue, arr);
     return arr;
-}
-
-// ============================================================
-// Builtin ID resolution (compile-time)
-// ============================================================
-
-FastBuiltinId Compiler::resolveBuiltinId(keel::StringRef name, keel::usize nargs)
-{
-    if (nargs == 1) {
-        if (name == "abs")   return FastBuiltinId::Abs;
-        if (name == "floor") return FastBuiltinId::Floor;
-        if (name == "ceil")  return FastBuiltinId::Ceil;
-        if (name == "round") return FastBuiltinId::Round;
-        if (name == "fix")   return FastBuiltinId::Fix;
-        if (name == "sqrt")  return FastBuiltinId::Sqrt;
-        if (name == "exp")   return FastBuiltinId::Exp;
-        if (name == "log")   return FastBuiltinId::Log;
-        if (name == "log2")  return FastBuiltinId::Log2;
-        if (name == "log10") return FastBuiltinId::Log10;
-        if (name == "sin")   return FastBuiltinId::Sin;
-        if (name == "cos")   return FastBuiltinId::Cos;
-        if (name == "tan")   return FastBuiltinId::Tan;
-        if (name == "sign")  return FastBuiltinId::Sign;
-        if (name == "isnan") return FastBuiltinId::IsNan;
-        if (name == "isinf") return FastBuiltinId::IsInf;
-    }
-    if (nargs == 2) {
-        if (name == "mod")   return FastBuiltinId::Mod;
-        if (name == "rem")   return FastBuiltinId::Rem;
-        if (name == "max")   return FastBuiltinId::Max;
-        if (name == "min")   return FastBuiltinId::Min;
-        if (name == "pow")   return FastBuiltinId::Pow;
-        if (name == "atan2") return FastBuiltinId::Atan2;
-    }
-    return FastBuiltinId::None;
 }
 
 keel::String Compiler::disassemble(const BytecodeChunk &chunk)
