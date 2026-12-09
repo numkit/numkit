@@ -1,8 +1,8 @@
 #pragma once
 
-// Shared AST lexical-scope analysis utilities used by both Compiler and TreeWalker
+// Shared AST lexical-scope analysis utilities used by the VM compiler
 // so nested-function discovery, assigned/identifier scanning, and global/persistent
-// collection follow a single source of truth across both execution backends.
+// collection follow a single source of truth.
 
 #include <keel/array.h>
 #include <keel/core.h>

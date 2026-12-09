@@ -21,9 +21,11 @@
 #include <numkit/value/error.hpp>
 
 #include "engine/callback_builtin.hpp"
+#include "engine/engine_internal.hpp"
+#include "engine/environment.hpp"
 #include <numkit/core/engine.hpp>
-#include <numkit/core/environment.hpp>
 #include <numkit/core/plugin_loader.hpp>
+#include <numkit/sys/host_hooks.hpp>
 #include <numkit/sys/vfs.hpp>          // FileStat (exist / who -file / whos -file)
 #include <numkit/value/value.hpp>
 #include <numkit/value/value_type.hpp> // mtypeName (whos)
@@ -32,36 +34,20 @@ namespace numkit::lang {
 
 namespace {
 
-keel::StringRef extractStem(keel::StringRef fname)
-{
-    keel::StringRef stem = fname;
-    for (keel::usize i = stem.size(); i > 0; --i) {
-        char ch = stem[i - 1];
-        if (ch == '/' || ch == '\\' || ch == ':') {
-            stem = stem.substr(i);
-            break;
-        }
-    }
-    keel::usize dot = stem.rfind('.');
-    if (dot != keel::kInvalidIndex && dot > 0)
-        stem = stem.substr(0, dot);
-    return stem;
-}
-
 void rt_clear(keel::ArrayRef<Value> args, keel::usize,
                keel::MutArrayRef<Value> outs, CallContext &ctx)
 {
     auto *env = ctx.env;
-    coreEngine(ctx).syncFrameToEnv(env);
+    EngineAccess::syncFrameToEnv(coreEngine(ctx), env);
     bool insideFunc = coreEngine(ctx).isInsideFunctionCall();
 
     if (args.empty()) {
         env->clearAll();
         if (!insideFunc) {
             coreEngine(ctx).reinstallConstants();
-            coreEngine(ctx).markClearAll();
+            EngineAccess::markClearAll(coreEngine(ctx));
         }
-        coreEngine(ctx).syncEnvRemovalsToFrame(env);
+        EngineAccess::syncEnvRemovalsToFrame(coreEngine(ctx), env);
         outs[0] = Value();
         return;
     }
@@ -99,10 +85,10 @@ void rt_clear(keel::ArrayRef<Value> args, keel::usize,
             }
         };
         applyTo(env);
-        coreEngine(ctx).syncEnvRemovalsToFrame(env);
+        EngineAccess::syncEnvRemovalsToFrame(coreEngine(ctx), env);
         if (!insideFunc && env != &coreEngine(ctx).workspaceEnv()) {
             applyTo(&coreEngine(ctx).workspaceEnv());
-            coreEngine(ctx).syncEnvRemovalsToFrame(&coreEngine(ctx).workspaceEnv());
+            EngineAccess::syncEnvRemovalsToFrame(coreEngine(ctx), &coreEngine(ctx).workspaceEnv());
         }
         outs[0] = Value();
         return;
@@ -112,7 +98,7 @@ void rt_clear(keel::ArrayRef<Value> args, keel::usize,
         if (args.size() == 1) {
             if (gs) gs->clearAll();
             env->clearAll();
-            if (!insideFunc) coreEngine(ctx).markClearAll();
+            if (!insideFunc) EngineAccess::markClearAll(coreEngine(ctx));
         } else {
             for (keel::usize i = 1; i < args.size(); ++i) {
                 if (args[i].isText()) {
@@ -122,7 +108,7 @@ void rt_clear(keel::ArrayRef<Value> args, keel::usize,
                 }
             }
         }
-        coreEngine(ctx).syncEnvRemovalsToFrame(env);
+        EngineAccess::syncEnvRemovalsToFrame(coreEngine(ctx), env);
         outs[0] = Value();
         return;
     }
@@ -136,33 +122,33 @@ void rt_clear(keel::ArrayRef<Value> args, keel::usize,
         env->clearAll();
         if (!insideFunc) {
             coreEngine(ctx).reinstallConstants();
-            coreEngine(ctx).markClearAll();
+            EngineAccess::markClearAll(coreEngine(ctx));
         }
-        coreEngine(ctx).syncEnvRemovalsToFrame(env);
+        EngineAccess::syncEnvRemovalsToFrame(coreEngine(ctx), env);
         coreEngine(ctx).collectHandleCycles();
     } else if (first == "all" || first == "classes") {
         if (insideFunc) {
             env->clearAll();
-            coreEngine(ctx).syncEnvRemovalsToFrame(env);
+            EngineAccess::syncEnvRemovalsToFrame(coreEngine(ctx), env);
             coreEngine(ctx).collectHandleCycles();
         } else {
             env->clearAll();
-            coreEngine(ctx).clearAllPersistent();
-            coreEngine(ctx).syncEnvRemovalsToFrame(env);
+            EngineAccess::clearAllPersistent(coreEngine(ctx));
+            EngineAccess::syncEnvRemovalsToFrame(coreEngine(ctx), env);
             coreEngine(ctx).collectHandleCycles();
-            coreEngine(ctx).clearUserFunctions();
-            coreEngine(ctx).clearClassDefs();
-            coreEngine(ctx).reinstallBuiltinSources();
+            EngineAccess::clearUserFunctions(coreEngine(ctx));
+            EngineAccess::clearClassDefs(coreEngine(ctx));
+            EngineAccess::reinstallBuiltinSources(coreEngine(ctx));
             coreEngine(ctx).notifyAttachmentsClearAll();
             coreEngine(ctx).reinstallConstants();
-            coreEngine(ctx).markClearAll();
+            EngineAccess::markClearAll(coreEngine(ctx));
         }
     } else if (first == "functions") {
         if (!insideFunc) {
-            coreEngine(ctx).clearAllPersistent();
+            EngineAccess::clearAllPersistent(coreEngine(ctx));
             coreEngine(ctx).collectHandleCycles();
-            coreEngine(ctx).clearUserFunctions();
-            coreEngine(ctx).reinstallBuiltinSources();
+            EngineAccess::clearUserFunctions(coreEngine(ctx));
+            EngineAccess::reinstallBuiltinSources(coreEngine(ctx));
         }
     } else {
         for (auto &a : args) {
@@ -170,10 +156,10 @@ void rt_clear(keel::ArrayRef<Value> args, keel::usize,
                 keel::String vname = a.toString();
                 env->remove(vname);
                 if (!insideFunc)
-                    coreEngine(ctx).clearPersistentForFunc(vname);
+                    EngineAccess::clearPersistentForFunc(coreEngine(ctx), vname);
             }
         }
-        coreEngine(ctx).syncEnvRemovalsToFrame(env);
+        EngineAccess::syncEnvRemovalsToFrame(coreEngine(ctx), env);
         coreEngine(ctx).collectHandleCycles();
     }
     outs[0] = Value();
@@ -285,196 +271,6 @@ void rt_inputname(keel::ArrayRef<Value> args, keel::usize,
     outs[0] = Value::fromString(name, ctx.engine->allocator());
 }
 
-void collectWorkspaceNames(Environment *env, keel::ArrayRef<Value> args,
-                           keel::Allocator *alloc, keel::Array<keel::String> &outNames)
-{
-    keel::HashSet<keel::String> uniqNames(alloc);
-    auto isPseudo = [](keel::StringRef n) {
-        return n == "nargin" || n == "nargout";
-    };
-    if (args.empty()) {
-        for (auto &n : env->localNames()) {
-            if (isPseudo(n)) continue;
-            const Value *lv = env->getLocal(n);
-            if (!lv || lv->isUnset() || lv->isDeleted()) continue;
-            uniqNames.insert(n.clone(alloc));
-        }
-        for (const auto &g : env->globalNames())
-            if (!isPseudo(g) && env->get(g)) uniqNames.insert(g.clone(alloc));
-        for (const auto &p : env->persistentNames())
-            if (!isPseudo(p) && env->get(p)) uniqNames.insert(p.clone(alloc));
-    } else {
-        for (auto &a : args) {
-            if (a.isText()) {
-                keel::String varName = a.toString();
-                if (!isPseudo(varName)
-                    && (env->getLocal(varName)
-                        || (env->isGlobal(varName) && env->get(varName))
-                        || (env->isPersistent(varName) && env->get(varName)))) {
-                    uniqNames.insert(keel::String::from(varName, alloc));
-                }
-            }
-        }
-    }
-    outNames.reserve(uniqNames.size());
-    for (const auto &n : uniqNames)
-        outNames.push_back(n.clone(alloc));
-    keel::sort(outNames);
-}
-
-void rt_who(keel::ArrayRef<Value> args, keel::usize nargout,
-             keel::MutArrayRef<Value> outs, CallContext &ctx)
-{
-    auto *env = ctx.env;
-    coreEngine(ctx).syncFrameToEnv(env);
-
-    if (!args.empty() && args[0].isChar() && args[0].toString() == "-file") {
-        if (args.size() < 2 || !args[1].isChar())
-            throw numkit::Error("who -file requires a filename");
-        keel::String fname = args[1].toString();
-        auto rp = ctx.engine->resolvePath(fname);
-        if (!rp.fs || !rp.fs->exists(rp.path))
-            throw numkit::Error(
-                keel::format("who -file: file not found: {}", fname).c_str());
-        keel::StringRef stem = extractStem(fname);
-        coreEngine(ctx).outputText(keel::format("\nYour variables are:\n\n{}  \n\n", stem));
-        outs[0] = Value();
-        return;
-    }
-
-    keel::ArenaTemp scratch = keel::get_scratch(ctx.engine->allocator());
-    keel::Array<keel::String> names(scratch.allocator());
-    collectWorkspaceNames(env, args, scratch.allocator(), names);
-
-    if (nargout > 0) {
-        auto *mr = ctx.engine->allocator();
-        Value c = Value::cell(names.size(), 1, mr);
-        for (keel::usize i = 0; i < names.size(); ++i)
-            c.cellAt(i) = Value::fromString(names[i], mr);
-        outs[0] = keel::move(c);
-        return;
-    }
-
-    keel::String out(scratch.allocator());
-    if (!names.empty()) {
-        out.append("\nYour variables are:\n\n");
-        for (const auto &n : names) {
-            out.append(n);
-            out.append("  ");
-        }
-        out.append("\n\n");
-    }
-    coreEngine(ctx).outputText(out);
-    outs[0] = Value();
-}
-
-void rt_whos(keel::ArrayRef<Value> args, keel::usize nargout,
-              keel::MutArrayRef<Value> outs, CallContext &ctx)
-{
-    auto *env = ctx.env;
-    coreEngine(ctx).syncFrameToEnv(env);
-
-    if (!args.empty() && args[0].isChar() && args[0].toString() == "-file") {
-        if (args.size() < 2 || !args[1].isChar())
-            throw numkit::Error("whos -file requires a filename");
-        keel::String fname = args[1].toString();
-        auto rp = ctx.engine->resolvePath(fname);
-        if (!rp.fs || !rp.fs->exists(rp.path))
-            throw numkit::Error(
-                keel::format("whos -file: file not found: {}", fname).c_str());
-        auto st = rp.fs->stat(rp.path);
-        keel::i64 bytes = st ? st->size : 0;
-        keel::StringRef stem = extractStem(fname);
-        keel::String out;
-        out.append("  Name      Size    Bytes  Class\n  ");
-        out.append(stem);
-        for (keel::usize i = stem.size(); i < 8; ++i)
-            out.push_back(' ');
-        keel::format_into(out, "  ?       {}  double\n", bytes);
-        coreEngine(ctx).outputText(out);
-        outs[0] = Value();
-        return;
-    }
-
-    keel::ArenaTemp scratch = keel::get_scratch(ctx.engine->allocator());
-    keel::Array<keel::String> names(scratch.allocator());
-    collectWorkspaceNames(env, args, scratch.allocator(), names);
-
-    if (nargout > 0) {
-        auto *mr = ctx.engine->allocator();
-        struct ValidVar {
-            keel::StringRef name;
-            const Value *val;
-        };
-        keel::Array<ValidVar> valid(scratch.allocator());
-        valid.reserve(names.size());
-        for (const auto &n : names) {
-            if (auto *val = env->get(n))
-                valid.push_back({n.as_ref(), val});
-        }
-        Value sa = Value::structArray(valid.size(), 1, mr);
-        for (keel::usize idx = 0; idx < valid.size(); ++idx) {
-            const auto &entry = valid[idx];
-            const auto &d = entry.val->dims();
-            const keel::i32 nd = keel::max(2, d.ndim());
-            Value sz = Value::matrix(1, keel::as<keel::usize>(nd), ValueType::DOUBLE, mr);
-            for (keel::i32 k = 0; k < nd; ++k)
-                sz.doubleDataMut()[k] = keel::as<keel::f64>(d.dim(k));
-            keel::StringRef classStr = keel::StringRef(mtypeName(entry.val->type()));
-            Value nest = Value::structure(mr);
-            nest.field("function") = Value::fromString("", mr);
-            nest.field("level") = Value::scalar(0.0, mr);
-            sa.setField(idx, "name", Value::fromString(entry.name, mr));
-            sa.setField(idx, "size", keel::move(sz));
-            sa.setField(idx, "bytes", Value::scalar(keel::as<keel::f64>(entry.val->deepBytes()), mr));
-            sa.setField(idx, "class", Value::fromString(classStr, mr));
-            sa.setField(idx, "global", Value::logicalScalar(env->isGlobal(entry.name), mr));
-            sa.setField(idx, "sparse", Value::logicalScalar(false, mr));
-            sa.setField(idx, "complex", Value::logicalScalar(entry.val->isComplex(), mr));
-            sa.setField(idx, "nesting", keel::move(nest));
-            sa.setField(idx, "persistent", Value::logicalScalar(env->isPersistent(entry.name), mr));
-        }
-        outs[0] = keel::move(sa);
-        return;
-    }
-
-    keel::String out(scratch.allocator());
-    if (!names.empty()) {
-        out.append("  Name      Size             Bytes  Class     Attributes\n\n");
-        for (const auto &n : names) {
-            auto *val = env->get(n);
-            if (!val) continue;
-            const auto &d = val->dims();
-            keel::String sizeStr = d.is3D()
-                ? keel::format("{}x{}x{}", d.rows(), d.cols(), d.pages())
-                : keel::format("{}x{}", d.rows(), d.cols());
-            keel::String bytesStr = keel::format("{}", val->deepBytes());
-            keel::StringRef classStr = keel::StringRef(mtypeName(val->type()));
-            keel::StringRef attrStr;
-            if (env->isGlobal(n))
-                attrStr = "global";
-            else if (env->isPersistent(n))
-                attrStr = "persistent";
-
-            out.append("  ");
-            out.append(n);
-            for (keel::usize i = n.size(); i < 10; ++i) out.push_back(' ');
-            out.append(sizeStr);
-            for (keel::usize i = sizeStr.size(); i < 17; ++i) out.push_back(' ');
-            for (keel::usize i = bytesStr.size(); i < 5; ++i) out.push_back(' ');
-            out.append(bytesStr);
-            out.append("  ");
-            out.append(classStr);
-            for (keel::usize i = classStr.size(); i < 10; ++i) out.push_back(' ');
-            out.append(attrStr);
-            out.push_back('\n');
-        }
-        out.push_back('\n');
-    }
-    coreEngine(ctx).outputText(out);
-    outs[0] = Value();
-}
-
 void rt_exist(keel::ArrayRef<Value> args, keel::usize,
               keel::MutArrayRef<Value> outs, CallContext &ctx)
 {
@@ -482,7 +278,7 @@ void rt_exist(keel::ArrayRef<Value> args, keel::usize,
         throw numkit::Error("exist requires a name argument");
     keel::String varName = args[0].toString();
     auto *env = ctx.env;
-    coreEngine(ctx).syncFrameToEnv(env);
+    EngineAccess::syncFrameToEnv(coreEngine(ctx), env);
 
     keel::String typeFilter;
     if (args.size() >= 2 && args[1].isText())
@@ -490,7 +286,7 @@ void rt_exist(keel::ArrayRef<Value> args, keel::usize,
 
     if (typeFilter == "class") {
         if (!ctx.engine->findClass(varName))
-            (void)coreEngine(ctx).lookupUserFunction(varName, env);
+            (void)EngineAccess::lookupUserFunction(coreEngine(ctx), varName, env);
         keel::f64 c = ctx.engine->findClass(varName) ? 8.0 : 0.0;
         outs[0] = Value::scalar(c, ctx.engine->allocator());
         return;
@@ -562,7 +358,7 @@ void rt_clearvars(keel::ArrayRef<Value> args, keel::usize,
                    keel::MutArrayRef<Value> outs, CallContext &ctx)
 {
     auto *env = ctx.env;
-    coreEngine(ctx).syncFrameToEnv(env);
+    EngineAccess::syncFrameToEnv(coreEngine(ctx), env);
     if (args.empty()) {
         for (const auto &n : env->localNames())
             env->remove(n);
@@ -572,7 +368,7 @@ void rt_clearvars(keel::ArrayRef<Value> args, keel::usize,
             pnames.push_back(p.clone());
         for (const auto &n : pnames)
             env->remove(n);
-        coreEngine(ctx).syncEnvRemovalsToFrame(env);
+        EngineAccess::syncEnvRemovalsToFrame(coreEngine(ctx), env);
         outs[0] = Value();
         return;
     }
@@ -601,7 +397,7 @@ void rt_clearvars(keel::ArrayRef<Value> args, keel::usize,
     } else {
         for (const auto &n : names) env->remove(n);
     }
-    coreEngine(ctx).syncEnvRemovalsToFrame(env);
+    EngineAccess::syncEnvRemovalsToFrame(coreEngine(ctx), env);
     outs[0] = Value();
 }
 
@@ -613,8 +409,6 @@ void registerWorkspaceRuntime(Engine &engine)
     engine.registerFunction("import",    &rt_import);
     engine.registerFunction("assignin",  &rt_assignin);
     engine.registerFunction("inputname", &rt_inputname);
-    engine.registerFunction("who",       &rt_who);
-    engine.registerFunction("whos",      &rt_whos);
     engine.registerFunction("exist",     &rt_exist);
     engine.registerFunction("clearvars", &rt_clearvars);
 }

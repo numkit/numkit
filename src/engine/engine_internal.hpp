@@ -192,7 +192,7 @@ struct FunctionRegistryState
     keel::HashSet<keel::String> namespaceSet;
     keel::HashSet<keel::String> pluginNamespaces;
     keel::HashSet<keel::String> isolatedPluginNamespaces;
-    NamespaceMode namespaceMode = NamespaceMode::Compat;
+    NamespaceMode namespaceMode = NamespaceMode::Standard;
     // Higher-order builtins that can run callbacks as pausable VM frames.
     keel::HashMap<keel::String, keel::Arc<CallbackBuiltin>> callbackBuiltins;
     keel::HashMap<keel::String, keel::Arc<UserFunction>> userFuncs;
@@ -238,6 +238,59 @@ struct SessionState
     keel::Array<FusionRule> fusionRules;
     bool fusionEnabled = true;
     keel::usize fusionHits = 0;
+    DisplayFormat displayFormat{};
+    Engine::ClearScreenFunc clearScreenFunc;
+    sys::MatFileInspectFn matFileInspector = nullptr;
+    keel::HashMap<keel::String, sys::BinaryOpFn> binaryOpFns;
+    keel::HashMap<keel::String, sys::UnaryOpFn> unaryOpFns;
+};
+
+class BreakpointManager;
+class DebugController;
+class DebugObserver;
+struct CallbackBuiltin;
+
+struct EngineAccess
+{
+    static BreakpointManager &breakpoints(Engine &e);
+    static DebugController *debugController(Engine &e) noexcept;
+    static void setDebugObserver(Engine &e, keel::Arc<DebugObserver> obs);
+    static ExecStatus debugResume(Engine &e, DebugAction action);
+    static bool stopOnError(const Engine &e) noexcept;
+    static void setStopOnError(Engine &e, bool enabled) noexcept;
+    static const keel::Array<DynamicHelpTopic> &dynamicHelpTopics(const Engine &e) noexcept;
+    static keel::Array<keel::String> externalFunctionNames(const Engine &e, keel::Allocator *alloc = nullptr);
+    static keel::Array<keel::String> userFunctionNames(const Engine &e, keel::Allocator *alloc = nullptr);
+    static bool hasExternalFunction(const Engine &e, keel::StringRef name) noexcept;
+    static bool hasUserFunction(const Engine &e, keel::StringRef name) noexcept;
+    static void syncFrameToEnv(Engine &e, Environment *env);
+    static void syncEnvRemovalsToFrame(Engine &e, Environment *env);
+    static void markClearAll(Engine &e);
+    static void clearClassDefs(Engine &e);
+    static void clearUserFunctions(Engine &e);
+    static void clearAllPersistent(Engine &e);
+    static void clearPersistentForFunc(Engine &e, keel::StringRef funcName);
+    static void reinstallBuiltinSources(Engine &e);
+    static void setLastErrorStack(Engine &e, keel::Array<CallStackFrame> stack);
+    static const UserFunction *lookupUserFunction(Engine &e, keel::StringRef name, const Environment *env);
+    static void registerCallbackBuiltin(Engine &e, keel::StringRef name, keel::Arc<CallbackBuiltin> cb);
+    static Compiler *compilerPtr(Engine &e) noexcept;
+    static void pushPropAccessor(Engine &e, keel::StringRef name) { e.pushPropAccessor(name); }
+    static void popPropAccessor(Engine &e) { e.popPropAccessor(); }
+    static bool isPropAccessorActive(const Engine &e, keel::StringRef name) { return e.isPropAccessorActive(name); }
+    static keel::Array<Value> invokeClassMethod(Engine &e, const UserFunction &uf, keel::ArrayRef<Value> args, keel::usize nout)
+    { return e.invokeClassMethod(uf, args, nout); }
+    static Value makeDefaultInstance(Engine &e, keel::StringRef className) { return e.makeDefaultInstance(className); }
+    static Value invokeClassCtor(Engine &e, const UserFunction &ctor, const Value &seed, keel::ArrayRef<Value> args)
+    { return e.invokeClassCtor(ctor, seed, args); }
+    static bool classCtxAllows(const Engine &e, keel::StringRef declClass, bool privateOnly)
+    { return e.classCtxAllows(declClass, privateOnly); }
+    static bool classCtxInCtorOf(const Engine &e, keel::StringRef declClass)
+    { return e.classCtxInCtorOf(declClass); }
+    static Value evalStatement(Engine &e, ASTNode *stmt, keel::Arc<const keel::String> src)
+    { return e.evalStatement(stmt, keel::move(src)); }
+    static keel::HashMap<keel::String, Value> &persistentBucket(Engine &e, keel::StringRef funcName)
+    { return e.persistentBucket(funcName); }
 };
 
 inline bool hasPathSepOrColon(keel::StringRef s) noexcept
@@ -312,14 +365,14 @@ inline void enforceAccess(Engine *engine, Access level, keel::StringRef declClas
     if (level == Access::Public)
         return;
     if (level == Access::Immutable) {
-        if (engine->classCtxInCtorOf(declClass))
+        if (EngineAccess::classCtxInCtorOf(*engine, declClass))
             return;
         auto msg = keel::format(
             "Cannot set property '{}': it has immutable SetAccess (settable only in the {} constructor)",
             name, declClass);
         throw numkit::Error(msg.c_str());
     }
-    if (engine->classCtxAllows(declClass, /*privateOnly=*/level == Access::Private))
+    if (EngineAccess::classCtxAllows(*engine, declClass, /*privateOnly=*/level == Access::Private))
         return;
     auto msg = keel::format("Cannot access {} '{}' of class '{}': it has {} access",
                             kind, name, declClass, accessWord(level));

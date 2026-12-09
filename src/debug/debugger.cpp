@@ -1,9 +1,9 @@
 // src/debugger.cpp
 #include <keel/core.h>
 #include <keel/algo.h>
-#include <numkit/core/debugger.hpp>
+#include "debug/debugger.hpp"
 #include "compiler/bytecode.hpp"
-#include <numkit/core/environment.hpp>
+#include "engine/environment.hpp"
 
 
 namespace numkit {
@@ -17,7 +17,7 @@ keel::Array<StackFrame::VarEntry> StackFrame::variables() const
     keel::Array<VarEntry> result;
 
     if (env) {
-        // TW frame — read from Environment. Use the same predicate as the VM
+        // Environment frame — read from Environment. Use the same predicate as the VM
         // branch below (isUnset/isDeleted, NOT isEmpty) so an empty-but-defined
         // variable (`x = []`, `s = ''`) shows in the debugger on both backends.
         for (auto &name : env->localNames()) {

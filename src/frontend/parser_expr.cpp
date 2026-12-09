@@ -210,7 +210,7 @@ ASTNodePtr Parser::parsePostfix()
         keel::usize before = pos_;
 
         if (check(TokenType::LPAREN)) {
-            // В MATLAB f(args) может быть как вызовом функции, так и
+            // В языке f(args) может быть как вызовом функции, так и
             // индексацией массива. Различение происходит на этапе интерпретации.
             auto [ln, cl] = loc();
             advance();
@@ -428,10 +428,10 @@ ASTNodePtr Parser::parseAnonFunc()
     return n;
 }
 
-// Reconstruct anonymous-function source from the token stream, MATLAB-style:
+// Reconstruct anonymous-function source from the token stream, normalized:
 // tokens concatenated with NO separators (insignificant whitespace dropped),
 // char/string literals re-quoted (internal quotes doubled). This reproduces
-// MATLAB's func2str normalization (`@(x) x + 1` -> `@(x)x+1`, while
+// reference func2str normalization (`@(x) x + 1` -> `@(x)x+1`, while
 // `' world'` keeps its interior space).
 keel::String Parser::reconstructAnonSource(keel::usize from, keel::usize to) const
 {

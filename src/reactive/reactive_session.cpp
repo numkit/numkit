@@ -1,7 +1,9 @@
 #include <keel/core.h>
+#include <keel/exception.h>
 #include <keel/format.h>
 #include <numkit/core/reactive_session.hpp>
 
+#include "reactive/dependency_graph.hpp"
 #include <numkit/core/engine.hpp>
 #include <numkit/core/lexer.hpp>
 #include <numkit/core/parser.hpp>
@@ -17,6 +19,14 @@ constexpr const char *kParamCarrier = "__numkit_reactive_param__";
 }  // namespace
 
 ReactiveSession::ReactiveSession(Engine &engine) : engine_(engine) {}
+
+ReactiveSession::~ReactiveSession() = default;
+
+bool ReactiveSession::hasDirty() const { return !dirty_.empty(); }
+const DependencyGraph &ReactiveSession::graph() const { return *graph_; }
+keel::usize ReactiveSession::statementCount() const { return statements_.size(); }
+const keel::String &ReactiveSession::lastError() const { return lastError_; }
+keel::u64 ReactiveSession::generation() const { return generation_; }
 
 bool ReactiveSession::load(keel::StringRef source)
 {
@@ -39,7 +49,7 @@ bool ReactiveSession::load(keel::StringRef source)
         statements_ = keel::move(program->children);
         // The program node itself is discarded here; the statement
         // nodes stay alive in statements_ (moved-out unique_ptrs).
-    } catch (const std::exception &e) {
+    } catch (const keel::Exception &e) {
         lastError_ = keel::format("parse: {}", e.what());
         return false;
     }
@@ -68,7 +78,7 @@ bool ReactiveSession::load(keel::StringRef source)
                 continue;
             runStatement(i);
         }
-    } catch (const std::exception &e) {
+    } catch (const keel::Exception &e) {
         lastError_ = keel::format("initial run: {}", e.what());
         return false;
     }
@@ -83,7 +93,7 @@ void ReactiveSession::setParam(keel::StringRef var, Value value)
     try {
         auto assignStmt = keel::format("{} = {};", var, kParamCarrier);
         engine_.eval(assignStmt);
-    } catch (const std::exception &e) {
+    } catch (const keel::Exception &e) {
         lastError_.assign(e.what());
         return;
     }
@@ -102,7 +112,7 @@ void ReactiveSession::setParamElement(keel::StringRef var, keel::usize r,
     try {
         auto assignStmt = keel::format("{}{{{},{}}} = {};", var, r, c, kParamCarrier);
         engine_.eval(assignStmt);
-    } catch (const std::exception &e) {
+    } catch (const keel::Exception &e) {
         lastError_.assign(e.what());
         return;
     }
@@ -152,7 +162,7 @@ keel::usize ReactiveSession::evalDirty()
                 runStatement(idx);
                 ++ran;
                 dirty_.remove(idx);
-            } catch (const std::exception &e) {
+            } catch (const keel::Exception &e) {
                 // Stop on first error; keep the remaining dirty set so a
                 // later evalDirty (after a corrected param) resumes.
                 lastError_.assign(e.what());

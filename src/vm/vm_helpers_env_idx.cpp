@@ -181,7 +181,7 @@ void VM::execDisplay(const Instruction &I, Value *R, const BytecodeChunk &chunk)
             if (elem.isObject())
                 engine_.displayObject(name, elem);
             else
-                engine_.outputText(elem.formatDisplay(name));
+                engine_.outputText(elem.formatDisplay(name, engine_.displayFormat()));
         }
         return;
     }
@@ -189,7 +189,7 @@ void VM::execDisplay(const Instruction &I, Value *R, const BytecodeChunk &chunk)
         engine_.displayObject(name, R[I.a]); // honours class disp/display override
         return;
     }
-    engine_.outputText(R[I.a].formatDisplay(name));
+    engine_.outputText(R[I.a].formatDisplay(name, engine_.displayFormat()));
 }
 
 void VM::execWho(const Instruction &I, Value *R, const BytecodeChunk &chunk)

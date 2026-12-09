@@ -184,7 +184,7 @@ void Engine::teardownAllHandleStates_()
     deadlineNs_ = keel::monotonic_ns() + budgetMs * 1000000ULL;
     timeoutCheckTick_ = 0;
 
-    // Run destructors on remaining finalizable handles while VM/TW/classDefs live.
+    // Run destructors on remaining finalizable handles while VM and classDefs live.
     while (!classReg_->finalizerPool.empty()) {
         keel::Arc<ObjectState> arc = classReg_->finalizerPool.back();
         if (arc) {

@@ -132,23 +132,7 @@ enter_frame:
                 break;
             case OpCode::MUL:
                 if (I.e != 0u) {
-                    const keel::u8 trA = keel::as<keel::u8>(I.e & 3u);
-                    const keel::u8 trB = keel::as<keel::u8>((I.e >> 2u) & 3u);
-                    const Value &va = R[I.b];
-                    const Value &vb = R[I.c];
-                    const bool plainA = va.isNumeric() || va.isLogical() || va.isChar();
-                    const bool plainB = vb.isNumeric() || vb.isLogical() || vb.isChar();
-                    if (plainA && plainB) {
-                        R[I.a] = engine_.callMtimesTransposed(va, trA, vb, trB, engine_.mr_);
-                    } else {
-                        Value lhs = (trA == 1u) ? unarySlowPath(OpCode::TRANSPOSE, va)
-                                  : (trA == 2u) ? unarySlowPath(OpCode::CTRANSPOSE, va)
-                                                : va;
-                        Value rhs = (trB == 1u) ? unarySlowPath(OpCode::TRANSPOSE, vb)
-                                  : (trB == 2u) ? unarySlowPath(OpCode::CTRANSPOSE, vb)
-                                                : vb;
-                        R[I.a] = binarySlowPath(OpCode::MUL, lhs, rhs);
-                    }
+                    execMulTransposed(I, R);
                     break;
                 }
                 if (isArithScalar(R[I.b]) && isArithScalar(R[I.c])) {
@@ -193,25 +177,8 @@ enter_frame:
             case OpCode::POW:
             case OpCode::EPOW:
                 if (isArithScalar(R[I.b]) && isArithScalar(R[I.c])) {
-                    keel::f64 base = asScalar(R[I.b]);
-                    keel::f64 exp = asScalar(R[I.c]);
-                    if (base < 0.0 && exp != keel::floor(exp)) {
-                        // negative base ^ non-integer exp -> complex; defer to power().
-                        R[I.a] = binarySlowPath(I.op, R[I.b], R[I.c]);
-                    } else {
-                        keel::f64 result;
-                        if (exp == 2.0)
-                            result = base * base;
-                        else if (exp == 3.0)
-                            result = base * base * base;
-                        else if (exp == 0.5)
-                            result = keel::sqrt(base);
-                        else if (exp == -1.0)
-                            result = 1.0 / base;
-                        else
-                            result = keel::pow(base, exp);
-                        R[I.a].setScalarFast(result);
-                    }
+                    execPowScalar(I.a, asScalar(R[I.b]), asScalar(R[I.c]),
+                                  I.op, I.b, I.c, R);
                 } else
                     { if (tryBinaryOpFrame(I.a, I.op, I.b, I.c, frame, ip)) goto enter_frame;
                           R[I.a] = binarySlowPath(I.op, R[I.b], R[I.c]); }
@@ -230,28 +197,10 @@ enter_frame:
             case OpCode::RDIV_SS:
                 R[I.a].setScalarFast(R[I.b].scalarVal() / R[I.c].scalarVal());
                 break;
-            case OpCode::POW_SS: {
-                keel::f64 base = R[I.b].scalarVal();
-                keel::f64 exp = R[I.c].scalarVal();
-                if (base < 0.0 && exp != keel::floor(exp)) {
-                    // negative base ^ non-integer exp -> complex; defer to power().
-                    R[I.a] = binarySlowPath(OpCode::EPOW, R[I.b], R[I.c]);
-                    break;
-                }
-                keel::f64 result;
-                if (exp == 2.0)
-                    result = base * base;
-                else if (exp == 3.0)
-                    result = base * base * base;
-                else if (exp == 0.5)
-                    result = keel::sqrt(base);
-                else if (exp == -1.0)
-                    result = 1.0 / base;
-                else
-                    result = keel::pow(base, exp);
-                R[I.a].setScalarFast(result);
+            case OpCode::POW_SS:
+                execPowScalar(I.a, R[I.b].scalarVal(), R[I.c].scalarVal(),
+                              OpCode::EPOW, I.b, I.c, R);
                 break;
-            }
             case OpCode::NEG_S:
                 R[I.a].setScalarFast(-R[I.b].scalarVal());
                 break;
@@ -277,55 +226,22 @@ enter_frame:
                 break;
             }
             case OpCode::EMULADD:
+            case OpCode::EMULSUB: {
+                const bool isAdd = (I.op == OpCode::EMULADD);
                 if (isArithScalar(R[I.b]) && isArithScalar(R[I.c]) && isArithScalar(R[I.e])) {
                     keel::f64 prod = asScalar(R[I.c]) * asScalar(R[I.e]);
-                    R[I.a].setScalarFast(asScalar(R[I.b]) + prod);
-                } else if (!tryVectorMulAddSub(R[I.a], true, true, R[I.b], R[I.c], R[I.e], engine_.mr_)) {
+                    R[I.a].setScalarFast(isAdd ? (asScalar(R[I.b]) + prod) : (asScalar(R[I.b]) - prod));
+                } else if (!tryVectorMulAddSub(R[I.a], isAdd, true, R[I.b], R[I.c], R[I.e], engine_.mr_)) {
                     Value prod = binarySlowPath(OpCode::EMUL, R[I.c], R[I.e]);
-                    R[I.a] = binarySlowPath(OpCode::ADD, R[I.b], prod);
+                    R[I.a] = binarySlowPath(isAdd ? OpCode::ADD : OpCode::SUB, R[I.b], prod);
                 }
                 break;
-            case OpCode::EMULSUB:
-                if (isArithScalar(R[I.b]) && isArithScalar(R[I.c]) && isArithScalar(R[I.e])) {
-                    keel::f64 prod = asScalar(R[I.c]) * asScalar(R[I.e]);
-                    R[I.a].setScalarFast(asScalar(R[I.b]) - prod);
-                } else if (!tryVectorMulAddSub(R[I.a], false, true, R[I.b], R[I.c], R[I.e], engine_.mr_)) {
-                    Value prod = binarySlowPath(OpCode::EMUL, R[I.c], R[I.e]);
-                    R[I.a] = binarySlowPath(OpCode::SUB, R[I.b], prod);
-                }
-                break;
+            }
 
             // ── Comparison ───────────────────────────────────────
             case OpCode::EQ:
                 if (I.e == 1u) {
-                    const Value &va = R[I.b];
-                    const Value &vb = R[I.c];
-                    bool matched    = false;
-                    if (va.isText() && vb.isText()) {
-                        matched = (va.asStringRef() == vb.asStringRef());
-                    } else {
-                        const bool an = va.isNumeric() || va.isLogical() || va.isChar();
-                        const bool bn = vb.isNumeric() || vb.isLogical() || vb.isChar();
-                        if (an && bn && va.numel() == vb.numel()) {
-                            if (va.isScalar() && vb.isScalar()) {
-                                const keel::f64 da = va.isComplex() ? va.toComplexScalar().real() : va.toScalar();
-                                const keel::f64 db = vb.isComplex() ? vb.toComplexScalar().real() : vb.toScalar();
-                                matched = (da == db);
-                            } else if (va.dims() == vb.dims()) {
-                                keel::ArenaTemp scratch = keel::get_scratch(engine_.mr_);
-                                const auto da = va.viewDouble(scratch);
-                                const auto db = vb.viewDouble(scratch);
-                                matched = true;
-                                for (keel::usize k = 0u; k < va.numel(); ++k) {
-                                    if (da[k] != db[k]) {
-                                        matched = false;
-                                        break;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    R[I.a].setLogicalFast(matched);
+                    execEqIdentical(I, R);
                     break;
                 }
                 if (isArithScalar(R[I.b]) && isArithScalar(R[I.c])) {
@@ -430,35 +346,12 @@ enter_frame:
                 break;
 
             // ── Fused element-wise idiom ─────────────────────────
-            case OpCode::FUSE_EWISE: {
-                // Gather the contiguous operand register block and run the
-                // kernel; on success write dst and skip the `e` fallback
-                // instructions, else fall through to them (the normally
-                // compiled idiom). The runtime gate lets setFusion(false)
-                // disable fusion even for already-compiled bytecode.
-                if (engine_.fusionEnabled()) {
-                    const FusionRule &rule =
-                        engine_.fusionRules()[keel::as<keel::usize>(I.d)];
-                    Value fout;
-                    bool canHint = R[I.a].hasHeap() && R[I.a].heapRefCount() == 1;
-                    for (keel::usize k = 0; k < keel::as<keel::usize>(I.c) && canHint; ++k) {
-                        if (&R[I.b + k] == &R[I.a]
-                            || (R[I.b + k].hasHeap() && R[I.b + k].rawData() == R[I.a].rawData()))
-                            canHint = false;
-                    }
-                    if (canHint)
-                        fout = keel::move(R[I.a]);
-                    if (rule.execute(&R[I.b], I.c, fout, engine_.mr_)) {
-                        engine_.noteFusionHit();
-                        R[I.a] = keel::move(fout);
-                        ip += keel::as<keel::i32>(I.e) + 1;
-                        continue;
-                    }
-                    if (canHint && fout.hasHeap())
-                        R[I.a] = keel::move(fout);
+            case OpCode::FUSE_EWISE:
+                if (execFuseEwise(I, R)) {
+                    ip += keel::as<keel::i32>(I.e) + 1;
+                    continue;
                 }
                 break;  // disabled or declined → execute the fallback opcodes
-            }
 
             // ── Control flow ─────────────────────────────────────
             case OpCode::JMP:
@@ -513,34 +406,12 @@ enter_frame:
                 break;
 
             // ── For-loop ─────────────────────────────────────────
-            case OpCode::FOR_INIT: {
-                ForState fs;
-                fs.index = 0;
-                if (R[I.b].isDoubleScalar()) {
-                    fs.range = R[I.b];
-                    fs.count = 1;
-                    fs.rows = 0;
-                    fs.data = nullptr;
-                    fs.rangeType = ValueType::DOUBLE;
-                } else if (R[I.b].isEmpty()) {
-                    fs.count = 0;
-                } else {
-                    fs.range = R[I.b];
-                    fs.rangeType = fs.range.type();
-                    const auto &dims = fs.range.dims();
-                    fs.rows = dims.rows();
-                    fs.count = (fs.rows > 0) ? (dims.numel() / fs.rows) : 0;
-                    if (fs.rangeType == ValueType::DOUBLE)
-                        fs.data = fs.range.doubleData();
-                }
-                if (fs.count == 0) { R[I.a] = Value::matrix(0, 0, ValueType::DOUBLE, engine_.mr_);
+            case OpCode::FOR_INIT:
+                if (execForInit(I, R)) {
                     ip += I.d;
                     continue;
                 }
-                forStack_.push_back(keel::move(fs));
-                forSetVar(R[I.a], forStack_.back());
                 break;
-            }
             case OpCode::FOR_INIT_RANGE:
                 if (execForInitRange(I, R, chunk, ip, dbgCtl)) {
                     ip += I.d;
@@ -560,21 +431,6 @@ enter_frame:
                 break;
             }
 
-            // ── Colon ────────────────────────────────────────────
-            case OpCode::COLON:
-            case OpCode::COLON3:
-                execColonOp(I, R);
-                break;
-
-            // ── Array construction ───────────────────────────────
-            case OpCode::HORZCAT:
-            case OpCode::HORZCAT_APPEND:
-            case OpCode::VERTCAT:
-            case OpCode::VERTCAT_APPEND:
-            case OpCode::HORZCAT_APPEND_CSL:
-            case OpCode::HORZCAT_APPEND_FLATTEN:
-                execCatOp(I, R, chunk);
-                break;
             case OpCode::INDEX_GET: {
                 const Value &mv = R[I.b];
                 const Value &ix = R[I.c];
@@ -614,82 +470,14 @@ enter_frame:
                     goto enter_frame;
                 break;
             }
-            case OpCode::ROW_GET: {
-                const Value &mv = R[I.b];
-                if (mv.isHeapDouble() && mv.heapDims().ndim() <= 2 && R[I.c].isDoubleScalar()) {
-                    const auto &hd = mv.heapDims();
-                    const keel::usize rows = hd.rows();
-                    const keel::usize cols = hd.cols();
-                    const keel::usize r = Value::checkedScalarIndex(R[I.c].scalarVal());
-                    if (r >= rows)
-                        throw numkit::Error("Index exceeds array dimensions");
-                    if (cols == 1) {
-                        R[I.a].setScalarFast(mv.doubleDataFast()[r]);
-                        break;
-                    }
-                    if (cols == 0) {
-                        R[I.a] = Value::matrixUninit(1, 0, ValueType::DOUBLE, engine_.mr_);
-                        break;
-                    }
-                    Value &dstVal = R[I.a];
-                    if (dstVal.isHeapDouble() && dstVal.heapRefCount() == 1
-                        && dstVal.heapDims().ndim() == 2
-                        && dstVal.heapDims().rows() == 1
-                        && dstVal.heapDims().cols() == cols
-                        && dstVal.doubleDataFast() != mv.doubleDataFast()) {
-                        keel::f64 *out = dstVal.doubleDataMutFast();
-                        const keel::f64 *sr = mv.doubleDataFast() + r;
-                        for (keel::usize c = 0; c < cols; ++c)
-                            out[c] = sr[c * rows];
-                        break;
-                    }
-                    Value res = Value::matrixUninit(1, cols, ValueType::DOUBLE, engine_.mr_);
-                    keel::f64 *out = res.doubleDataMutFast();
-                    const keel::f64 *sr = mv.doubleDataFast() + r;
-                    for (keel::usize c = 0; c < cols; ++c)
-                        out[c] = sr[c * rows];
-                    R[I.a] = keel::move(res);
-                    break;
-                }
-                if (execRowGetSlow(I, R, frame, ip))
+            case OpCode::ROW_GET:
+                if (execRowGet(I, R, frame, ip))
                     goto enter_frame;
                 break;
-            }
-            case OpCode::COL_GET: {
-                const Value &mv = R[I.b];
-                if (mv.isHeapDouble() && mv.heapDims().ndim() <= 2 && R[I.c].isDoubleScalar()) {
-                    const auto &hd = mv.heapDims();
-                    const keel::usize rows = hd.rows();
-                    const keel::usize cols = hd.cols();
-                    const keel::usize col = Value::checkedScalarIndex(R[I.c].scalarVal());
-                    if (col >= cols)
-                        throw numkit::Error("Index exceeds array dimensions");
-                    if (rows == 1) {
-                        R[I.a].setScalarFast(mv.doubleDataFast()[col]);
-                        break;
-                    }
-                    if (rows == 0) {
-                        R[I.a] = Value::matrixUninit(0, 1, ValueType::DOUBLE, engine_.mr_);
-                        break;
-                    }
-                    Value &dstVal = R[I.a];
-                    if (rows < 512u && dstVal.isHeapDouble() && dstVal.heapRefCount() == 1
-                        && dstVal.heapDims().ndim() == 2
-                        && dstVal.heapDims().rows() == rows
-                        && dstVal.heapDims().cols() == 1
-                        && dstVal.doubleDataFast() != mv.doubleDataFast()) {
-                        keel::mem_copy(dstVal.doubleDataMutFast(),
-                                       mv.doubleDataFast() + col * rows,
-                                       rows * sizeof(keel::f64));
-                        break;
-                    }
-                    R[I.a] = mv.makeSliceView(Dims(rows, 1u), col * rows, engine_.mr_);
-                    break;
-                }
-                if (execColGetSlow(I, R, frame, ip))
+            case OpCode::COL_GET:
+                if (execColGet(I, R, frame, ip))
                     goto enter_frame;
                 break;
-            }
             case OpCode::INDEX_SET: {
                 const Value &ix = R[I.b];
                 if (R[I.a].isHeapDouble() && R[I.a].heapRefCount() == 1
@@ -704,167 +492,20 @@ enter_frame:
                     goto enter_frame;
                 break;
             }
-            case OpCode::INDEX_SET_2D: {
-                const Value &ri = R[I.b];
-                const Value &ci = R[I.c];
-                const Value &val = R[I.e];
-                if (ri.isDoubleScalar() && ci.isDoubleScalar()
-                    && val.isDoubleScalar() && R[I.a].isHeapDouble()
-                    && R[I.a].heapDims().ndim() <= 2) {
-                    keel::usize r = Value::checkedScalarIndex(ri.scalarVal());
-                    keel::usize c = Value::checkedScalarIndex(ci.scalarVal());
-                    const auto &d = R[I.a].heapDims();
-                    if (r < d.rows() && c < d.cols()) {
-                        R[I.a].doubleDataMutFast()[d.sub2ind(r, c)] = val.scalarVal();
-                        break;
-                    }
-                    keel::usize newR = keel::max(d.rows(), r + 1);
-                    keel::usize newC = keel::max(d.cols(), c + 1);
-                    R[I.a].resize(newR, newC, engine_.mr_);
-                    R[I.a].doubleDataMutFast()[R[I.a].heapDims().sub2ind(r, c)] = val.scalarVal();
-                    break;
-                }
-                if (execIndexSet2DSlow(I, R, frame, ip))
+            case OpCode::INDEX_SET_2D:
+                if (execIndexSet2D(I, R, frame, ip))
                     goto enter_frame;
                 break;
-            }
-            case OpCode::ROW_SET: {
-                if (R[I.a].isHeapDouble() && R[I.a].heapDims().ndim() <= 2
-                    && R[I.b].isDoubleScalar()) {
-                    const keel::usize r = Value::checkedScalarIndex(R[I.b].scalarVal());
-                    const auto &d = R[I.a].heapDims();
-                    const keel::usize rows = d.rows();
-                    const keel::usize cols = d.cols();
-                    if (r < rows && cols > 0) {
-                        if (R[I.c].isDoubleScalar()) {
-                            const keel::f64 sv = R[I.c].scalarVal();
-                            keel::f64 *dst = R[I.a].doubleDataMutFast() + r;
-                            for (keel::usize c = 0; c < cols; ++c)
-                                dst[c * rows] = sv;
-                            break;
-                        }
-                        if (I.a != I.c && R[I.c].isHeapDouble() && R[I.c].heapDims().numel() == cols) {
-                            keel::f64 *dst = R[I.a].doubleDataMutFast() + r;
-                            const keel::f64 *src = R[I.c].doubleDataFast();
-                            for (keel::usize c = 0; c < cols; ++c)
-                                dst[c * rows] = src[c];
-                            break;
-                        }
-                    }
-                }
-                Value colonVal = Value::fromString(":", engine_.mr_);
-                if (execIndexSet2DValues(I.a, R[I.b], colonVal, R[I.c], R, frame, ip))
+            case OpCode::ROW_SET:
+                if (execRowSet(I, R, frame, ip))
                     goto enter_frame;
                 break;
-            }
-            case OpCode::COL_SET: {
-                if (R[I.a].isHeapDouble() && R[I.a].heapDims().ndim() <= 2
-                    && R[I.b].isDoubleScalar()) {
-                    const keel::usize col = Value::checkedScalarIndex(R[I.b].scalarVal());
-                    const auto &d = R[I.a].heapDims();
-                    const keel::usize rows = d.rows();
-                    const keel::usize cols = d.cols();
-                    if (col < cols && rows > 0) {
-                        if (R[I.c].isDoubleScalar()) {
-                            keel::fill_n(R[I.a].doubleDataMutFast() + col * rows,
-                                         rows, R[I.c].scalarVal());
-                            break;
-                        }
-                        if (I.a != I.c && R[I.c].isHeapDouble() && R[I.c].heapDims().numel() == rows) {
-                            keel::mem_copy(R[I.a].doubleDataMutFast() + col * rows,
-                                           R[I.c].doubleDataFast(),
-                                           rows * sizeof(keel::f64));
-                            break;
-                        }
-                    }
-                }
-                Value colonVal = Value::fromString(":", engine_.mr_);
-                if (execIndexSet2DValues(I.a, colonVal, R[I.b], R[I.c], R, frame, ip))
+            case OpCode::COL_SET:
+                if (execColSet(I, R, frame, ip))
                     goto enter_frame;
-                break;
-            }
-            case OpCode::SLICE2D_BINOP_SET:
-                if (execSlice2DBinOpSet(I, R)) {
-                    ip += keel::as<keel::i32>(I.e) + 1;
-                    continue;
-                }
-                break;
-            // ── ND array/cell indexing (3D+) ─────────────────────
-            case OpCode::INDEX_GET_ND:
-                if (execIndexGetND(I, R, frame, ip))
-                    goto enter_frame;
-                break;
-            case OpCode::INDEX_SET_ND:
-                if (execIndexSetND(I, R, frame, ip))
-                    goto enter_frame;
-                break;
-
-            // ── Index delete (v(idx) = []) ──────────────────────
-            case OpCode::INDEX_DELETE:
-            case OpCode::INDEX_DELETE_2D:
-            case OpCode::INDEX_DELETE_ND:
-                execIndexDeleteOp(I, R);
-                break;
-
-            // ── Struct field access ──────────────────────────────
-            case OpCode::FIELD_GET:
-                if (execFieldGet(I.a, I.b, chunk.strings[I.d], R, frame, ip))
-                    goto enter_frame;
-                break;
-            case OpCode::FIELD_GET_OR_CREATE:
-                execFieldGetOrCreate(I.a, I.b, chunk.strings[I.d], R);
-                break;
-            case OpCode::FIELD_SET:
-                if (execFieldSet(I.a, I.b, chunk.strings[I.d], R, frame, ip))
-                    goto enter_frame;
-                break;
-            case OpCode::FIELD_GET_DYN:
-                if (execFieldGet(I.a, I.b, R[I.c].asStringRef(), R, frame, ip))
-                    goto enter_frame;
-                break;
-            case OpCode::FIELD_GET_OR_CREATE_DYN:
-                execFieldGetOrCreate(I.a, I.b, R[I.c].asStringRef(), R);
-                break;
-            case OpCode::FIELD_SET_DYN:
-                if (execFieldSet(I.a, I.c, R[I.b].asStringRef(), R, frame, ip))
-                    goto enter_frame;
-                break;
-
-            // ── Struct-element, lval-unshare & closure/upvalue ops ─
-            case OpCode::STRUCT_ELEM_FIELD_SET:
-            case OpCode::STRUCT_ELEM_GET_OR_CREATE:
-            case OpCode::STRUCT_ELEM_SET:
-            case OpCode::LVAL_UNSHARE_FIELD:
-            case OpCode::LVAL_UNSHARE_CELL:
-            case OpCode::CLOSURE_MAKE:
-            case OpCode::UPVAL_NEW:
-            case OpCode::UPVAL_LOAD:
-            case OpCode::UPVAL_STORE:
-                execStructAndUpvalOp(I, R, frame, chunk);
-                break;
-            case OpCode::CELL_LITERAL:
-            case OpCode::CELL_APPEND_FLATTEN:
-            case OpCode::CELL_GET:
-            case OpCode::CELL_GET_OR_CREATE:
-            case OpCode::CELL_GET_2D:
-            case OpCode::CELL_GET_MULTI:
-            case OpCode::CELL_GET_MULTI_2D:
-            case OpCode::CELL_SET:
-            case OpCode::CELL_SET_2D:
-            case OpCode::CELL_GET_ND:
-            case OpCode::CELL_SET_ND:
-                execCellOp(I, R, frame);
                 break;
             case OpCode::CALL_BUILTIN:
                 execCallBuiltin(I, R);
-                break;
-
-            // ── General function calls ───────────────────────────
-            case OpCode::CALL_TRANSPOSED_TRY:
-                if (execCallTransposedTry(I, R, frame, resolvedFuncs)) {
-                    ip += keel::as<keel::i32>(I.f) + 1;
-                    continue;
-                }
                 break;
             case OpCode::CALL: {
                 frame.ip = ip;
@@ -875,101 +516,17 @@ enter_frame:
                 break;
             }
 
-            case OpCode::CALL_FLATTEN: {
-                frame.ip = ip;
-                SplatArgs splat = splatCallArgs(R, I.b, I.c);
-                if (execCallNamedSingleSpan(I.a, I.d, I.e,
-                                            splat.data(), splat.size(),
-                                            R, frame, ip, resolvedFuncs))
-                    goto enter_frame;
-                break;
-            }
-
-            case OpCode::CALL_MULTI:
-            case OpCode::CALL_FLATTEN_MULTI: {
-                frame.ip = ip;
-                SplatArgs splat = splatCallArgs(R, I.b, I.c);
-                if (execCallNamedMultiSpan(I.a, I.d, I.e,
-                                           splat.data(), splat.size(),
-                                           R, frame, ip, resolvedFuncs))
-                    goto enter_frame;
-                break;
-            }
-
-            // ── Indirect function call (func handle) or array indexing ─
-            case OpCode::CALL_METHOD: {
-                frame.ip = ip;
-                if (execCallMethod(I, R, frame, ip))
-                    goto enter_frame;
-                break;
-            }
-            case OpCode::CALL_METHOD_MULTI: {
-                frame.ip = ip;
-                if (execCallMethodMulti(I, R, frame, ip))
-                    goto enter_frame;
-                break;
-            }
-            // ── Superclass calls inside a classdef body ──
-            case OpCode::CALL_SUPER_CTOR:
-                frame.ip = ip;
-                execCallSuperCtor(I, R, chunk);
-                break;
-            case OpCode::CALL_SUPER_METHOD:
-                frame.ip = ip;
-                execCallSuperMethod(I, R, chunk);
-                break;
-            case OpCode::CALL_INDIRECT:
-                frame.ip = ip;
-                if (execCallIndirect(I, R, frame, ip))
-                    goto enter_frame;
-                break;
-
-            case OpCode::CALL_INDIRECT_MULTI:
-                frame.ip = ip;
-                if (execCallIndirectMulti(I, R, frame, ip))
-                    goto enter_frame;
-                break;
-
-            case OpCode::CALL_INDIRECT_FLATTEN:
-                frame.ip = ip;
-                if (execCallIndirectFlatten(I, R, frame, ip))
-                    goto enter_frame;
-                break;
-
-            // ── Display ──────────────────────────────────────────
-            case OpCode::DISPLAY:
-                execDisplay(I, R, chunk);
-                break;
-
             // ── Return ───────────────────────────────────────────
             case OpCode::RET:
                 returnBuf_.clear();
                 popCallFrame(R[I.a]);
                 goto enter_frame;
-            case OpCode::RET_MULTI: {
-                keel::u16 base = I.a, count = I.b;
-                returnBuf_.clear();
-                returnBuf_.reserve(count);
-                for (keel::u16 i = 0; i < count; ++i)
-                    returnBuf_.push_back(R[base + i]);
-                popCallFrame(count > 0 ? Value(returnBuf_[0]) : Value());
+            case OpCode::RET_MULTI:
+                execRetMulti(I, R);
                 goto enter_frame;
-            }
-            case OpCode::RET_VARARGOUT: {
-                keel::u16 fixedBase = I.a, numFixed = I.b, vaReg = I.c;
-                returnBuf_.clear();
-                const Value &va = R[vaReg];
-                const keel::usize n = va.isCell() ? va.numel() : 0;
-                returnBuf_.reserve(numFixed + n);
-                for (keel::u16 i = 0; i < numFixed; ++i)
-                    returnBuf_.push_back(R[fixedBase + i]);
-                if (va.isCell()) {
-                    for (keel::usize i = 0; i < n; ++i)
-                        returnBuf_.push_back(va.cellAt(i));
-                }
-                popCallFrame(!returnBuf_.empty() ? Value(returnBuf_[0]) : Value());
+            case OpCode::RET_VARARGOUT:
+                execRetVarargout(I, R);
                 goto enter_frame;
-            }
             case OpCode::RET_EMPTY:
             case OpCode::HALT:
                 returnBuf_.clear();
@@ -980,55 +537,15 @@ enter_frame:
                     forStack_.pop_back(); // break from for-loop
                 break;
 
-            case OpCode::ASSERT_DEF:
-                if (I.c == 0 && !R[I.a].isUnset() && !R[I.a].isDeleted())
-                    break;
-                if (execAssertDef(I, R, frame, ip, chunk))
+            default: {
+                const DispatchStep step =
+                    execColdOpcode(I, ip, R, frame, chunk, resolvedFuncs);
+                if (step == DispatchStep::EnterFrame)
                     goto enter_frame;
-                break;
-
-            case OpCode::CLEAR_VAR:
-                R[I.a] = Value::deleted();
-                break;
-
-            case OpCode::CLEAR_DYN:
-                execClearDyn(I, R, frame, chunk);
-                break;
-
-            case OpCode::EXIST_VAR:
-                execExistVar(I, R, frame, chunk);
-                break;
-
-            case OpCode::WHO:
-                execWho(I, R, chunk);
-                break;
-
-            case OpCode::WHOS:
-                execWhos(I, R, chunk);
-                break;
-
-            // ── Try/catch ────────────────────────────────────────
-            case OpCode::TRY_BEGIN: {
-                // I.d = offset to catch block, I.a = exception register
-                TryHandler th;
-                th.catchIp = ip + I.d;
-                th.exReg = I.a;
-                th.forStackSize = forStack_.size();
-                th.frameIndex = frames_.size() - 1;
-                tryStack_.push_back(th);
+                if (step == DispatchStep::Continue)
+                    continue;
                 break;
             }
-            case OpCode::TRY_END:
-                if (!tryStack_.empty())
-                    tryStack_.pop_back();
-                break;
-
-            case OpCode::THROW:
-                execThrowOp(I, R);
-
-            default:
-                throw numkit::Error(
-                    keel::format("VM: unimplemented opcode {}", (keel::i32) I.op).c_str());
 
             } // switch
             ++ip;
@@ -1050,19 +567,19 @@ enter_frame:
             // dbstop if error: pause at the failing instruction with frames
             // intact; resumeExecution() rethrows the stored exception later.
             errorPauseMsg_.assign(mle.what());
-            pausedError_ = std::current_exception();
+            pausedError_ = keel::make_unique<Error>(keel::move(mle));
             atErrorPause_ = true;
             return ExecStatus::Paused;
         }
         throw;
-    } catch (const std::exception &ex) {
+    } catch (const keel::Exception &ex) {
         rollbackLvalDetaches();
         frame.ip = ip;
         if (dispatchTryCatch(ex.what(), "numkit:error"))
             goto enter_frame;
         if (stopOnError_ && debugCtl()) {
             errorPauseMsg_.assign(ex.what());
-            pausedError_ = std::current_exception();
+            pausedError_ = keel::make_unique<Error>(buildEnrichedError(ex, ip, chunk));
             atErrorPause_ = true;
             return ExecStatus::Paused;
         }

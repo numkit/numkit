@@ -14,9 +14,10 @@
 #include <keel/string.h>
 #include <keel/utf8.h>
 
-#include <numkit/core/build_info.hpp>
+#include "engine/environment.hpp"
+#include "lang/lang.hpp"
+#include "lang/lang_internal.hpp"
 #include <numkit/core/engine.hpp>
-#include <numkit/core/lang.hpp>
 #include <numkit/core/plugin_loader.hpp>
 #include <numkit/core/types.hpp>
 #include <numkit/sys/bind.hpp>
@@ -317,27 +318,9 @@ void builtin_nargoutchk(keel::ArrayRef<Value> args, keel::usize,
     outs[0] = Value();
 }
 
-void builtin_memoize(keel::ArrayRef<Value> args, keel::usize,
-                     keel::MutArrayRef<Value> outs, CallContext &)
-{
-    argcheck::checkNargin(args.size(), 1, 1, "memoize");
-    outs[0] = args[0];
-}
-
-void builtin_savepath(keel::ArrayRef<Value>, keel::usize,
-                      keel::MutArrayRef<Value> outs, CallContext &ctx)
-{
-    outs[0] = Value::scalar(0.0, ctx.engine->allocator());
-}
-
 void builtin_clc(keel::ArrayRef<Value>, keel::usize, keel::MutArrayRef<Value> outs, CallContext &ctx)
 {
-    coreEngine(ctx).outputText("__CLEAR__\n");
-    outs[0] = Value();
-}
-
-void builtin_noop(keel::ArrayRef<Value>, keel::usize, keel::MutArrayRef<Value> outs, CallContext &)
-{
+    ctx.engine->clearScreen();
     outs[0] = Value();
 }
 
@@ -473,7 +456,7 @@ void builtin_rehash(keel::ArrayRef<Value>, keel::usize, keel::MutArrayRef<Value>
 void builtin_version(keel::ArrayRef<Value>, keel::usize, keel::MutArrayRef<Value> outs,
                      CallContext &ctx)
 {
-    outs[0] = Value::fromString(numkit::buildTimestamp(), ctx.engine->allocator());
+    outs[0] = Value::fromString("1.0.0", ctx.engine->allocator());
 }
 
 void builtin_delete(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs,
@@ -506,47 +489,92 @@ void builtin_delete(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<V
 void builtin_formatteddisplaytext(keel::ArrayRef<Value> args, keel::usize,
                                   keel::MutArrayRef<Value> outs, CallContext &ctx)
 {
-    if (args.empty())
-        throw numkit::Error("formatteddisplaytext requires 1 argument");
+    argcheck::checkNargin(args.size(), 1u, 1u, "formatteddisplaytext");
+    const DisplayFormat fmt = coreEngine(ctx).displayFormat();
     if (args[0].isObject()) {
         outs[0] = Value::fromString(coreEngine(ctx).formatObjectDisplay("", args[0]),
                                     ctx.engine->allocator());
         return;
     }
-    outs[0] = Value::fromString(args[0].formatDisplay(""), ctx.engine->allocator());
+    outs[0] = Value::fromString(args[0].formatDisplay("", fmt, ctx.engine->allocator()),
+                                ctx.engine->allocator());
+}
+
+keel::String asciiLower(keel::StringRef raw)
+{
+    keel::String s = keel::String::from(raw);
+    s.to_ascii_lower_in_place();
+    return s;
+}
+
+bool applyFormatToken(keel::StringRef raw, DisplayFormat &fmt)
+{
+    const keel::String s = asciiLower(raw);
+    const keel::StringRef k = s.as_ref();
+    if (k == "default") {
+        fmt = DisplayFormat{};
+        return true;
+    }
+    if (k == "short")  { fmt.style = NumericDisplayStyle::Short;  return true; }
+    if (k == "long")   { fmt.style = NumericDisplayStyle::Long;   return true; }
+    if (k == "shorte") { fmt.style = NumericDisplayStyle::ShortE; return true; }
+    if (k == "longe")  { fmt.style = NumericDisplayStyle::LongE;  return true; }
+    if (k == "shortg") { fmt.style = NumericDisplayStyle::ShortG; return true; }
+    if (k == "longg")  { fmt.style = NumericDisplayStyle::LongG;  return true; }
+    if (k == "hex")    { fmt.style = NumericDisplayStyle::Hex;    return true; }
+    if (k == "bank")   { fmt.style = NumericDisplayStyle::Bank;   return true; }
+    if (k == "+")      { fmt.style = NumericDisplayStyle::Plus;   return true; }
+    if (k == "rat")    { fmt.style = NumericDisplayStyle::Rat;    return true; }
+    if (k == "compact") {
+        fmt.spacing = DisplayLineSpacing::Compact;
+        return true;
+    }
+    if (k == "loose") {
+        fmt.spacing = DisplayLineSpacing::Loose;
+        return true;
+    }
+    return false;
 }
 
 void builtin_format(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs,
-                    CallContext &)
+                    CallContext &ctx)
 {
-    if (!args.empty()) {
-        if (!args[0].isText())
-            throw numkit::Error("format: argument must be a string");
-        static constexpr keel::StringRef kKnown[] = {
-            "short", "long", "compact", "loose",
-            "shortg", "longg", "shorte", "longe",
-            "shorteng", "longeng", "rat", "hex", "bank", "+", "default"
-        };
-        const keel::String s = args[0].toString();
-        if (!s.is_one_of_ignore_ascii_case(keel::ArrayRef<keel::StringRef>(kKnown)))
-            throw numkit::Error(
-                keel::format("format: unrecognised format spec '{}'", s).c_str());
-    }
-    outs[0] = Value();
-}
-
-void builtin_profile(keel::ArrayRef<Value>, keel::usize nargout, keel::MutArrayRef<Value> outs,
-                     CallContext &ctx)
-{
-    if (nargout >= 1) {
-        auto *mr = ctx.engine->allocator();
-        Value s = Value::structure(mr);
-        s.field("FunctionTable") = Value::structArray(0, 1, mr);
-        s.field("ProfilerStatus") = Value::fromString("off", mr);
-        outs[0] = keel::move(s);
-    } else {
+    argcheck::checkNargin(args.size(), 0u, 2u, "format");
+    Engine &eng = coreEngine(ctx);
+    if (args.empty()) {
+        eng.setDisplayFormat(DisplayFormat{});
         outs[0] = Value();
+        return;
     }
+    DisplayFormat fmt = eng.displayFormat();
+    if (args.size() == 2u) {
+        if (!args[0].isText() || !args[1].isText())
+            throw Error("format: arguments must be strings",
+                        0, 0, "format", "", "numkit:format:notString");
+        const keel::String combined = keel::format(
+            "{}{}", asciiLower(args[0].toString()), asciiLower(args[1].toString()));
+        if (!applyFormatToken(combined.as_ref(), fmt)) {
+            if (!applyFormatToken(args[0].toString(), fmt)
+                || !applyFormatToken(args[1].toString(), fmt)) {
+                throw Error(keel::format("format: unrecognised format spec '{} {}'",
+                                         args[0].toString(), args[1].toString()).c_str(),
+                            0, 0, "format", "", "numkit:format:unknownSpec");
+            }
+        }
+        eng.setDisplayFormat(fmt);
+        outs[0] = Value();
+        return;
+    }
+    if (!args[0].isText())
+        throw Error("format: argument must be a string",
+                    0, 0, "format", "", "numkit:format:notString");
+    const keel::String s = args[0].toString();
+    if (!applyFormatToken(s.as_ref(), fmt)) {
+        throw Error(keel::format("format: unrecognised format spec '{}'", s).c_str(),
+                    0, 0, "format", "", "numkit:format:unknownSpec");
+    }
+    eng.setDisplayFormat(fmt);
+    outs[0] = Value();
 }
 
 } // namespace
@@ -566,8 +594,6 @@ void registerEnvAndProcessRuntime(Engine &engine)
     engine.registerFunction("nargchk",              &builtin_nargchk);
     engine.registerFunction("narginchk",            &builtin_narginchk);
     engine.registerFunction("nargoutchk",           &builtin_nargoutchk);
-    engine.registerFunction("memoize",              &builtin_memoize);
-    engine.registerFunction("savepath",             &builtin_savepath);
 
     engine.registerFunction("clc",                  &builtin_clc);
     engine.registerFunction("home",                 &builtin_clc);
@@ -580,16 +606,6 @@ void registerEnvAndProcessRuntime(Engine &engine)
     engine.registerFunction("delete",               &builtin_delete);
     engine.registerFunction("formatteddisplaytext", &builtin_formatteddisplaytext);
     engine.registerFunction("format",               &builtin_format);
-    engine.registerFunction("edit",                 &builtin_noop);
-    engine.registerFunction("diary",                &builtin_noop);
-    engine.registerFunction("echo",                 &builtin_noop);
-    engine.registerFunction("profile",              &builtin_profile);
-    engine.registerFunction("dbstop",               &builtin_noop);
-    engine.registerFunction("dbclear",              &builtin_noop);
-    engine.registerFunction("dbstatus",             &builtin_noop);
-    engine.registerFunction("dbcont",               &builtin_noop);
-    engine.registerFunction("dbquit",               &builtin_noop);
-    engine.registerFunction("keyboard",             &builtin_noop);
 }
 
 } // namespace numkit::lang

@@ -1,6 +1,6 @@
 // src/debug_workspace.cpp
 #include <keel/core.h>
-#include <numkit/core/debug_workspace.hpp>
+#include "debug/debug_workspace.hpp"
 #include "compiler/bytecode.hpp"
 #include <numkit/core/engine.hpp>
 #include <numkit/core/types.hpp>
@@ -13,7 +13,7 @@ namespace numkit {
 // nargout, ans, end), and any host-registered constants from
 // `Engine::registerConstant`. They all end up in the chunk's varMap, but
 // the debug snapshot only lists them once the user has actually shadowed
-// them — matching MATLAB's `whos` at K>>.
+// them — matching `whos` in debug console.
 bool DebugWorkspace::isHiddenName(keel::StringRef name) const
 {
     if (engine_ && engine_->isReservedName(name))
@@ -79,7 +79,7 @@ const Value *DebugWorkspace::get(keel::StringRef name) const
 void DebugWorkspace::set(keel::StringRef name, const Value &val)
 {
     // Console write to a built-in name is an explicit user-level shadow —
-    // MATLAB shows it in `whos` after this point.
+    // `whos` shows it after this point.
     if (isHiddenName(name) && !shadowedBuiltins_.contains(name))
         shadowedBuiltins_.insert(keel::String::from(name));
 
@@ -116,7 +116,7 @@ keel::Array<keel::String> DebugWorkspace::names() const
     keel::Array<keel::String> result;
     result.reserve(framePtrs_.size() + overlay_.size());
 
-    // MATLAB-matched visibility rule:
+    // Visibility rule:
     //   - non-builtin names are shown whenever they hold a live value;
     //   - built-in names (pi, nargin, …) are shown only if they have been
     //     shadowed by either the script (tracked via assignedInFrame_) or

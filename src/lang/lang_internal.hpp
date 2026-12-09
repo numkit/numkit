@@ -16,14 +16,17 @@ namespace numkit::lang {
 
 // ── Per-cluster installers implemented across src/lang/*.cpp ───────────────
 void registerContainerBuiltins(PluginContext &ctx); // containers_builtins.cpp
-void registerEvalFamily(Engine &engine);          // eval.cpp
-void registerWorkspaceRuntime(Engine &engine);    // workspace.cpp
-void registerFunctionHandles(Engine &engine);     // function_handles.cpp
-void registerHigherOrderBuiltins(Engine &engine); // higher_order.cpp
-void registerReflectionRuntime(Engine &engine);   // reflection.cpp
-void registerDiagnosticsRuntime(Engine &engine);  // diagnostics.cpp
-void registerEnvAndProcessRuntime(Engine &engine);// env_process.cpp
-void registerSessionTimerBuiltins(Engine &engine);// session_timer.cpp
+void registerEvalFamily(Engine &engine);             // eval.cpp
+void registerWorkspaceRuntime(Engine &engine);       // workspace.cpp
+void registerWorkspaceInspectRuntime(Engine &engine);// workspace_inspect.cpp
+void registerFunctionHandles(Engine &engine);        // function_handles.cpp
+void registerHigherOrderBuiltins(Engine &engine);    // higher_order.cpp
+void registerReflectionRuntime(Engine &engine);      // reflection.cpp
+void registerDiagnosticsRuntime(Engine &engine);     // diagnostics.cpp
+void registerEnvAndProcessRuntime(Engine &engine);   // env_process.cpp
+void registerSessionTimerBuiltins(Engine &engine);   // session_timer.cpp
+void registerDebugBuiltins(Engine &engine);          // debug_builtins.cpp
+void registerHelpBuiltins(Engine &engine);           // help_builtins.cpp
 
 // ── Process ops internal helpers ───────────────────────────────────────────
 void systemCmd(const Value &cmd, const Value &echoOpt, keel::MutArrayRef<Value> outs,

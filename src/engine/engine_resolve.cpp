@@ -1,8 +1,7 @@
-// src/engine/engine_resolve.cpp
-// Engine symbol & import resolution: function/plugin registration, namespace
-// lookups, callable/handle resolution.
-#include <keel/array.h>
+// modules/numkit/src/engine/engine_resolve.cpp
+// Engine symbol & import resolution: namespace lookups and callable/handle resolution.
 #include <keel/algo.h>
+#include <keel/array.h>
 #include <keel/core.h>
 #include <keel/format.h>
 #include <keel/hash_map.h>
@@ -12,84 +11,27 @@
 #include <keel/smart_ptr.h>
 #include <keel/string.h>
 #include <numkit/core/engine.hpp>
-#include <numkit/value/error.hpp>
-#include "compiler/compiler.hpp"
 #include <numkit/core/plugin_loader.hpp>
+#include "compiler/compiler.hpp"
 #include "engine/engine_internal.hpp"
+#include "engine/environment.hpp"
 
 namespace numkit {
 
-void Engine::registerFunction(keel::StringRef ns,
-                              keel::StringRef name,
-                              BuiltinFn fn)
-{
-    registerDynamicFunction(ns, name, ExternalFunc(fn));
-}
-
-bool Engine::registerFunctionIfAbsent(keel::StringRef ns,
-                                      keel::StringRef name,
-                                      BuiltinFn fn)
-{
-    return registerDynamicFunctionIfAbsent(ns, name, ExternalFunc(fn));
-}
-
-void Engine::registerHostCallback(keel::StringRef ns,
-                                  keel::StringRef name,
-                                  HostCallbackFn fn,
-                                  OpaqueFnPtr targetFn,
-                                  void *userData)
-{
-    if (name.empty() || !fn) return;
-    ExternalFunc wrapped([fn, targetFn, userData](keel::ArrayRef<Value> args,
-                                                keel::usize nargout,
-                                                keel::MutArrayRef<Value> outs,
-                                                CallContext &ctx) {
-        fn(targetFn, userData, args, nargout, outs, ctx);
-    });
-    if (ns.empty()) {
-        registerDynamicFunction(name, keel::move(wrapped));
-    } else {
-        registerDynamicFunction(ns, name, keel::move(wrapped));
-    }
-}
-
-void Engine::registerDynamicFunction(keel::StringRef ns,
-                                     keel::StringRef name,
-                                     ExternalFunc func)
-{
-    if (ns.empty()) {
-        registerFunctionImpl_(name, name, keel::move(func), false);
-    } else {
-        keel::String full = keel::format("{}.{}", ns, name);
-        registerFunctionImpl_(full, name, keel::move(func), false);
-    }
-}
-
-bool Engine::registerDynamicFunctionIfAbsent(keel::StringRef ns,
-                                             keel::StringRef name,
-                                             ExternalFunc func)
-{
-    if (ns.empty()) {
-        return registerFunctionImpl_(name, name, keel::move(func), true);
-    }
-    keel::String full = keel::format("{}.{}", ns, name);
-    return registerFunctionImpl_(full, name, keel::move(func), true);
-}
-
-// Internal helper: walk active imports across env→parent chain plus the
+// Internal helper: walk active imports across env->parent chain plus the
 // engine's workspace fallback, calling `tryQualified(qualified)` for each
 // candidate. Returns true the first time the callback returns true.
 //
 // Resolution rules (mirrors namespace_design.md §4):
-//   * `import a.b.*`     → tries "a.b.<name>" first, then "deep" candidates
-//                          via funcReg_->shortNameIndex: any registered fullname that
-//                          starts with "a.b." and ends with ".<name>". This
-//                          lets `import signal.*` find `signal.transforms.fft`
-//                          when calling bare `fft()` — sub-namespaces are
-//                          transparent for wildcard imports.
-//   * `import a.b.<name>` → tries "a.b.<name>" (when last path segment matches)
-//   * `import a.b as x`   → when `name` starts with "x.", rewrites to
-//                           "a.b.<rest>" and tries that; otherwise skipped.
+//   * `import a.b.*`     -> tries "a.b.<name>" first, then "deep" candidates
+//                           via funcReg_->shortNameIndex: any registered fullname that
+//                           starts with "a.b." and ends with ".<name>". This
+//                           lets `import signal.*` find `signal.transforms.fft`
+//                           when calling bare `fft()` — sub-namespaces are
+//                           transparent for wildcard imports.
+//   * `import a.b.<name>` -> tries "a.b.<name>" (when last path segment matches)
+//   * `import a.b as x`   -> when `name` starts with "x.", rewrites to
+//                            "a.b.<rest>" and tries that; otherwise skipped.
 template <class ShortNameIndex, class Fn>
 static bool walkImportCandidates_(keel::StringRef name,
                                    const Environment *env,
@@ -110,8 +52,8 @@ static bool walkImportCandidates_(keel::StringRef name,
     // Visit every import visible from `env`, child-most env first and
     // newest-first within an env (the same shadowing order the walk
     // below uses), until `fn` returns true. Returns whether `fn` did.
-    // The workspace fallback mirrors the walk: TW user functions parent
-    // their local env at constantsEnv, not workspaceEnv.
+    // The workspace fallback ensures function local envs that parent
+    // at constantsEnv (not workspaceEnv) still see top-level imports.
     auto eachVisibleImport = [&](auto &&fn) -> bool {
         for (const Environment *cur = env; cur != nullptr;
              cur = cur->parentForImports()) {
@@ -217,87 +159,15 @@ static bool walkImportCandidates_(keel::StringRef name,
          cur = cur->parentForImports()) {
         if (runOne(cur)) return true;
     }
-    // Top-level imports always cascade into function calls. TW user
-    // functions parent localEnv at constantsEnv (not workspaceEnv), so
-    // the parent-walk above doesn't reach workspaceEnv — this fallback
-    // is load-bearing for TW. VM frame.env parents at workspaceEnv
+    // Top-level imports always cascade into function calls. Detached user
+    // function scopes parent localEnv at constantsEnv (not workspaceEnv), so
+    // the parent-walk above doesn't reach workspaceEnv — this fallback ensures
+    // workspace imports remain visible. VM frame.env parents at workspaceEnv
     // directly, so this re-visits an env we already walked (harmless).
     if (workspaceEnv && env != workspaceEnv) {
         if (runOne(workspaceEnv)) return true;
     }
     return false;
-}
-
-void Engine::markPluginNamespace(keel::StringRef ns, bool isolated)
-{
-    if (ns.empty()) return;
-    const keel::usize dot = ns.find('.');
-    keel::StringRef topNs = (dot != keel::kInvalidIndex) ? ns.substr(0, dot) : ns;
-    funcReg_->pluginNamespaces.insert(keel::String::from(topNs));
-    if (isolated) {
-        funcReg_->isolatedPluginNamespaces.insert(keel::String::from(topNs));
-    }
-    bumpCallCacheEpoch();
-}
-
-bool Engine::isPluginNamespace(keel::StringRef ns) const
-{
-    const keel::usize dot = ns.find('.');
-    keel::StringRef topNs = (dot != keel::kInvalidIndex) ? ns.substr(0, dot) : ns;
-    return funcReg_->pluginNamespaces.contains(topNs);
-}
-
-bool Engine::isIsolatedPluginNamespace(keel::StringRef ns) const
-{
-    const keel::usize dot = ns.find('.');
-    keel::StringRef topNs = (dot != keel::kInvalidIndex) ? ns.substr(0, dot) : ns;
-    return funcReg_->isolatedPluginNamespaces.contains(topNs);
-}
-
-keel::String Engine::formatUndefinedFunctionError(keel::StringRef name,
-                                                  keel::StringRef baseMsg) const
-{
-    if (name.find('.') != keel::kInvalidIndex)
-        return keel::String::from(baseMsg);
-
-    if (funcReg_->namespaceMode == NamespaceMode::Isolated) {
-        keel::String modName;
-        if (const auto *vec = funcReg_->shortNameIndex.get(name)) {
-            for (const auto &full : *vec) {
-                const keel::usize dot = full.find('.');
-                if (dot != keel::kInvalidIndex) {
-                    keel::StringRef topNs = full.substr(0, dot);
-                    if (funcReg_->pluginNamespaces.contains(topNs)) {
-                        modName.assign(topNs);
-                        break;
-                    }
-                }
-            }
-        }
-        if (modName.empty()) {
-            modName = pluginLoader_->moduleProvidingFunction(name);
-        }
-        if (!modName.empty()) {
-            return keel::format(
-                "{} (isolated namespace mode: '{}' is in module '{}' — use '{}.{}(...)' or 'import {}.*')",
-                baseMsg, name, modName, modName, name, modName);
-        }
-    } else {
-        if (const auto *vec = funcReg_->shortNameIndex.get(name)) {
-            for (const auto &full : *vec) {
-                const keel::usize dot = full.find('.');
-                if (dot != keel::kInvalidIndex) {
-                    keel::StringRef topNs = full.substr(0, dot);
-                    if (funcReg_->isolatedPluginNamespaces.contains(topNs)) {
-                        return keel::format(
-                            "{} ('{}' is loaded in isolated namespace '{}' — use '{}.{}(...)' or 'import {}.*')",
-                            baseMsg, name, topNs, topNs, name, topNs);
-                    }
-                }
-            }
-        }
-    }
-    return keel::String::from(baseMsg);
 }
 
 const ExternalFunc *Engine::findExternal(keel::StringRef name,
@@ -313,7 +183,7 @@ const ExternalFunc *Engine::findExternal(keel::StringRef name,
     if (const ExternalFunc *direct = getExt(name))
         return direct;
 
-    // 2. Walk active imports across env→parent → workspaceEnv fallback.
+    // 2. Walk active imports across env->parent -> workspaceEnv fallback.
     //    The workspace fallback is a pragmatic relaxation so that REPL /
     //    test code with imports at the top can flatten
     //    those names inside nested function bodies too.
@@ -346,7 +216,7 @@ const ExternalFunc *Engine::findExternal(keel::StringRef name,
         return true;
     };
 
-    // 3. Bare-name fallback (Compat mode; core-only in Isolated mode):
+    // 3. Bare-name fallback (Standard mode; core-only in Isolated mode):
     //    funcReg_->shortNameIndex maps leaf names to full qualified names.
     //    For the rare leaf-name collision across namespaces, pick by namespace
     //    registration order (funcReg_->namespaceOrder), which is deterministic.
@@ -396,7 +266,7 @@ const ExternalFunc *Engine::findExternal(keel::StringRef name,
     //    that has not been loaded yet, try to load it now on-demand.
     //    In Isolated mode, only qualified names (with '.') auto-load here;
     //    imported names were already handled in Step 2.
-    if (isQualified || funcReg_->namespaceMode == NamespaceMode::Compat) {
+    if (isQualified || funcReg_->namespaceMode == NamespaceMode::Standard) {
         if (pluginLoader_->tryAutoLoadForFunction(name)) {
             if (const ExternalFunc *f = getExt(name))
                 return f;
@@ -468,99 +338,6 @@ keel::String Engine::bareNameSource(keel::StringRef name) const
 bool Engine::isKnownLeafName(keel::StringRef name) const
 {
     return findExternal(name, workspaceEnv_.get()) != nullptr;
-}
-
-PluginLoader &Engine::pluginLoader()
-{
-    return *pluginLoader_;
-}
-
-const PluginLoader &Engine::pluginLoader() const
-{
-    return *pluginLoader_;
-}
-
-void Engine::registerVarDeclCommand(keel::StringRef cmdName, PluginContext::VarDeclExtractor fn)
-{
-    session_->varDeclCommands.put(keel::String::from(cmdName), keel::move(fn));
-}
-
-bool Engine::isVarDeclCommand(keel::StringRef cmdName) const
-{
-    if (session_->varDeclCommands.contains(cmdName))
-        return true;
-    return pluginLoader_->isVarDeclCommand(cmdName);
-}
-
-void Engine::extractVarDeclCommandNames(keel::StringRef cmdName,
-                                        keel::ArrayRef<keel::StringRef> args,
-                                        keel::Array<keel::String> &outNames) const
-{
-    const auto *fn = session_->varDeclCommands.get(cmdName);
-    if (!fn) {
-        if (pluginLoader_->isVarDeclCommand(cmdName))
-            (void)pluginLoader_->tryAutoLoadForFunction(cmdName);
-        fn = session_->varDeclCommands.get(cmdName);
-    }
-    if (fn && *fn)
-        (*fn)(args, outNames);
-}
-
-void Engine::setVariable(keel::StringRef name, Value val)
-{
-    workspaceEnv_->set(name, keel::move(val));
-}
-Value *Engine::getVariable(keel::StringRef name)
-{
-    // Environment::get already routes a name the base workspace declared global
-    // to globalsEnv_ (its isGlobal delegation), and resolves everything else
-    // against local storage then the constants parent. That single call is the
-    // whole gate: a function's `global G; G=5` lives in globalsEnv_ but the base
-    // never declared G global, so workspaceEnv_->get("G") never consults
-    // globalsEnv_ — no leak into the base who/exist/IDE-viewer view. Base
-    // membership is the single set workspaceEnv_->globals_, populated by every
-    // top-level `global X` on both engines (TreeWalker::execGlobalPersistent and
-    // Engine::runOneChunk's updateTopLevelGlobals). See
-    // FrameIntrospectionEdgesTest.GlobalInsideEvalinBase.
-    return workspaceEnv_->get(name);
-}
-
-void Engine::setOutputFunc(OutputFunc f)
-{
-    outputFunc_ = keel::move(f);
-}
-
-Engine::OutputFunc Engine::swapOutputFunc(OutputFunc f)
-{
-    OutputFunc old = keel::move(outputFunc_);
-    outputFunc_ = keel::move(f);
-    return old;
-}
-
-void Engine::setMaxRecursionDepth(keel::i32 d)
-{
-    maxRecursionDepth_ = (d > 0) ? d : 1;
-}
-
-void Engine::outputText(keel::StringRef s)
-{
-    if (outputFunc_) {
-        outputFunc_(s);
-    } else {
-        keel::stdout_write(s);
-        keel::stdout_flush();
-    }
-}
-
-bool Engine::hasFunction(keel::StringRef name) const
-{
-    return funcReg_->externalFuncs.contains(name) || hasUserFunction(name);
-}
-
-bool Engine::hasUserFunction(keel::StringRef name) const
-{
-    return funcReg_->scriptLocalUserFuncs.contains(name)
-           || funcReg_->userFuncs.contains(name);
 }
 
 keel::Arc<UserFunction> Engine::lookupUserFunctionLocalArc(keel::StringRef name) const
@@ -665,11 +442,11 @@ const UserFunction *Engine::lookupUserFunction(keel::StringRef name,
     if (!env)
         return nullptr;
     // Bare names walk wildcard / single-symbol / alias imports below.
-    // Dotted names only benefit from alias rewriting (`x.foo` → `a.b.foo`
+    // Dotted names only benefit from alias rewriting (`x.foo` -> `a.b.foo`
     // when `import a.b as x` is active); the wildcard / single-symbol
     // branches in walkImportCandidates_ no-op for dotted names.
 
-    // Walk imports across env→parent → workspaceEnv fallback. Each
+    // Walk imports across env->parent -> workspaceEnv fallback. Each
     // successful resolveMFile_ caches the entry under its full
     // qualified key, so subsequent calls hit funcReg_->userFuncs directly.
     const UserFunction *hit = nullptr;
@@ -688,20 +465,4 @@ const UserFunction *Engine::lookupUserFunction(keel::StringRef name,
     return hit;
 }
 
-bool Engine::hasExternalFunction(keel::StringRef name) const
-{
-    if (funcReg_->externalFuncs.contains(name))
-        return true;
-    if (name.find('.') != keel::kInvalidIndex) {
-        return findExternal(name, workspaceEnv_.get()) != nullptr;
-    }
-    return false;
-}
-
-bool Engine::hasCallableName(keel::StringRef name) const
-{
-    return funcReg_->externalFuncs.contains(name)
-        || !bareNameSource(name).empty()
-        || lookupUserFunctionLocal(name) != nullptr;
-}
 } // namespace numkit

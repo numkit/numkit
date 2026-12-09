@@ -9,6 +9,8 @@ namespace numkit {
 
 namespace {
 
+constexpr TokenType kEndTerms[] = {TokenType::KW_END};
+
 void promoteCondShortCircuitAnd(ASTNode *node)
 {
     if (!node || node->type != NodeType::BINARY_OP)
@@ -40,7 +42,8 @@ ASTNodePtr Parser::parseIf()
     auto cond = parseExpression();
     promoteCondShortCircuitAnd(cond.get());
     skipTerminators();
-    auto body = parseBlock({TokenType::KW_ELSEIF, TokenType::KW_ELSE, TokenType::KW_END});
+    static constexpr TokenType kIfTerms[] = {TokenType::KW_ELSEIF, TokenType::KW_ELSE, TokenType::KW_END};
+    auto body = parseBlock(keel::ArrayRef<TokenType>(kIfTerms));
     node->branches.push_back(ASTBranch{keel::move(cond), keel::move(body)});
 
     while (check(TokenType::KW_ELSEIF)) {
@@ -48,13 +51,13 @@ ASTNodePtr Parser::parseIf()
         auto c = parseExpression();
         promoteCondShortCircuitAnd(c.get());
         skipTerminators();
-        auto b = parseBlock({TokenType::KW_ELSEIF, TokenType::KW_ELSE, TokenType::KW_END});
+        auto b = parseBlock(keel::ArrayRef<TokenType>(kIfTerms));
         node->branches.push_back(ASTBranch{keel::move(c), keel::move(b)});
     }
 
     if (match(TokenType::KW_ELSE)) {
         skipTerminators();
-        node->elseBranch = parseBlock({TokenType::KW_END});
+        node->elseBranch = parseBlock(keel::ArrayRef<TokenType>(kEndTerms));
     }
 
     node->endLine = current().line;
@@ -85,7 +88,7 @@ ASTNodePtr Parser::parseFor()
     }
     skipTerminators();
 
-    node->children.push_back(parseBlock({TokenType::KW_END}));
+    node->children.push_back(parseBlock(keel::ArrayRef<TokenType>(kEndTerms)));
     node->endLine = current().line;
     consume(TokenType::KW_END, "end");
     skipTerminators();
@@ -104,7 +107,7 @@ ASTNodePtr Parser::parseWhile()
     node->children.push_back(keel::move(cond));
     skipTerminators();
 
-    node->children.push_back(parseBlock({TokenType::KW_END}));
+    node->children.push_back(parseBlock(keel::ArrayRef<TokenType>(kEndTerms)));
     node->endLine = current().line;
     consume(TokenType::KW_END, "end");
     skipTerminators();
@@ -121,17 +124,18 @@ ASTNodePtr Parser::parseSwitch()
     node->children.push_back(parseExpression());
     skipTerminators();
 
+    static constexpr TokenType kSwitchTerms[] = {TokenType::KW_CASE, TokenType::KW_OTHERWISE, TokenType::KW_END};
     while (check(TokenType::KW_CASE)) {
         advance();
         auto ce = parseExpression();
         skipTerminators();
-        auto b = parseBlock({TokenType::KW_CASE, TokenType::KW_OTHERWISE, TokenType::KW_END});
+        auto b = parseBlock(keel::ArrayRef<TokenType>(kSwitchTerms));
         node->branches.push_back(ASTBranch{keel::move(ce), keel::move(b)});
     }
 
     if (match(TokenType::KW_OTHERWISE)) {
         skipTerminators();
-        node->elseBranch = parseBlock({TokenType::KW_END});
+        node->elseBranch = parseBlock(keel::ArrayRef<TokenType>(kEndTerms));
     }
 
     node->endLine = current().line;
@@ -148,7 +152,8 @@ ASTNodePtr Parser::parseTryCatch()
     consume(TokenType::KW_TRY, "try");
     skipTerminators();
 
-    node->children.push_back(parseBlock({TokenType::KW_CATCH, TokenType::KW_END}));
+    static constexpr TokenType kTryTerms[] = {TokenType::KW_CATCH, TokenType::KW_END};
+    node->children.push_back(parseBlock(keel::ArrayRef<TokenType>(kTryTerms)));
 
     if (match(TokenType::KW_CATCH)) {
         if (check(TokenType::IDENTIFIER)) {
@@ -161,7 +166,7 @@ ASTNodePtr Parser::parseTryCatch()
             }
         }
         skipTerminators();
-        node->children.push_back(parseBlock({TokenType::KW_END}));
+    node->children.push_back(parseBlock(keel::ArrayRef<TokenType>(kEndTerms)));
     }
 
     node->endLine = current().line;
@@ -262,7 +267,7 @@ ASTNodePtr Parser::parseFunctionDef()
     }
 
     skipTerminators();
-    node->children.push_back(parseBlock({TokenType::KW_END}));
+    node->children.push_back(parseBlock(keel::ArrayRef<TokenType>(kEndTerms)));
 
     if (check(TokenType::KW_END)) {
         node->endLine = current().line;

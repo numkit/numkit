@@ -6,12 +6,10 @@
 #include <keel/format.h>
 #include <keel/string.h>
 #include "compiler/bytecode.hpp"
-#include <numkit/core/debugger.hpp>
+#include "debug/debugger.hpp"
 #include <numkit/core/engine.hpp>
 #include "vm/vm.hpp"
 #include <numkit/value/error.hpp>
-
-#include <exception>
 
 namespace numkit {
 
@@ -117,7 +115,7 @@ bool VM::dispatchTryCatch(const char *msg, const char *identifier)
 }
 
 // Derive error context description from the opcode + operands at throw time.
-// This is the VM equivalent of TreeWalker's describeNode() — zero storage overhead,
+// This is the VM equivalent of the reference engine's describeNode() — zero storage overhead,
 // only runs on the error path.
 keel::String VM::describeInstruction(const Instruction &instr,
                                      const BytecodeChunk &chunk)
@@ -258,9 +256,9 @@ void VM::enrichError(Error &mle, const Instruction *ip, const BytecodeChunk &chu
     }
 }
 
-[[noreturn]] void VM::enrichAndThrow(const std::exception &ex,
-                                     const Instruction *ip,
-                                     const BytecodeChunk &chunk)
+Error VM::buildEnrichedError(const keel::Exception &ex,
+                               const Instruction *ip,
+                               const BytecodeChunk &chunk)
 {
     if (engine_.lastErrorStack().empty())
         engine_.setLastErrorStack(captureCallStack());
@@ -268,14 +266,21 @@ void VM::enrichError(Error &mle, const Instruction *ip, const BytecodeChunk &chu
     keel::usize instrIdx = keel::as<keel::usize>(ip - chunk.code.data());
     if (instrIdx < chunk.sourceMap.size() && chunk.sourceMap[instrIdx].line > 0) {
         keel::String context = describeInstruction(*ip, chunk);
-        throw Error(ex.what(),
-                    chunk.sourceMap[instrIdx].line,
-                    chunk.sourceMap[instrIdx].col,
-                    chunk.name,
-                    context);
+        return Error(ex.what(),
+                     chunk.sourceMap[instrIdx].line,
+                     chunk.sourceMap[instrIdx].col,
+                     chunk.name,
+                     context);
     }
     // No source location available — wrap in Error anyway for consistency
-    throw Error(ex.what());
+    return Error(ex.what());
+}
+
+[[noreturn]] void VM::enrichAndThrow(const keel::Exception &ex,
+                                     const Instruction *ip,
+                                     const BytecodeChunk &chunk)
+{
+    throw buildEnrichedError(ex, ip, chunk);
 }
 
 } // namespace numkit

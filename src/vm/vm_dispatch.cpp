@@ -1,0 +1,512 @@
+// src/vm/vm_dispatch.cpp
+// Extracted dispatch-loop cold/vector helpers for VM::dispatchLoop().
+#include <keel/algo.h>
+#include <keel/array.h>
+#include <keel/core.h>
+#include <keel/math.h>
+#include <keel/memory.h>
+#include <keel/string.h>
+#include "vm/vm.hpp"
+#include <numkit/value/error.hpp>
+#include <numkit/core/engine.hpp>
+#include <numkit/value/index.hpp>
+#include "vm/vm_internal.hpp"
+
+namespace numkit {
+
+void VM::execMulTransposed(const Instruction &I, Value *R)
+{
+    const keel::u8 trA = keel::as<keel::u8>(I.e & 3u);
+    const keel::u8 trB = keel::as<keel::u8>((I.e >> 2u) & 3u);
+    const Value &va = R[I.b];
+    const Value &vb = R[I.c];
+    const bool plainA = va.isNumeric() || va.isLogical() || va.isChar();
+    const bool plainB = vb.isNumeric() || vb.isLogical() || vb.isChar();
+    if (plainA && plainB) {
+        R[I.a] = engine_.callMtimesTransposed(va, trA, vb, trB, engine_.mr_);
+    } else {
+        Value lhs = (trA == 1u) ? unarySlowPath(OpCode::TRANSPOSE, va)
+                  : (trA == 2u) ? unarySlowPath(OpCode::CTRANSPOSE, va)
+                                : va;
+        Value rhs = (trB == 1u) ? unarySlowPath(OpCode::TRANSPOSE, vb)
+                  : (trB == 2u) ? unarySlowPath(OpCode::CTRANSPOSE, vb)
+                                : vb;
+        R[I.a] = binarySlowPath(OpCode::MUL, lhs, rhs);
+    }
+}
+
+void VM::execPowScalar(keel::u16 dst, keel::f64 base, keel::f64 exp, OpCode fallbackOp,
+                       keel::u16 lhsReg, keel::u16 rhsReg, Value *R)
+{
+    if (base < 0.0 && exp != keel::floor(exp)) {
+        // negative base ^ non-integer exp -> complex; defer to power().
+        R[dst] = binarySlowPath(fallbackOp, R[lhsReg], R[rhsReg]);
+        return;
+    }
+    keel::f64 result;
+    if (exp == 2.0)
+        result = base * base;
+    else if (exp == 3.0)
+        result = base * base * base;
+    else if (exp == 0.5)
+        result = keel::sqrt(base);
+    else if (exp == -1.0)
+        result = 1.0 / base;
+    else
+        result = keel::pow(base, exp);
+    R[dst].setScalarFast(result);
+}
+
+void VM::execEqIdentical(const Instruction &I, Value *R)
+{
+    const Value &va = R[I.b];
+    const Value &vb = R[I.c];
+    bool matched = false;
+    if (va.isText() && vb.isText()) {
+        matched = (va.asStringRef() == vb.asStringRef());
+    } else {
+        const bool an = va.isNumeric() || va.isLogical() || va.isChar();
+        const bool bn = vb.isNumeric() || vb.isLogical() || vb.isChar();
+        if (an && bn && va.numel() == vb.numel()) {
+            if (va.isScalar() && vb.isScalar()) {
+                const keel::f64 da = va.isComplex() ? va.toComplexScalar().real() : va.toScalar();
+                const keel::f64 db = vb.isComplex() ? vb.toComplexScalar().real() : vb.toScalar();
+                matched = (da == db);
+            } else if (va.dims() == vb.dims()) {
+                keel::ArenaTemp scratch = keel::get_scratch(engine_.mr_);
+                const auto da = va.viewDouble(scratch);
+                const auto db = vb.viewDouble(scratch);
+                matched = true;
+                for (keel::usize k = 0u; k < va.numel(); ++k) {
+                    if (da[k] != db[k]) {
+                        matched = false;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    R[I.a].setLogicalFast(matched);
+}
+
+bool VM::execFuseEwise(const Instruction &I, Value *R)
+{
+    if (!engine_.fusionEnabled())
+        return false;
+    const FusionRule &rule = engine_.fusionRules()[keel::as<keel::usize>(I.d)];
+    Value fout;
+    bool canHint = R[I.a].hasHeap() && R[I.a].heapRefCount() == 1;
+    for (keel::usize k = 0; k < keel::as<keel::usize>(I.c) && canHint; ++k) {
+        if (&R[I.b + k] == &R[I.a]
+            || (R[I.b + k].hasHeap() && R[I.b + k].rawData() == R[I.a].rawData()))
+            canHint = false;
+    }
+    if (canHint)
+        fout = keel::move(R[I.a]);
+    if (rule.execute(&R[I.b], I.c, fout, engine_.mr_)) {
+        engine_.noteFusionHit();
+        R[I.a] = keel::move(fout);
+        return true;
+    }
+    if (canHint && fout.hasHeap())
+        R[I.a] = keel::move(fout);
+    return false;
+}
+
+bool VM::execForInit(const Instruction &I, Value *R)
+{
+    ForState fs;
+    fs.index = 0;
+    if (R[I.b].isDoubleScalar()) {
+        fs.range = R[I.b];
+        fs.count = 1;
+        fs.rows = 0;
+        fs.data = nullptr;
+        fs.rangeType = ValueType::DOUBLE;
+    } else if (R[I.b].isEmpty()) {
+        fs.count = 0;
+    } else {
+        fs.range = R[I.b];
+        fs.rangeType = fs.range.type();
+        const auto &dims = fs.range.dims();
+        fs.rows = dims.rows();
+        fs.count = (fs.rows > 0) ? (dims.numel() / fs.rows) : 0;
+        if (fs.rangeType == ValueType::DOUBLE)
+            fs.data = fs.range.doubleData();
+    }
+    if (fs.count == 0) {
+        R[I.a] = Value::matrix(0, 0, ValueType::DOUBLE, engine_.mr_);
+        return true;
+    }
+    forStack_.push_back(keel::move(fs));
+    forSetVar(R[I.a], forStack_.back());
+    return false;
+}
+
+bool VM::execRowGet(const Instruction &I, Value *R, CallFrame &frame, const Instruction *ip)
+{
+    const Value &mv = R[I.b];
+    if (mv.isHeapDouble() && mv.heapDims().ndim() <= 2 && R[I.c].isDoubleScalar()) {
+        const auto &hd = mv.heapDims();
+        const keel::usize rows = hd.rows();
+        const keel::usize cols = hd.cols();
+        const keel::usize r = Value::checkedScalarIndex(R[I.c].scalarVal());
+        if (r >= rows)
+            throw numkit::Error("Index exceeds array dimensions");
+        if (cols == 1) {
+            R[I.a].setScalarFast(mv.doubleDataFast()[r]);
+            return false;
+        }
+        if (cols == 0) {
+            R[I.a] = Value::matrixUninit(1, 0, ValueType::DOUBLE, engine_.mr_);
+            return false;
+        }
+        auto copyRow = [&](keel::f64 *out) {
+            const keel::f64 *sr = mv.doubleDataFast() + r;
+            for (keel::usize c = 0; c < cols; ++c)
+                out[c] = sr[c * rows];
+        };
+        Value &dstVal = R[I.a];
+        if (dstVal.isHeapDouble() && dstVal.heapRefCount() == 1
+            && dstVal.heapDims().ndim() == 2
+            && dstVal.heapDims().rows() == 1
+            && dstVal.heapDims().cols() == cols
+            && dstVal.doubleDataFast() != mv.doubleDataFast()) {
+            copyRow(dstVal.doubleDataMutFast());
+            return false;
+        }
+        Value res = Value::matrixUninit(1, cols, ValueType::DOUBLE, engine_.mr_);
+        copyRow(res.doubleDataMutFast());
+        R[I.a] = keel::move(res);
+        return false;
+    }
+    return execRowGetSlow(I, R, frame, ip);
+}
+
+bool VM::execColGet(const Instruction &I, Value *R, CallFrame &frame, const Instruction *ip)
+{
+    const Value &mv = R[I.b];
+    if (mv.isHeapDouble() && mv.heapDims().ndim() <= 2 && R[I.c].isDoubleScalar()) {
+        const auto &hd = mv.heapDims();
+        const keel::usize rows = hd.rows();
+        const keel::usize cols = hd.cols();
+        const keel::usize col = Value::checkedScalarIndex(R[I.c].scalarVal());
+        if (col >= cols)
+            throw numkit::Error("Index exceeds array dimensions");
+        if (rows == 1) {
+            R[I.a].setScalarFast(mv.doubleDataFast()[col]);
+            return false;
+        }
+        if (rows == 0) {
+            R[I.a] = Value::matrixUninit(0, 1, ValueType::DOUBLE, engine_.mr_);
+            return false;
+        }
+        Value &dstVal = R[I.a];
+        if (rows < 512u && dstVal.isHeapDouble() && dstVal.heapRefCount() == 1
+            && dstVal.heapDims().ndim() == 2
+            && dstVal.heapDims().rows() == rows
+            && dstVal.heapDims().cols() == 1
+            && dstVal.doubleDataFast() != mv.doubleDataFast()) {
+            keel::mem_copy(dstVal.doubleDataMutFast(),
+                           mv.doubleDataFast() + col * rows,
+                           rows * sizeof(keel::f64));
+            return false;
+        }
+        R[I.a] = mv.makeSliceView(Dims(rows, 1u), col * rows, engine_.mr_);
+        return false;
+    }
+    return execColGetSlow(I, R, frame, ip);
+}
+
+bool VM::execIndexSet2D(const Instruction &I, Value *R, CallFrame &frame, const Instruction *ip)
+{
+    const Value &ri = R[I.b];
+    const Value &ci = R[I.c];
+    const Value &val = R[I.e];
+    if (ri.isDoubleScalar() && ci.isDoubleScalar()
+        && val.isDoubleScalar() && R[I.a].isHeapDouble()
+        && R[I.a].heapDims().ndim() <= 2) {
+        keel::usize r = Value::checkedScalarIndex(ri.scalarVal());
+        keel::usize c = Value::checkedScalarIndex(ci.scalarVal());
+        const auto &d = R[I.a].heapDims();
+        if (r < d.rows() && c < d.cols()) {
+            R[I.a].doubleDataMutFast()[d.sub2ind(r, c)] = val.scalarVal();
+            return false;
+        }
+        keel::usize newR = keel::max(d.rows(), r + 1);
+        keel::usize newC = keel::max(d.cols(), c + 1);
+        R[I.a].resize(newR, newC, engine_.mr_);
+        R[I.a].doubleDataMutFast()[R[I.a].heapDims().sub2ind(r, c)] = val.scalarVal();
+        return false;
+    }
+    return execIndexSet2DSlow(I, R, frame, ip);
+}
+
+bool VM::execRowSet(const Instruction &I, Value *R, CallFrame &frame, const Instruction *ip)
+{
+    if (R[I.a].isHeapDouble() && R[I.a].heapDims().ndim() <= 2
+        && R[I.b].isDoubleScalar()) {
+        const keel::usize r = Value::checkedScalarIndex(R[I.b].scalarVal());
+        const auto &d = R[I.a].heapDims();
+        const keel::usize rows = d.rows();
+        const keel::usize cols = d.cols();
+        if (r < rows && cols > 0) {
+            if (R[I.c].isDoubleScalar()) {
+                const keel::f64 sv = R[I.c].scalarVal();
+                keel::f64 *dst = R[I.a].doubleDataMutFast() + r;
+                for (keel::usize c = 0; c < cols; ++c)
+                    dst[c * rows] = sv;
+                return false;
+            }
+            if (I.a != I.c && R[I.c].isHeapDouble() && R[I.c].heapDims().numel() == cols) {
+                keel::f64 *dst = R[I.a].doubleDataMutFast() + r;
+                const keel::f64 *src = R[I.c].doubleDataFast();
+                for (keel::usize c = 0; c < cols; ++c)
+                    dst[c * rows] = src[c];
+                return false;
+            }
+        }
+    }
+    Value colonVal = Value::fromString(":", engine_.mr_);
+    return execIndexSet2DValues(I.a, R[I.b], colonVal, R[I.c], R, frame, ip);
+}
+
+bool VM::execColSet(const Instruction &I, Value *R, CallFrame &frame, const Instruction *ip)
+{
+    if (R[I.a].isHeapDouble() && R[I.a].heapDims().ndim() <= 2
+        && R[I.b].isDoubleScalar()) {
+        const keel::usize col = Value::checkedScalarIndex(R[I.b].scalarVal());
+        const auto &d = R[I.a].heapDims();
+        const keel::usize rows = d.rows();
+        const keel::usize cols = d.cols();
+        if (col < cols && rows > 0) {
+            if (R[I.c].isDoubleScalar()) {
+                keel::fill_n(R[I.a].doubleDataMutFast() + col * rows,
+                             rows, R[I.c].scalarVal());
+                return false;
+            }
+            if (I.a != I.c && R[I.c].isHeapDouble() && R[I.c].heapDims().numel() == rows) {
+                keel::mem_copy(R[I.a].doubleDataMutFast() + col * rows,
+                               R[I.c].doubleDataFast(),
+                               rows * sizeof(keel::f64));
+                return false;
+            }
+        }
+    }
+    Value colonVal = Value::fromString(":", engine_.mr_);
+    return execIndexSet2DValues(I.a, colonVal, R[I.b], R[I.c], R, frame, ip);
+}
+
+void VM::execRetMulti(const Instruction &I, Value *R)
+{
+    keel::u16 base = I.a, count = I.b;
+    returnBuf_.clear();
+    returnBuf_.reserve(count);
+    for (keel::u16 i = 0; i < count; ++i)
+        returnBuf_.push_back(R[base + i]);
+    popCallFrame(count > 0 ? Value(returnBuf_[0]) : Value());
+}
+
+void VM::execRetVarargout(const Instruction &I, Value *R)
+{
+    keel::u16 fixedBase = I.a, numFixed = I.b, vaReg = I.c;
+    returnBuf_.clear();
+    const Value &va = R[vaReg];
+    const keel::usize n = va.isCell() ? va.numel() : 0;
+    returnBuf_.reserve(numFixed + n);
+    for (keel::u16 i = 0; i < numFixed; ++i)
+        returnBuf_.push_back(R[fixedBase + i]);
+    if (va.isCell()) {
+        for (keel::usize i = 0; i < n; ++i)
+            returnBuf_.push_back(va.cellAt(i));
+    }
+    popCallFrame(!returnBuf_.empty() ? Value(returnBuf_[0]) : Value());
+}
+
+VM::DispatchStep VM::execColdOpcode(const Instruction &I, const Instruction *&ip,
+                                    Value *&R, CallFrame &frame, const BytecodeChunk &chunk,
+                                    keel::Array<CallCacheEntry> &resolvedFuncs)
+{
+    switch (I.op) {
+    // ── Colon ────────────────────────────────────────────
+    case OpCode::COLON:
+    case OpCode::COLON3:
+        execColonOp(I, R);
+        return DispatchStep::Next;
+
+    // ── Array construction ───────────────────────────────
+    case OpCode::HORZCAT:
+    case OpCode::HORZCAT_APPEND:
+    case OpCode::VERTCAT:
+    case OpCode::VERTCAT_APPEND:
+    case OpCode::HORZCAT_APPEND_CSL:
+    case OpCode::HORZCAT_APPEND_FLATTEN:
+        execCatOp(I, R, chunk);
+        return DispatchStep::Next;
+
+    case OpCode::SLICE2D_BINOP_SET:
+        if (execSlice2DBinOpSet(I, R)) {
+            ip += keel::as<keel::i32>(I.e) + 1;
+            return DispatchStep::Continue;
+        }
+        return DispatchStep::Next;
+
+    // ── ND array/cell indexing (3D+) ─────────────────────
+    case OpCode::INDEX_GET_ND:
+        return execIndexGetND(I, R, frame, ip) ? DispatchStep::EnterFrame : DispatchStep::Next;
+    case OpCode::INDEX_SET_ND:
+        return execIndexSetND(I, R, frame, ip) ? DispatchStep::EnterFrame : DispatchStep::Next;
+
+    // ── Index delete (v(idx) = []) ──────────────────────
+    case OpCode::INDEX_DELETE:
+    case OpCode::INDEX_DELETE_2D:
+    case OpCode::INDEX_DELETE_ND:
+        execIndexDeleteOp(I, R);
+        return DispatchStep::Next;
+
+    // ── Struct field access ──────────────────────────────
+    case OpCode::FIELD_GET:
+        return execFieldGet(I.a, I.b, chunk.strings[I.d], R, frame, ip)
+                   ? DispatchStep::EnterFrame
+                   : DispatchStep::Next;
+    case OpCode::FIELD_GET_OR_CREATE:
+        execFieldGetOrCreate(I.a, I.b, chunk.strings[I.d], R);
+        return DispatchStep::Next;
+    case OpCode::FIELD_SET:
+        return execFieldSet(I.a, I.b, chunk.strings[I.d], R, frame, ip)
+                   ? DispatchStep::EnterFrame
+                   : DispatchStep::Next;
+    case OpCode::FIELD_GET_DYN:
+        return execFieldGet(I.a, I.b, R[I.c].asStringRef(), R, frame, ip)
+                   ? DispatchStep::EnterFrame
+                   : DispatchStep::Next;
+    case OpCode::FIELD_GET_OR_CREATE_DYN:
+        execFieldGetOrCreate(I.a, I.b, R[I.c].asStringRef(), R);
+        return DispatchStep::Next;
+    case OpCode::FIELD_SET_DYN:
+        return execFieldSet(I.a, I.c, R[I.b].asStringRef(), R, frame, ip)
+                   ? DispatchStep::EnterFrame
+                   : DispatchStep::Next;
+
+    // ── Struct-element, lval-unshare & closure/upvalue ops ─
+    case OpCode::STRUCT_ELEM_FIELD_SET:
+    case OpCode::STRUCT_ELEM_GET_OR_CREATE:
+    case OpCode::STRUCT_ELEM_SET:
+    case OpCode::LVAL_UNSHARE_FIELD:
+    case OpCode::LVAL_UNSHARE_CELL:
+    case OpCode::CLOSURE_MAKE:
+    case OpCode::UPVAL_NEW:
+    case OpCode::UPVAL_LOAD:
+    case OpCode::UPVAL_STORE:
+        execStructAndUpvalOp(I, R, frame, chunk);
+        return DispatchStep::Next;
+    case OpCode::CELL_LITERAL:
+    case OpCode::CELL_APPEND_FLATTEN:
+    case OpCode::CELL_GET:
+    case OpCode::CELL_GET_OR_CREATE:
+    case OpCode::CELL_GET_2D:
+    case OpCode::CELL_GET_MULTI:
+    case OpCode::CELL_GET_MULTI_2D:
+    case OpCode::CELL_SET:
+    case OpCode::CELL_SET_2D:
+    case OpCode::CELL_GET_ND:
+    case OpCode::CELL_SET_ND:
+        execCellOp(I, R, frame);
+        return DispatchStep::Next;
+
+    // ── General / indirect / OOP calls ───────────────────
+    case OpCode::CALL_TRANSPOSED_TRY:
+        if (execCallTransposedTry(I, R, frame, resolvedFuncs)) {
+            ip += keel::as<keel::i32>(I.f) + 1;
+            return DispatchStep::Continue;
+        }
+        return DispatchStep::Next;
+    case OpCode::CALL_FLATTEN: {
+        frame.ip = ip;
+        SplatArgs splat = splatCallArgs(R, I.b, I.c);
+        return execCallNamedSingleSpan(I.a, I.d, I.e, splat.data(), splat.size(),
+                                       R, frame, ip, resolvedFuncs)
+                   ? DispatchStep::EnterFrame
+                   : DispatchStep::Next;
+    }
+    case OpCode::CALL_MULTI:
+    case OpCode::CALL_FLATTEN_MULTI: {
+        frame.ip = ip;
+        SplatArgs splat = splatCallArgs(R, I.b, I.c);
+        return execCallNamedMultiSpan(I.a, I.d, I.e, splat.data(), splat.size(),
+                                      R, frame, ip, resolvedFuncs)
+                   ? DispatchStep::EnterFrame
+                   : DispatchStep::Next;
+    }
+    case OpCode::CALL_METHOD:
+        frame.ip = ip;
+        return execCallMethod(I, R, frame, ip) ? DispatchStep::EnterFrame : DispatchStep::Next;
+    case OpCode::CALL_METHOD_MULTI:
+        frame.ip = ip;
+        return execCallMethodMulti(I, R, frame, ip) ? DispatchStep::EnterFrame : DispatchStep::Next;
+    case OpCode::CALL_SUPER_CTOR:
+        frame.ip = ip;
+        execCallSuperCtor(I, R, chunk);
+        return DispatchStep::Next;
+    case OpCode::CALL_SUPER_METHOD:
+        frame.ip = ip;
+        execCallSuperMethod(I, R, chunk);
+        return DispatchStep::Next;
+    case OpCode::CALL_INDIRECT:
+        frame.ip = ip;
+        return execCallIndirect(I, R, frame, ip) ? DispatchStep::EnterFrame : DispatchStep::Next;
+    case OpCode::CALL_INDIRECT_MULTI:
+        frame.ip = ip;
+        return execCallIndirectMulti(I, R, frame, ip) ? DispatchStep::EnterFrame : DispatchStep::Next;
+    case OpCode::CALL_INDIRECT_FLATTEN:
+        frame.ip = ip;
+        return execCallIndirectFlatten(I, R, frame, ip) ? DispatchStep::EnterFrame : DispatchStep::Next;
+
+    // ── Display & workspace ops ──────────────────────────
+    case OpCode::DISPLAY:
+        execDisplay(I, R, chunk);
+        return DispatchStep::Next;
+    case OpCode::ASSERT_DEF:
+        if (I.c == 0 && !R[I.a].isUnset() && !R[I.a].isDeleted())
+            return DispatchStep::Next;
+        return execAssertDef(I, R, frame, ip, chunk) ? DispatchStep::EnterFrame : DispatchStep::Next;
+    case OpCode::CLEAR_VAR:
+        R[I.a] = Value::deleted();
+        return DispatchStep::Next;
+    case OpCode::CLEAR_DYN:
+        execClearDyn(I, R, frame, chunk);
+        return DispatchStep::Next;
+    case OpCode::EXIST_VAR:
+        execExistVar(I, R, frame, chunk);
+        return DispatchStep::Next;
+    case OpCode::WHO:
+        execWho(I, R, chunk);
+        return DispatchStep::Next;
+    case OpCode::WHOS:
+        execWhos(I, R, chunk);
+        return DispatchStep::Next;
+
+    // ── Try/catch & throw ────────────────────────────────
+    case OpCode::TRY_BEGIN: {
+        TryHandler th;
+        th.catchIp = ip + I.d;
+        th.exReg = I.a;
+        th.forStackSize = forStack_.size();
+        th.frameIndex = frames_.size() - 1;
+        tryStack_.push_back(th);
+        return DispatchStep::Next;
+    }
+    case OpCode::TRY_END:
+        if (!tryStack_.empty())
+            tryStack_.pop_back();
+        return DispatchStep::Next;
+    case OpCode::THROW:
+        execThrowOp(I, R);
+
+    default:
+        throw numkit::Error(
+            keel::format("VM: unimplemented opcode {}", (keel::i32) I.op).c_str());
+    }
+}
+
+} // namespace numkit

@@ -6,6 +6,7 @@
 #include <keel/memory.h>
 #include <keel/ref.h>
 #include <keel/string.h>
+#include "engine/engine_internal.hpp"
 #include "lang/lang_internal.hpp"
 #include <numkit/value/text_format.hpp>
 #include <numkit/core/engine.hpp>
@@ -174,7 +175,7 @@ void restoreExceptionStack(const Value &me, CallContext &ctx)
         frames.push_back(keel::move(fr));
     }
     if (!frames.empty())
-        coreEngine(ctx).setLastErrorStack(keel::move(frames));
+        EngineAccess::setLastErrorStack(coreEngine(ctx), keel::move(frames));
 }
 
 void rt_error(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value>, CallContext &ctx)

@@ -17,6 +17,7 @@
 #include <numkit/value/fn_handle.hpp>
 #include <numkit/value/value.hpp>
 #include "engine/callback_builtin.hpp"
+#include "engine/engine_internal.hpp"
 #include "lang/handlefn_helpers.hpp"
 #include "lang/lang_internal.hpp"
 #include "vm/vm.hpp"
@@ -690,9 +691,9 @@ void registerHigherOrderBuiltins(Engine &engine)
     engine.registerFunction("arrayfun",  &detail::rt_arrayfun);
     engine.registerFunction("structfun", &detail::rt_structfun);
 
-    engine.registerCallbackBuiltin("cellfun",   keel::make_arc<detail::CellfunCallbackBuiltin>());
-    engine.registerCallbackBuiltin("arrayfun",  keel::make_arc<detail::ArrayfunCallbackBuiltin>());
-    engine.registerCallbackBuiltin("structfun", keel::make_arc<detail::StructfunCallbackBuiltin>());
+    EngineAccess::registerCallbackBuiltin(engine, "cellfun",   keel::make_arc<detail::CellfunCallbackBuiltin>());
+    EngineAccess::registerCallbackBuiltin(engine, "arrayfun",  keel::make_arc<detail::ArrayfunCallbackBuiltin>());
+    EngineAccess::registerCallbackBuiltin(engine, "structfun", keel::make_arc<detail::StructfunCallbackBuiltin>());
 }
 
 } // namespace numkit::lang

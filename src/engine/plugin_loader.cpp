@@ -427,7 +427,7 @@ bool PluginLoader::loadModule(keel::StringRef pathInput, keel::StringRef targetN
             }
 
             // Pin valid plugin shared libraries for the process lifetime so
-            // NativePayload / std::function vtables inside Values outliving an
+            // NativePayload / callback vtables inside Values outliving an
             // Engine or shared across Engines can never dangle.
             reg.pinnedHandles.push_back(lib.release());
             reg.loadedInitFns.put(normPath.clone(), initFn);

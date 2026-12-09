@@ -8,6 +8,7 @@
 #include <keel/smart_ptr.h>
 #include <keel/string.h>
 #include <numkit/core/engine.hpp>
+#include "engine/engine_internal.hpp"
 #include "vm/vm.hpp"
 #include "vm/vm_internal.hpp"
 
@@ -35,7 +36,7 @@ void exportChunkGlobalsAndPersistents(Engine &engine, Environment &globalsEnv,
         }
     }
     if (!isTopLevel && !chunk.persistentNames.empty()) {
-        auto &bucket = engine.persistentBucket(chunk.name);
+        auto &bucket = EngineAccess::persistentBucket(engine, chunk.name);
         for (const auto &pname : chunk.persistentNames) {
             for (const auto &[vname, reg] : chunk.varMap) {
                 if (vname == pname && reg < nregs) {
@@ -69,7 +70,7 @@ void importChunkGlobalsAndPersistents(Engine &engine, Environment &globalsEnv,
         }
     }
     if (!isTopLevel && !chunk.persistentNames.empty()) {
-        auto &bucket = engine.persistentBucket(chunk.name);
+        auto &bucket = EngineAccess::persistentBucket(engine, chunk.name);
         for (const auto &pname : chunk.persistentNames) {
             for (const auto &[vname, reg] : chunk.varMap) {
                 if (vname == pname && reg < nregs) {

@@ -1,0 +1,461 @@
+// src/vm/vm_exec_struct.cpp
+// Extracted VM opcode execution helpers: struct/object element ops, closures/upvalues,
+// superclass calls, indirect flatten calls, dynamic var lookup/clear/exist, throw.
+#include <keel/array.h>
+#include <keel/core.h>
+#include <keel/format.h>
+#include <keel/optional.h>
+#include <keel/string.h>
+#include "vm/vm.hpp"
+#include <numkit/value/error.hpp>
+#include <numkit/core/engine.hpp>
+#include <numkit/value/index.hpp>
+#include "vm/vm_internal.hpp"
+
+namespace numkit {
+
+namespace {
+
+keel::usize parseStructCoords(const Value *regs, keel::i32 nargs, keel::usize *coords)
+{
+    if (nargs <= 0 || nargs > Dims::kMaxRank)
+        throw numkit::Error("Struct index rank exceeds maximum supported rank");
+    for (keel::i32 k = 0; k < nargs; ++k)
+        coords[k] = Value::checkedScalarIndex(regs[k].toScalar());
+    return 0;
+}
+
+keel::usize resolveObjectLinearIndex(const Value &obj, const keel::usize *coords, keel::i32 nargs)
+{
+    keel::usize linear = 0;
+    if (nargs == 1) {
+        linear = coords[0];
+    } else {
+        keel::usize stride = 1;
+        for (keel::i32 k = 0; k < nargs; ++k) {
+            linear += coords[k] * stride;
+            stride *= obj.dims().dim(k);
+        }
+    }
+    if (linear >= obj.objectCount())
+        throw numkit::Error("Index exceeds object array bounds");
+    return linear;
+}
+
+keel::usize ensureStructLinearIndex(Value &obj, const keel::usize *coords, keel::i32 nargs,
+                                    keel::Allocator *alloc)
+{
+    if (obj.isUnset() || obj.isEmpty())
+        obj = Value::structArray(0, 0, alloc);
+    if (!obj.isStruct())
+        throw numkit::Error("Indexed assignment on a non-struct value");
+    if (nargs == 1) {
+        obj.growStructArrayTo(coords[0], alloc);
+        return coords[0];
+    }
+    return obj.growStructArrayND(coords, nargs, alloc);
+}
+
+} // namespace
+
+void VM::execStructAndUpvalOp(const Instruction &I, Value *R,
+                              CallFrame &frame, const BytecodeChunk &chunk)
+{
+    switch (I.op) {
+    case OpCode::STRUCT_ELEM_FIELD_SET: {
+        // a=obj (struct or object array, in/out), b=idxReg, c=valReg, d=nameIdx
+        const keel::String &fname = chunk.strings[I.d];
+        keel::usize idx = Value::checkedScalarIndex(R[I.b].toScalar());
+        Value &obj = R[I.a];
+        if (obj.isObject()) {
+            engine_.objectElemPropSet(obj, idx, fname, R[I.c], currentCallEnv());
+            break;
+        }
+        obj.growStructArrayTo(idx, engine_.allocator());
+        obj.setField(idx, fname, R[I.c]);  // BUG #15
+        break;
+    }
+    case OpCode::STRUCT_ELEM_GET_OR_CREATE: {
+        // a=dst, b=obj (in/out), c=base, e=nargs — d(i...) as a 1x1
+        // struct or object element (compound-lvalue container).
+        Value &obj = R[I.b];
+        const keel::i32 nargs = I.e;
+        keel::usize coords[Dims::kMaxRank];
+        parseStructCoords(&R[I.c], nargs, coords);
+        if (obj.isObject()) {
+            keel::usize linear = resolveObjectLinearIndex(obj, coords, nargs);
+            R[I.a] = obj.objectSubArray(keel::ArrayRef<keel::usize>(&linear, 1), engine_.mr_);
+            break;
+        }
+        keel::usize linear = ensureStructLinearIndex(obj, coords, nargs, engine_.allocator());
+        R[I.a] = obj.elemAt(linear, engine_.mr_);  // 1x1 struct (empty if vacant)
+        break;
+    }
+    case OpCode::STRUCT_ELEM_SET: {
+        // a=obj (in/out), b=base, c=nargs, e=valReg — d(i...) = struct/object.
+        Value &obj = R[I.a];
+        const keel::i32 nargs = I.c;
+        keel::usize coords[Dims::kMaxRank];
+        parseStructCoords(&R[I.b], nargs, coords);
+        if (obj.isObject()) {
+            keel::usize linear = resolveObjectLinearIndex(obj, coords, nargs);
+            if (!obj.objectIsHandle())
+                obj.objectAssignLinear(keel::ArrayRef<keel::usize>(&linear, 1),
+                                       R[I.e], R[I.e], engine_.mr_);
+            break;
+        }
+        keel::usize linear = ensureStructLinearIndex(obj, coords, nargs, engine_.allocator());
+        const Value &val = R[I.e];
+        if (!val.isStruct())
+            throw numkit::Error("Cannot assign a non-struct to a struct-array element");
+        for (const auto &name : val.fieldNamesInOrder())
+            obj.setField(linear, name, val.field(name));  // BUG #15 order
+        break;
+    }
+    case OpCode::LVAL_UNSHARE_FIELD: {
+        // a=childReg, b=objReg, c=isDyn(0/1), d=nameIdx, e=nameReg
+        Value &obj = R[I.b];
+        if (obj.isStruct() && !obj.isStructArray() && obj.heapRefCount() == 1
+            && !R[I.a].isObject()) {
+            keel::String fname = (I.c == 0) ? chunk.strings[I.d].clone() : R[I.e].toString();
+            if (obj.hasField(fname)) {
+                obj.field(fname) = Value();
+                lvalDetaches_.push_back({frame.regBase + I.b, frame.regBase + I.a,
+                                         LvalDetach::Kind::Field, keel::move(fname), 0});
+            }
+        }
+        break;
+    }
+    case OpCode::LVAL_UNSHARE_CELL: {
+        // a=childReg, b=cellReg, c=idxBase, e=nargs
+        Value &cell = R[I.b];
+        if (cell.isCell() && cell.heapRefCount() == 1 && !R[I.a].isObject()) {
+            const keel::i32 nargs = I.e;
+            if (nargs > 0 && nargs <= Dims::kMaxRank) {
+                keel::usize linear = 0;
+                if (nargs == 1) {
+                    linear = Value::checkedScalarIndex(R[I.c].toScalar());
+                } else {
+                    const auto &d = cell.dims();
+                    keel::usize stride = 1;
+                    for (keel::i32 k = 0; k < nargs; ++k) {
+                        keel::usize ck = Value::checkedScalarIndex(R[I.c + k].toScalar());
+                        linear += ck * stride;
+                        stride *= d.dim(k);
+                    }
+                }
+                if (linear < cell.numel()) {
+                    cell.cellAt(linear) = Value();
+                    lvalDetaches_.push_back({frame.regBase + I.b, frame.regBase + I.a,
+                                             LvalDetach::Kind::Cell, {}, linear});
+                }
+            }
+        }
+        break;
+    }
+    case OpCode::CLOSURE_MAKE: {
+        keel::u16 base = I.b, count = I.c;
+        Value fh = R[base];
+        if (count > 1)
+            fh.setFuncHandleCaptures(&R[base + 1], count - 1);
+        R[I.a] = keel::move(fh);
+        break;
+    }
+    case OpCode::UPVAL_NEW: {
+        Value initVal = (I.b != kInvalidReg) ? R[I.b] : Value();
+        Value boxVal = makeUpvalueBox(keel::move(initVal), engine_.mr_);
+        if (!chunk.globalNames.empty() || !chunk.persistentNames.empty()) {
+            if (UpvaluePayload *box = asUpvalueBox(boxVal)) {
+                for (const auto &gname : chunk.globalNames) {
+                    const keel::u16 *uv = chunk.upvalueBoxRegs.get(gname);
+                    if (uv && *uv == I.a) {
+                        box->globalEnv = engine_.globalsEnv_;
+                        box->backingName = gname.clone();
+                        if (!box->value.isUnset() && !box->value.isDeleted())
+                            engine_.globalsEnv_->set(gname, box->value);
+                        break;
+                    }
+                }
+                if (!box->globalEnv) {
+                    for (const auto &pname : chunk.persistentNames) {
+                        const keel::u16 *uv = chunk.upvalueBoxRegs.get(pname);
+                        if (uv && *uv == I.a) {
+                            box->persistentBucket = engine_.persistentBucketPtr(chunk.name);
+                            box->backingName = pname.clone();
+                            if (!box->value.isUnset() && !box->value.isDeleted())
+                                box->persistentBucket->put(pname.clone(), box->value);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        R[I.a] = keel::move(boxVal);
+        break;
+    }
+    case OpCode::UPVAL_LOAD: {
+        UpvaluePayload *box = asUpvalueBox(R[I.b]);
+        Value v = box ? box->read() : Value();
+        if (I.c == 0 && (v.isUnset() || v.isDeleted())) {
+            throw numkit::Error(
+                keel::format("Undefined function or variable '{}'", chunk.strings[I.d])
+                    .c_str());
+        }
+        R[I.a] = keel::move(v);
+        break;
+    }
+    case OpCode::UPVAL_STORE: {
+        if (UpvaluePayload *box = asUpvalueBox(R[I.a]))
+            box->write(R[I.b]);
+        break;
+    }
+    default:
+        break;
+    }
+}
+
+void VM::execCallSuperCtor(const Instruction &I, Value *R, const BytecodeChunk &chunk)
+{
+    // obj = obj@Base(args): a=dst, b=objReg(seed), c=argBase,
+    // d=baseNameIdx, e=nargs.
+    const keel::String &base = chunk.strings[I.d];
+    SplatArgs splat = splatCallArgs(R, I.c, I.e);
+    const Value *argPtr = splat.data();
+    keel::usize argN = splat.size();
+    R[I.a] = engine_.superConstruct(base, R[I.b],
+                                    keel::ArrayRef<Value>(argPtr, argN));
+}
+
+void VM::execCallSuperMethod(const Instruction &I, Value *R, const BytecodeChunk &chunk)
+{
+    // [outs] = method@Base(obj, args): a=outBase, b=argBase
+    // (obj at [0]), c=nargs, d=idx of "Base>method", e=nout.
+    // The receiver at [0] is an object (never a CSL), so the
+    // splat below can only expand the trailing args
+    // (bugs/closed/core/super-call-no-csl-splat).
+    const keel::String &qual = chunk.strings[I.d];
+    keel::usize gt = qual.find('>');
+    keel::StringRef base = qual.substr(0, gt);
+    keel::StringRef method = (gt == keel::kInvalidIndex) ? keel::StringRef{} : qual.substr(gt + 1);
+    keel::u16 outBase = I.a, argBase = I.b, nout = I.e;
+    SplatArgs splat = splatCallArgs(R, argBase, I.c);
+    const Value *argPtr = splat.data();
+    keel::usize argN = splat.size();
+    auto results = engine_.superMethod(
+        base, method, keel::ArrayRef<Value>(argPtr, argN),
+        keel::max<keel::usize>(nout, 1));
+    for (keel::u16 i = 0; i < nout; ++i)
+        R[outBase + i] = (i < results.size()) ? keel::move(results[i]) : Value();
+}
+
+bool VM::execCallIndirectFlatten(const Instruction &I, Value *R,
+                                 CallFrame &frame, const Instruction *ip)
+{
+    // f(c{:}) with a variable callee: flatten any CSL arg,
+    // then the CALL_INDIRECT(_MULTI) dispatch over the
+    // flattened span (bugs/closed/lang/handle-call-csl-splat).
+    const keel::u16 fhReg = I.b, fargBase = I.c, fna = I.d;
+    const keel::u16 fnout = I.e;
+    bool anyCsl = false;
+    for (keel::u16 i = 0; i < fna; ++i)
+        if (R[fargBase + i].isCsl()) { anyCsl = true; break; }
+    if (!anyCsl && fnout <= 1) {
+        return execCallIndirectSpan(R[fhReg], I.a,
+                                    fna ? &R[fargBase] : nullptr, fna,
+                                    R, frame, ip);
+    }
+    if (!anyCsl) {
+        return execCallIndirectMulti(I, R, frame, ip);
+    }
+    SplatArgs splat = splatCallArgs(R, fargBase, fna);
+    const Value *ABf = splat.data();
+    keel::usize nflat = splat.size();
+    if (fnout <= 1) {
+        return execCallIndirectSpan(R[fhReg], I.a, ABf, nflat, R, frame, ip);
+    }
+    // Multi-output flattened handle call: resolve + push a
+    // MULTI frame over the flattened args (captures appended).
+    if (!R[fhReg].isFuncHandle()) {
+        throw numkit::Error(
+            "VM: multi-output call of a value that is not a "
+            "function handle");
+    }
+    return dispatchFuncHandle_(R[fhReg], ABf, nflat, I.a, fnout,
+                               /*isMulti=*/true, R, frame, ip);
+}
+
+bool VM::execAssertDef(const Instruction &I, Value *&R, CallFrame &frame,
+                       const Instruction *ip, const BytecodeChunk &chunk)
+{
+    const keel::String &nn = chunk.strings[I.d];
+    if (!inReentrantEval_ && (nn == "nargin" || nn == "nargout"))
+        throw numkit::Error(
+            "You can only call nargin/nargout from within a function.");
+    // When I.c == 0, R[I.a] may be deleted (explicitly cleared in this frame):
+    // ASSERT_DEF for cleared vars still falls back to functions below.
+    if (auto dynVal = lookupDynamicVar(chunk, frame, /*R=*/nullptr, nn, /*checkParentFunc=*/true)) {
+        R[I.a] = keel::move(*dynVal);
+        return false;
+    }
+    const keel::usize nout = I.e;
+    auto resolved = engine_.resolveCallable(nn, currentCallEnv(),
+                                            chunk.fileSubfuncs.get());
+    if (resolved.kind == Engine::ResolvedCallable::Kind::UserFunc) {
+        const BytecodeChunk *found = findCompiledFunc(resolved.userFunc->name);
+        if (!found)
+            found = engine_.ensureClassMethodChunk(*resolved.userFunc);
+        frame.ip = ip + 1;
+        pushCallFrame(*found, nullptr, 0, I.a, nout);
+        return true;
+    }
+    if (resolved.kind == Engine::ResolvedCallable::Kind::External) {
+        Value ob[1];
+        keel::MutArrayRef<Value> os(ob, 1);
+        CallContext ctx{&engine_, currentCallEnv()};
+        (*resolved.extFunc)(keel::ArrayRef<Value>(nullptr, 0), nout, os, ctx);
+        R = frames_.back().R;
+        R[I.a] = keel::move(ob[0]);
+        return false;
+    }
+    if (resolved.kind == Engine::ResolvedCallable::Kind::ClassCtor) {
+        CallContext ctx{&engine_, currentCallEnv()};
+        R[I.a] = engine_.constructChecked(resolved.builtinClass,
+                                          keel::ArrayRef<Value>(nullptr, 0), ctx);
+        R = frames_.back().R;
+        return false;
+    }
+    throw numkit::Error(
+        keel::format("Undefined function or variable '{}'", nn).c_str());
+}
+
+void VM::execClearDyn(const Instruction &I, Value *R,
+                      CallFrame &frame, const BytecodeChunk &chunk)
+{
+    auto clearOneVar = [&](keel::StringRef varName) {
+        for (const auto &[vn, reg] : chunk.varMap) {
+            if (vn == varName && reg < chunk.numRegisters) {
+                writeChunkVar(chunk, R, chunk.numRegisters, vn, reg, Value::deleted());
+                break;
+            }
+        }
+        if (frame.dynVars)
+            frame.dynVars->remove(varName);
+        if (frame.env)
+            frame.env->remove(varName);
+    };
+    if (R[I.a].isCsl()) {
+        const keel::usize n = R[I.a].cslCount();
+        if (n == 0 && I.b <= 1) {
+            for (const auto &[vn, reg] : chunk.varMap) {
+                if (reg < chunk.numRegisters && engine_.isReservedName(vn) == 0)
+                    writeChunkVar(chunk, R, chunk.numRegisters, vn, reg, Value::deleted());
+            }
+            if (frame.dynVars)
+                frame.dynVars->clear();
+            if (frame.env)
+                frame.env->clearAll(/*keepImports=*/true);
+        } else {
+            for (keel::usize k = 0; k < n; ++k)
+                clearOneVar(R[I.a].cslAt(k).toString());
+        }
+        return;
+    }
+    clearOneVar(R[I.a].toString());
+}
+
+void VM::execExistVar(const Instruction &I, Value *R,
+                      CallFrame &frame, const BytecodeChunk &chunk)
+{
+    // a=dst, b=nameReg, c=filterReg (0 = no filter)
+    const keel::StringRef varName = R[I.b].asStringRef();
+    keel::StringRef filter;
+    if (I.c != 0 && !R[I.c].isEmpty())
+        filter = R[I.c].asStringRef();
+
+    keel::f64 code = 0;
+
+    auto hasLocalVar = [&]() -> bool {
+        for (const auto &[vn, reg] : chunk.varMap) {
+            if (vn == varName && reg < chunk.numRegisters) {
+                Value rv = readChunkVar(chunk, R, chunk.numRegisters, vn, reg);
+                if (!rv.isUnset() && !rv.isDeleted())
+                    return true;
+                if (rv.isDeleted())
+                    return false;
+                break;
+            }
+        }
+        if (frame.dynVars) {
+            if (const Value *dv = frame.dynVars->get(varName);
+                dv && !dv->isUnset() && !dv->isDeleted())
+                return true;
+        }
+        if (frame.env) {
+            if (const Value *lv = frame.env->getLocal(varName);
+                lv && !lv->isUnset() && !lv->isDeleted())
+                return true;
+        }
+        return false;
+    };
+
+    auto delegateToExternal = [&]() -> bool {
+        const ExternalFunc *fn =
+            engine_.findExternal("exist", currentCallEnv());
+        if (!fn)
+            return false;
+        Value argv[2] = {Value::fromString(varName, engine_.mr_),
+                         Value::fromString(filter, engine_.mr_)};
+        keel::ArrayRef<Value> as(argv, filter.empty() ? 1u : 2u);
+        Value ob[1];
+        CallContext ctx{&engine_, currentCallEnv()};
+        (*fn)(as, 1, keel::MutArrayRef<Value>(ob, 1), ctx);
+        if (ob[0].isScalar())
+            code = ob[0].toScalar();
+        return true;
+    };
+
+    if (filter.empty()) {
+        if (hasLocalVar())
+            code = 1;
+        else if (engine_.findClass(varName) != nullptr)
+            code = 8;
+        else if (engine_.hasFunction(varName))
+            code = 5;
+        if (code == 0)
+            delegateToExternal();
+    } else if (filter == "var") {
+        if (hasLocalVar())
+            code = 1;
+    } else if (filter == "builtin") {
+        if (engine_.hasExternalFunction(varName))
+            code = 5;
+    } else if (filter == "class") {
+        if (engine_.findClass(varName) != nullptr)
+            code = 8;
+        else
+            delegateToExternal();
+    } else if (filter == "file" || filter == "dir") {
+        delegateToExternal();
+    }
+
+    R[I.a] = Value::scalar(code, engine_.mr_);
+}
+
+[[noreturn]] void VM::execThrowOp(const Instruction &I, const Value *R)
+{
+    // a = register containing error message (string or struct)
+    if (R[I.a].isText())
+        throw Error(R[I.a].asStringRef());
+    if (R[I.a].isStruct()) {
+        const keel::StringRef msg = R[I.a].hasField("message")
+                                        ? R[I.a].field("message").asStringRef()
+                                        : keel::StringRef("User error");
+        const keel::StringRef id = R[I.a].hasField("identifier")
+                                       ? R[I.a].field("identifier").asStringRef()
+                                       : keel::StringRef{};
+        throw Error(msg, 0, 0, "", "", id);
+    }
+    throw Error("User error");
+}
+
+} // namespace numkit

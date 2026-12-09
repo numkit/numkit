@@ -9,7 +9,6 @@
 #include <numkit/core/ast.hpp>
 #include <numkit/value/error.hpp>
 #include <numkit/core/lexer.hpp>
-#include <initializer_list>
 
 namespace numkit {
 
@@ -27,7 +26,7 @@ private:
     static constexpr keel::usize MAX_NESTING_DEPTH = 200;
     // Statement ordinal within this unit (increments at every
     // parseStatement entry, nested blocks included). classdef is only
-    // legal as the very first statement — MATLAB rejects it anywhere
+    // legal as the very first statement — the reference engine rejects it anywhere
     // else with "Illegal use of reserved keyword" (parser_test:
     // ClassdefMidScriptRejected).
     keel::usize stmtOrdinal_ = 0;
@@ -75,7 +74,7 @@ private:
     void skipPastComments();
 
     // — Проверка терминаторов —
-    bool isTerminator(std::initializer_list<TokenType> terminators) const;
+    bool isTerminator(keel::ArrayRef<TokenType> terminators) const;
 
     // — Безопасный парсинг числа —
     static keel::f64 parseDouble(keel::StringRef text, keel::i32 line, keel::i32 col);
@@ -96,9 +95,9 @@ private:
     ASTNodePtr parseClassDef();
     ASTNodePtr parseTryCatch();
     ASTNodePtr parseGlobalPersistent();
-    ASTNodePtr parseBlock(std::initializer_list<TokenType> terminators);
+    ASTNodePtr parseBlock(keel::ArrayRef<TokenType> terminators);
 
-    // — Expressions (MATLAB precedence, low to high) —
+    // — Expressions (operator precedence, low to high) —
     ASTNodePtr parseExpression();
     ASTNodePtr parseShortCircuitOr();  // ||
     ASTNodePtr parseShortCircuitAnd(); // &&
@@ -119,7 +118,7 @@ private:
     ASTNodePtr parseCellLiteral();
     ASTNodePtr parseAnonFunc();
     // Reconstruct anonymous-function source from the token span [from, to)
-    // (for func2str). MATLAB-style: no inter-token whitespace, literals re-quoted.
+    // (for func2str). Normalized: no inter-token whitespace, literals re-quoted.
     keel::String reconstructAnonSource(keel::usize from, keel::usize to) const;
 
     // — Lookahead для function def —

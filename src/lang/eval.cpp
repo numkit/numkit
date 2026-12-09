@@ -16,6 +16,7 @@
 #include "lang/lang_internal.hpp"
 
 #include "engine/callback_builtin.hpp"
+#include "engine/engine_internal.hpp"
 #include "vm/vm.hpp"
 #include <numkit/core/engine.hpp>
 #include <numkit/value/value.hpp>
@@ -309,59 +310,6 @@ void rt_evalc(keel::ArrayRef<Value> args, keel::usize nargout,
         outs[1] = res;
 }
 
-void rt_vectorize(keel::ArrayRef<Value> args, keel::usize,
-                  keel::MutArrayRef<Value> outs, CallContext &ctx)
-{
-    if (args.empty())
-        throw numkit::Error("vectorize: not enough input arguments");
-    keel::String src;
-    if (args[0].isText()) {
-        src = args[0].toString();
-    } else if (args[0].isObject()) {
-        bool converted = false;
-        if (const BuiltinClass *cls = ctx.engine->findClass(args[0].objectClassName())) {
-            if (const ObjectMethod *m = cls->methods.get(keel::StringRef("char"))) {
-                Value selfCopy = args[0];
-                Value outChar;
-                keel::MutArrayRef<Value> outRef(&outChar, 1);
-                (*m)(selfCopy, keel::ArrayRef<Value>{}, 1, outRef, ctx);
-                if (outChar.isText()) {
-                    src = outChar.toString();
-                    converted = true;
-                }
-            } else if (cls->dispText) {
-                src = cls->dispText(args[0]);
-                converted = true;
-            }
-        }
-        if (!converted)
-            throw numkit::Error("vectorize: unsupported object input");
-    } else {
-        throw numkit::Error("vectorize: input must be a character vector, string, or symbolic expression");
-    }
-    keel::String out;
-    out.reserve(src.size() + 16);
-    bool inSingle = false;
-    bool inDouble = false;
-    for (keel::usize i = 0; i < src.size(); ++i) {
-        const char ch = src[i];
-        if (ch == '\'' && !inDouble) {
-            inSingle = !inSingle;
-            out.push_back(ch);
-        } else if (ch == '"' && !inSingle) {
-            inDouble = !inDouble;
-            out.push_back(ch);
-        } else if (!inSingle && !inDouble && (ch == '*' || ch == '/' || ch == '^')) {
-            if (out.empty() || out.back() != '.')
-                out.push_back('.');
-            out.push_back(ch);
-        } else {
-            out.push_back(ch);
-        }
-    }
-    outs[0] = Value::fromString(out.as_ref(), ctx.engine->allocator());
-}
-
 void rt_input(keel::ArrayRef<Value> args, keel::usize nargout,
               keel::MutArrayRef<Value> outs, CallContext &ctx)
 {
@@ -443,11 +391,10 @@ void registerEvalFamily(Engine &engine)
     engine.registerFunction("mfilename",           &rt_mfilename);
     engine.registerFunction("eval",                &rt_eval);
     engine.registerFunction("evalc",               &rt_evalc);
-    engine.registerFunction("vectorize",           &rt_vectorize);
     engine.registerFunction("input",               &rt_input);
     engine.registerFunction("evalin",              &rt_evalin);
     engine.registerFunction("feval",               &builtin_feval);
-    engine.registerCallbackBuiltin("feval",        keel::make_arc<FevalCallbackBuiltin>());
+    EngineAccess::registerCallbackBuiltin(engine, "feval", keel::make_arc<FevalCallbackBuiltin>());
     engine.registerFunction("__numkit_fwd_call__", &builtin_fwdCall);
     engine.registerFunction("str2num",             &builtin_str2num);
 }

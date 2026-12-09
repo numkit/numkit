@@ -2,7 +2,7 @@
 #include <keel/math.h>
 #include <keel/ref.h>
 #include <numkit/core/ast.hpp>
-#include <numkit/core/elem_regions.hpp>
+#include "reactive/elem_regions.hpp"
 
 
 namespace numkit {

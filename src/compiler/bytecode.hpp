@@ -24,8 +24,6 @@ enum class OpCode : keel::u8 {
     COLLAPSE,     // dst, src               R[dst] = collapseCsl(R[src])
     LOAD_END,     // dst, arrReg, dim       R[dst] = size(R[arrReg], dim)
     COLON_ALL,    // dst                    R[dst] = <colon-all marker>
-    LOAD_NARGIN,  // [reserved] compiler injects nargin via varMap instead
-    LOAD_NARGOUT, // [reserved] compiler injects nargout via varMap instead
 
     // ── Arithmetic ───────────────────────────────────────────
     ADD,   // dst, a, b              R[dst] = R[a] + R[b]
@@ -56,8 +54,6 @@ enum class OpCode : keel::u8 {
     OR,                // dst, a, b              R[dst] = R[a] | R[b]
     NOT,               // dst, src               R[dst] = ~R[src]
     TO_LOGICAL_SCALAR, // dst, src               R[dst] = logicalScalar(R[src]) (for && / ||)
-    AND_SC,            // [reserved] && short-circuit — compiler uses TO_LOGICAL_SCALAR + JMP_FALSE
-    OR_SC,             // [reserved] || short-circuit — compiler uses TO_LOGICAL_SCALAR + JMP_TRUE
 
     // ── Control flow ─────────────────────────────────────────
     JMP,       // offset(int16)          unconditional jump
@@ -312,75 +308,21 @@ struct Instruction
 
     static Instruction make_abcdef(OpCode op, keel::u16 a, keel::u16 b, keel::u16 c,
                                    keel::i32 d, keel::u16 e, keel::u16 f)
-    {
-        Instruction i;
-        i.op = op;
-        i.a = a;
-        i.b = b;
-        i.c = c;
-        i.d = d;
-        i.e = e;
-        i.f = f;
-        return i;
-    }
-
+    { Instruction i; i.op = op; i.a = a; i.b = b; i.c = c; i.d = d; i.e = e; i.f = f; return i; }
     static Instruction make_abcde(OpCode op, keel::u16 a, keel::u16 b, keel::u16 c, keel::i32 d, keel::u16 e)
-    {
-        Instruction i;
-        i.op = op;
-        i.a = a;
-        i.b = b;
-        i.c = c;
-        i.d = d;
-        i.e = e;
-        return i;
-    }
+    { Instruction i; i.op = op; i.a = a; i.b = b; i.c = c; i.d = d; i.e = e; return i; }
     static Instruction make_abc(OpCode op, keel::u16 a, keel::u16 b, keel::u16 c)
-    {
-        Instruction i;
-        i.op = op;
-        i.a = a;
-        i.b = b;
-        i.c = c;
-        return i;
-    }
+    { Instruction i; i.op = op; i.a = a; i.b = b; i.c = c; return i; }
     static Instruction make_abd(OpCode op, keel::u16 a, keel::u16 b, keel::i32 d)
-    {
-        Instruction i;
-        i.op = op;
-        i.a = a;
-        i.b = b;
-        i.d = d;
-        return i;
-    }
+    { Instruction i; i.op = op; i.a = a; i.b = b; i.d = d; return i; }
     static Instruction make_ad(OpCode op, keel::u16 a, keel::i32 d)
-    {
-        Instruction i;
-        i.op = op;
-        i.a = a;
-        i.d = d;
-        return i;
-    }
+    { Instruction i; i.op = op; i.a = a; i.d = d; return i; }
     static Instruction make_a(OpCode op, keel::u16 a)
-    {
-        Instruction i;
-        i.op = op;
-        i.a = a;
-        return i;
-    }
+    { Instruction i; i.op = op; i.a = a; return i; }
     static Instruction make_d(OpCode op, keel::i32 d)
-    {
-        Instruction i;
-        i.op = op;
-        i.d = d;
-        return i;
-    }
+    { Instruction i; i.op = op; i.d = d; return i; }
     static Instruction make_none(OpCode op)
-    {
-        Instruction i;
-        i.op = op;
-        return i;
-    }
+    { Instruction i; i.op = op; return i; }
 };
 
 static_assert(sizeof(Instruction) == 16, "Instruction must be 16 bytes");
@@ -399,10 +341,7 @@ struct VarRegEntry
     keel::String name;
     keel::u16 reg = 0;
 
-    VarRegEntry clone(keel::Allocator *alloc = nullptr) const
-    {
-        return VarRegEntry{name.clone(alloc), reg};
-    }
+    VarRegEntry clone(keel::Allocator *alloc = nullptr) const;
 };
 
 // ============================================================
@@ -497,42 +436,7 @@ struct BytecodeChunk
     // m-file functions and their subfunctions/anonymous closures.
     keel::Arc<keel::HashMap<keel::String, keel::String>> fileSubfuncs;
 
-    BytecodeChunk clone(keel::Allocator *alloc = nullptr) const
-    {
-        BytecodeChunk cp;
-        cp.code = code.clone(alloc);
-        cp.constants = constants.clone(alloc);
-        cp.strings = strings.clone(alloc);
-        cp.name = name.clone(alloc);
-        cp.parentFuncName = parentFuncName.clone(alloc);
-        cp.numRegisters = numRegisters;
-        cp.numParams = numParams;
-        cp.numReturns = numReturns;
-        cp.paramNames = paramNames.clone(alloc);
-        cp.returnNames = returnNames.clone(alloc);
-        cp.capturedRegisters = capturedRegisters.clone(alloc);
-        cp.varMap = varMap.clone(alloc);
-        cp.assignedVars = assignedVars.clone(alloc);
-        cp.globalNames = globalNames.clone(alloc);
-        cp.ownGlobalDecls = ownGlobalDecls.clone(alloc);
-        cp.persistentNames = persistentNames.clone(alloc);
-        cp.upvalueParamRegs = upvalueParamRegs.clone(alloc);
-        cp.upvalueBoxRegs = upvalueBoxRegs.clone(alloc);
-        cp.callSiteArgNames = callSiteArgNames.clone(alloc);
-        cp.sourceMap = sourceMap.clone(alloc);
-        cp.sourceCode = sourceCode;
-        cp.narginReg = narginReg;
-        cp.nargoutReg = nargoutReg;
-        cp.vararginReg = vararginReg;
-        cp.firstReturnReg = firstReturnReg;
-        cp.mayUseInputname = mayUseInputname;
-        cp.originKnown = originKnown;
-        cp.originFs = originFs.clone(alloc);
-        cp.originDir = originDir.clone(alloc);
-        cp.originFile = originFile.clone(alloc);
-        cp.fileSubfuncs = fileSubfuncs;
-        return cp;
-    }
+    BytecodeChunk clone(keel::Allocator *alloc = nullptr) const;
 };
 
 // ============================================================
@@ -542,30 +446,12 @@ struct BytecodeChunk
 enum class FastBuiltinId : keel::i8
 {
     None  = -1,
-    // 1-arg scalar fast path
-    Abs   = 0,
-    Floor = 1,
-    Ceil  = 2,
-    Round = 3,
-    Fix   = 4,
-    Sqrt  = 5,
-    Exp   = 6,
-    Log   = 7,
-    Log2  = 8,
-    Log10 = 9,
-    Sin   = 10,
-    Cos   = 11,
-    Tan   = 12,
-    Sign  = 13,
-    IsNan = 14,
-    IsInf = 15,
-    // 2-arg scalar fast path
-    Mod   = 20,
-    Rem   = 21,
-    Max   = 22,
-    Min   = 23,
-    Pow   = 24,
-    Atan2 = 25,
+    Abs   = 0,  Floor = 1,  Ceil  = 2,  Round = 3,
+    Fix   = 4,  Sqrt  = 5,  Exp   = 6,  Log   = 7,
+    Log2  = 8,  Log10 = 9,  Sin   = 10, Cos   = 11,
+    Tan   = 12, Sign  = 13, IsNan = 14, IsInf = 15,
+    Mod   = 20, Rem   = 21, Max   = 22, Min   = 23,
+    Pow   = 24, Atan2 = 25,
 };
 
 [[nodiscard]] constexpr bool isUnaryFastBuiltin(FastBuiltinId id) noexcept
@@ -575,34 +461,6 @@ enum class FastBuiltinId : keel::i8
         && v <= keel::to_underlying(FastBuiltinId::IsInf);
 }
 
-[[nodiscard]] constexpr const char *fastBuiltinName(FastBuiltinId id) noexcept
-{
-    switch (id) {
-    case FastBuiltinId::Abs:   return "abs";
-    case FastBuiltinId::Floor: return "floor";
-    case FastBuiltinId::Ceil:  return "ceil";
-    case FastBuiltinId::Round: return "round";
-    case FastBuiltinId::Fix:   return "fix";
-    case FastBuiltinId::Sqrt:  return "sqrt";
-    case FastBuiltinId::Exp:   return "exp";
-    case FastBuiltinId::Log:   return "log";
-    case FastBuiltinId::Log2:  return "log2";
-    case FastBuiltinId::Log10: return "log10";
-    case FastBuiltinId::Sin:   return "sin";
-    case FastBuiltinId::Cos:   return "cos";
-    case FastBuiltinId::Tan:   return "tan";
-    case FastBuiltinId::Sign:  return "sign";
-    case FastBuiltinId::IsNan: return "isnan";
-    case FastBuiltinId::IsInf: return "isinf";
-    case FastBuiltinId::Mod:   return "mod";
-    case FastBuiltinId::Rem:   return "rem";
-    case FastBuiltinId::Max:   return "max";
-    case FastBuiltinId::Min:   return "min";
-    case FastBuiltinId::Pow:   return "pow";
-    case FastBuiltinId::Atan2: return "atan2";
-    case FastBuiltinId::None:  return nullptr;
-    }
-    return nullptr;
-}
+[[nodiscard]] const char *fastBuiltinName(FastBuiltinId id) noexcept;
 
 } // namespace numkit

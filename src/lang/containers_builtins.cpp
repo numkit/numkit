@@ -10,6 +10,7 @@
 #include <keel/ref.h>
 #include <keel/string.h>
 
+#include <numkit/core/engine.hpp>
 #include <numkit/sys/bind.hpp>
 #include <numkit/sys/plugin.hpp>
 #include <numkit/value/argcheck.hpp>
@@ -66,7 +67,7 @@ void fnCelldisp(keel::ArrayRef<Value> args, keel::usize nargout, keel::MutArrayR
     for (keel::usize i = 0u; i < c.numel(); ++i) {
         if (ctx.engine) {
             ctx.engine->outputText(keel::format("{}{{{}}} =\n", name, i + 1u).as_ref());
-            keel::String disp = c.cellAt(i).formatDisplay("");
+            keel::String disp = c.cellAt(i).formatDisplay("", coreEngine(ctx).displayFormat());
             disp.push_back('\n');
             ctx.engine->outputText(disp.as_ref());
         }

@@ -1,6 +1,6 @@
 #include <keel/core.h>
 #include <keel/algo.h>
-#include <numkit/core/dependency_graph.hpp>
+#include "reactive/dependency_graph.hpp"
 
 
 namespace numkit {
@@ -270,7 +270,7 @@ StatementFacts factsFor(const ASTNode *s)
         // mutates shared FIGURE state invisible to variable facts.
         // Chain them through kFigureStateVar so a re-run plot re-runs
         // the decoration tail (equivalence on figure state; see hpp).
-        // IDENT covers MATLAB's no-parens call form (`figure;`, `clf;`)
+        // IDENT covers no-parens command-form calls (`figure;`, `clf;`)
         // and the harmless bare-variable echo.
         const ASTNode *e = s->children.empty() ? nullptr : s->children[0].get();
         if (e && (e->type == NodeType::CALL

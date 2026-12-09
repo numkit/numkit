@@ -1,0 +1,348 @@
+// src/lang/workspace_inspect.cpp
+//
+// Workspace & MAT-file inspection builtins (`who`, `whos`).
+
+#include <keel/algo.h>
+#include <keel/arena.h>
+#include <keel/array.h>
+#include <keel/core.h>
+#include <keel/format.h>
+#include <keel/hash_set.h>
+#include <keel/ref.h>
+#include <keel/string.h>
+
+#include "engine/engine_internal.hpp"
+#include "engine/environment.hpp"
+#include "lang/lang_internal.hpp"
+#include <numkit/core/engine.hpp>
+#include <numkit/sys/host_hooks.hpp>
+#include <numkit/sys/vfs.hpp>
+#include <numkit/value/error.hpp>
+#include <numkit/value/value.hpp>
+#include <numkit/value/value_type.hpp>
+
+namespace numkit::lang {
+
+namespace {
+
+void collectWorkspaceNames(Environment *env, keel::ArrayRef<Value> args,
+                           keel::Allocator *alloc, keel::Array<keel::String> &outNames)
+{
+    keel::HashSet<keel::String> uniqNames(alloc);
+    auto isPseudo = [](keel::StringRef n) {
+        return n == "nargin" || n == "nargout";
+    };
+    if (args.empty()) {
+        for (auto &n : env->localNames()) {
+            if (isPseudo(n)) continue;
+            const Value *lv = env->getLocal(n);
+            if (!lv || lv->isUnset() || lv->isDeleted()) continue;
+            uniqNames.insert(n.clone(alloc));
+        }
+        for (const auto &g : env->globalNames())
+            if (!isPseudo(g) && env->get(g)) uniqNames.insert(g.clone(alloc));
+        for (const auto &p : env->persistentNames())
+            if (!isPseudo(p) && env->get(p)) uniqNames.insert(p.clone(alloc));
+    } else {
+        for (auto &a : args) {
+            if (a.isText()) {
+                keel::String varName = a.toString();
+                if (!isPseudo(varName)
+                    && (env->getLocal(varName)
+                        || (env->isGlobal(varName) && env->get(varName))
+                        || (env->isPersistent(varName) && env->get(varName)))) {
+                    uniqNames.insert(keel::String::from(varName, alloc));
+                }
+            }
+        }
+    }
+    outNames.reserve(uniqNames.size());
+    for (const auto &n : uniqNames)
+        outNames.push_back(n.clone(alloc));
+    keel::sort(outNames);
+}
+
+struct WhosEntryView
+{
+    keel::String name;
+    keel::Array<keel::usize> dims;
+    keel::u64 bytes = 0;
+    keel::String className;
+    bool isGlobal = false;
+    bool isSparse = false;
+    bool isComplex = false;
+    bool isPersistent = false;
+
+    WhosEntryView clone(keel::Allocator *alloc = nullptr) const
+    {
+        return WhosEntryView{
+            name.clone(alloc),
+            dims.clone(alloc),
+            bytes,
+            className.clone(alloc),
+            isGlobal,
+            isSparse,
+            isComplex,
+            isPersistent,
+        };
+    }
+};
+
+bool matchesMatVarFilter(keel::StringRef name, keel::ArrayRef<Value> filters)
+{
+    if (filters.empty())
+        return true;
+    for (keel::usize i = 0; i < filters.size(); ++i) {
+        if (filters[i].isText() && filters[i].toString().as_ref() == name)
+            return true;
+    }
+    return false;
+}
+
+keel::Array<sys::MatVarInfo> inspectFilteredMatVars(keel::ArrayRef<Value> args,
+                                                     keel::StringRef caller,
+                                                     keel::StringRef errId,
+                                                     CallContext &ctx)
+{
+    if (args.size() < 2 || !args[1].isText())
+        throw Error(keel::format("{} -file requires a filename", caller).c_str(),
+                    0, 0, caller, "", errId);
+    const keel::String fname = args[1].toString();
+    auto rp = ctx.engine->resolvePath(fname);
+    if (!rp.fs || !rp.fs->exists(rp.path))
+        throw Error(keel::format("{}: file not found: '{}'", caller, fname).c_str(),
+                    0, 0, caller, "", errId);
+    auto inspector = ctx.engine->matFileInspector();
+    if (!inspector) {
+        keel::String id = keel::format("numkit:{}:noMatInspector", caller);
+        throw Error(keel::format("{}: MAT-file inspection requires the io module to be loaded", caller).c_str(),
+                    0, 0, caller, "", id);
+    }
+    auto *mr = ctx.engine->allocator();
+    keel::Array<sys::MatVarInfo> allVars(mr);
+    if (!inspector(rp, allVars, mr)) {
+        throw Error(keel::format("{}: unable to read MAT-file '{}'", caller, fname).c_str(),
+                    0, 0, caller, "", errId);
+    }
+    keel::Array<sys::MatVarInfo> filtered(mr);
+    keel::ArrayRef<Value> filters = (args.size() > 2u)
+        ? keel::ArrayRef<Value>(args.data() + 2, args.size() - 2u)
+        : keel::ArrayRef<Value>{};
+    for (const auto &v : allVars) {
+        if (matchesMatVarFilter(v.name.as_ref(), filters))
+            filtered.push_back(v.clone(mr));
+    }
+    return filtered;
+}
+
+Value buildWhosStructArray(keel::ArrayRef<WhosEntryView> entries, keel::Allocator *mr)
+{
+    Value sa = Value::structArray(entries.size(), 1, mr);
+    for (keel::usize idx = 0; idx < entries.size(); ++idx) {
+        const auto &e = entries[idx];
+        const keel::usize nd = e.dims.size() >= 2 ? e.dims.size() : 2u;
+        Value sz = Value::matrix(1, nd, ValueType::DOUBLE, mr);
+        if (e.dims.empty()) {
+            sz.doubleDataMut()[0] = 0.0;
+            sz.doubleDataMut()[1] = 0.0;
+        } else if (e.dims.size() == 1) {
+            sz.doubleDataMut()[0] = 1.0;
+            sz.doubleDataMut()[1] = keel::as<keel::f64>(e.dims[0]);
+        } else {
+            for (keel::usize k = 0; k < e.dims.size(); ++k)
+                sz.doubleDataMut()[k] = keel::as<keel::f64>(e.dims[k]);
+        }
+        Value nest = Value::structure(mr);
+        nest.field("function") = Value::fromString("", mr);
+        nest.field("level") = Value::scalar(0.0, mr);
+        sa.setField(idx, "name", Value::fromString(e.name.as_ref(), mr));
+        sa.setField(idx, "size", keel::move(sz));
+        sa.setField(idx, "bytes", Value::scalar(keel::as<keel::f64>(e.bytes), mr));
+        sa.setField(idx, "class", Value::fromString(e.className.as_ref(), mr));
+        sa.setField(idx, "global", Value::logicalScalar(e.isGlobal, mr));
+        sa.setField(idx, "sparse", Value::logicalScalar(e.isSparse, mr));
+        sa.setField(idx, "complex", Value::logicalScalar(e.isComplex, mr));
+        sa.setField(idx, "nesting", keel::move(nest));
+        sa.setField(idx, "persistent", Value::logicalScalar(e.isPersistent, mr));
+    }
+    return sa;
+}
+
+keel::String formatWhosTable(keel::ArrayRef<WhosEntryView> entries, keel::Allocator *alloc)
+{
+    keel::String out(alloc);
+    if (entries.empty())
+        return out;
+    out.append("  Name      Size             Bytes  Class     Attributes\n\n");
+    for (const auto &e : entries) {
+        keel::String sizeStr(alloc);
+        if (e.dims.empty()) {
+            sizeStr.assign("0x0");
+        } else if (e.dims.size() == 1) {
+            keel::format_into(sizeStr, "1x{}", e.dims[0]);
+        } else {
+            for (keel::usize k = 0; k < e.dims.size(); ++k) {
+                if (k > 0) sizeStr.push_back('x');
+                keel::format_into(sizeStr, "{}", e.dims[k]);
+            }
+        }
+        keel::String bytesStr = keel::format("{}", e.bytes);
+        keel::StringRef attrStr;
+        if (e.isGlobal) attrStr = "global";
+        else if (e.isPersistent) attrStr = "persistent";
+
+        out.append("  ");
+        out.append(e.name);
+        for (keel::usize i = e.name.size(); i < 10; ++i) out.push_back(' ');
+        out.append(sizeStr);
+        for (keel::usize i = sizeStr.size(); i < 17; ++i) out.push_back(' ');
+        for (keel::usize i = bytesStr.size(); i < 5; ++i) out.push_back(' ');
+        out.append(bytesStr);
+        out.append("  ");
+        out.append(e.className);
+        for (keel::usize i = e.className.size(); i < 10; ++i) out.push_back(' ');
+        out.append(attrStr);
+        out.push_back('\n');
+    }
+    out.push_back('\n');
+    return out;
+}
+
+void rt_who(keel::ArrayRef<Value> args, keel::usize nargout,
+            keel::MutArrayRef<Value> outs, CallContext &ctx)
+{
+    auto *env = ctx.env;
+    EngineAccess::syncFrameToEnv(coreEngine(ctx), env);
+
+    if (!args.empty() && args[0].isText() && args[0].toString() == "-file") {
+        auto vars = inspectFilteredMatVars(args, "who", "numkit:who:badFile", ctx);
+        if (nargout > 0) {
+            auto *mr = ctx.engine->allocator();
+            Value c = Value::cell(vars.size(), 1, mr);
+            for (keel::usize i = 0; i < vars.size(); ++i)
+                c.cellAt(i) = Value::fromString(vars[i].name.as_ref(), mr);
+            outs[0] = keel::move(c);
+            return;
+        }
+        keel::String out(ctx.engine->allocator());
+        if (!vars.empty()) {
+            out.append("\nYour variables are:\n\n");
+            for (const auto &v : vars) {
+                out.append(v.name);
+                out.append("  ");
+            }
+            out.append("\n\n");
+        }
+        coreEngine(ctx).outputText(out);
+        outs[0] = Value();
+        return;
+    }
+
+    keel::ArenaTemp scratch = keel::get_scratch(ctx.engine->allocator());
+    keel::Array<keel::String> names(scratch.allocator());
+    collectWorkspaceNames(env, args, scratch.allocator(), names);
+
+    if (nargout > 0) {
+        auto *mr = ctx.engine->allocator();
+        Value c = Value::cell(names.size(), 1, mr);
+        for (keel::usize i = 0; i < names.size(); ++i)
+            c.cellAt(i) = Value::fromString(names[i], mr);
+        outs[0] = keel::move(c);
+        return;
+    }
+
+    keel::String out(scratch.allocator());
+    if (!names.empty()) {
+        out.append("\nYour variables are:\n\n");
+        for (const auto &n : names) {
+            out.append(n);
+            out.append("  ");
+        }
+        out.append("\n\n");
+    }
+    coreEngine(ctx).outputText(out);
+    outs[0] = Value();
+}
+
+void rt_whos(keel::ArrayRef<Value> args, keel::usize nargout,
+             keel::MutArrayRef<Value> outs, CallContext &ctx)
+{
+    auto *env = ctx.env;
+    EngineAccess::syncFrameToEnv(coreEngine(ctx), env);
+
+    if (!args.empty() && args[0].isText() && args[0].toString() == "-file") {
+        auto *mr = ctx.engine->allocator();
+        auto vars = inspectFilteredMatVars(args, "whos", "numkit:whos:badFile", ctx);
+        keel::Array<WhosEntryView> entries(mr);
+        entries.reserve(vars.size());
+        for (const auto &v : vars) {
+            const keel::i32 nd = keel::max(2, v.dims.ndim());
+            keel::Array<keel::usize> dims(mr);
+            dims.reserve(keel::as<keel::usize>(nd));
+            for (keel::i32 k = 0; k < nd; ++k)
+                dims.push_back(v.dims.dim(k));
+            entries.push_back(WhosEntryView{
+                v.name.clone(mr),
+                keel::move(dims),
+                keel::as<keel::u64>(v.bytes),
+                keel::String::from(mtypeName(v.type), mr),
+                false,
+                false,
+                v.isComplex,
+                false,
+            });
+        }
+        if (nargout > 0) {
+            outs[0] = buildWhosStructArray(entries.as_ref(), mr);
+        } else {
+            coreEngine(ctx).outputText(formatWhosTable(entries.as_ref(), mr));
+            outs[0] = Value();
+        }
+        return;
+    }
+
+    keel::ArenaTemp scratch = keel::get_scratch(ctx.engine->allocator());
+    keel::Array<keel::String> names(scratch.allocator());
+    collectWorkspaceNames(env, args, scratch.allocator(), names);
+
+    keel::Array<WhosEntryView> entries(scratch.allocator());
+    entries.reserve(names.size());
+    for (const auto &n : names) {
+        if (auto *val = env->get(n)) {
+            const auto &d = val->dims();
+            const keel::i32 nd = keel::max(2, d.ndim());
+            keel::Array<keel::usize> dims(scratch.allocator());
+            dims.reserve(keel::as<keel::usize>(nd));
+            for (keel::i32 k = 0; k < nd; ++k)
+                dims.push_back(d.dim(k));
+            entries.push_back(WhosEntryView{
+                n.clone(scratch.allocator()),
+                keel::move(dims),
+                keel::as<keel::u64>(val->deepBytes()),
+                keel::String::from(mtypeName(val->type()), scratch.allocator()),
+                env->isGlobal(n),
+                false,
+                val->isComplex(),
+                env->isPersistent(n),
+            });
+        }
+    }
+
+    if (nargout > 0) {
+        outs[0] = buildWhosStructArray(entries.as_ref(), ctx.engine->allocator());
+        return;
+    }
+
+    coreEngine(ctx).outputText(formatWhosTable(entries.as_ref(), scratch.allocator()));
+    outs[0] = Value();
+}
+
+} // namespace
+
+void registerWorkspaceInspectRuntime(Engine &engine)
+{
+    engine.registerFunction("who",  &rt_who);
+    engine.registerFunction("whos", &rt_whos);
+}
+
+} // namespace numkit::lang

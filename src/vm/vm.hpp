@@ -9,12 +9,11 @@
 #include <keel/string.h>
 #include "compiler/bytecode.hpp"
 #include "engine/callback_builtin.hpp"
-#include <numkit/core/debugger.hpp>
-#include <numkit/core/environment.hpp>
+#include "debug/debugger.hpp"
+#include "engine/environment.hpp"
 #include <numkit/core/types.hpp>
+#include <numkit/value/error.hpp>
 #include <numkit/value/value.hpp>
-
-#include <exception>
 
 namespace numkit {
 
@@ -66,41 +65,27 @@ public:
 
     using CompiledFuncMap = keel::HashMap<keel::String, keel::Arc<BytecodeChunk>>;
 
-    void setCompiledFuncs(const CompiledFuncMap *funcs)
-    {
-        compiledFuncs_ = funcs;
-        scriptLocalFuncs_ = nullptr;
-    }
-    void setCompiledFuncs(const CompiledFuncMap *funcs,
-                          const CompiledFuncMap *scriptLocal)
-    {
+    void setCompiledFuncs(const CompiledFuncMap *funcs) { compiledFuncs_ = funcs; scriptLocalFuncs_ = nullptr; }
+    void setCompiledFuncs(const CompiledFuncMap *funcs, const CompiledFuncMap *scriptLocal) {
         compiledFuncs_ = funcs;
         scriptLocalFuncs_ = scriptLocal;
     }
 
     keel::Arc<BytecodeChunk> findCompiledFuncArc(keel::StringRef name) const
     {
-        if (scriptLocalFuncs_) {
-            if (const auto *c = scriptLocalFuncs_->get(name))
-                return *c;
-        }
-        if (compiledFuncs_) {
-            if (const auto *c = compiledFuncs_->get(name))
-                return *c;
-        }
+        if (scriptLocalFuncs_)
+            if (const auto *c = scriptLocalFuncs_->get(name)) return *c;
+        if (compiledFuncs_)
+            if (const auto *c = compiledFuncs_->get(name)) return *c;
         return {};
     }
 
     const BytecodeChunk *findCompiledFunc(keel::StringRef name) const
     {
-        if (scriptLocalFuncs_) {
-            if (const auto *c = scriptLocalFuncs_->get(name))
-                return c->get();
-        }
-        if (compiledFuncs_) {
-            if (const auto *c = compiledFuncs_->get(name))
-                return c->get();
-        }
+        if (scriptLocalFuncs_)
+            if (const auto *c = scriptLocalFuncs_->get(name)) return c->get();
+        if (compiledFuncs_)
+            if (const auto *c = compiledFuncs_->get(name)) return c->get();
         return nullptr;
     }
 
@@ -175,7 +160,7 @@ public:
 
     bool stopOnError_ = false;
     bool atErrorPause_ = false;
-    std::exception_ptr pausedError_;
+    keel::UniquePtr<Error> pausedError_;
     keel::String errorPauseMsg_;
 
     void writeToFrameMatchingEnv(Environment *env, keel::StringRef name,
@@ -313,9 +298,7 @@ public:
         keel::Array<Value> regSnapshot;
         keel::usize regStackTop = 0;
         Value lastResult;
-        keel::HashMap<const BytecodeChunk *,
-                      keel::Array<CallCacheEntry>>
-            chunkCallCache;
+        keel::HashMap<const BytecodeChunk *, keel::Array<CallCacheEntry>> chunkCallCache;
         bool wasReentrantEval = false;
     };
     keel::Array<PausedState *> activePausedStates_;
@@ -353,120 +336,93 @@ private:
     void exportTopLevelVariables();
 
     bool dispatchTryCatch(const char *msg, const char *identifier);
-    static keel::String describeInstruction(const Instruction &instr,
-                                            const BytecodeChunk &chunk);
+    static keel::String describeInstruction(const Instruction &instr, const BytecodeChunk &chunk);
     void enrichError(Error &mle, const Instruction *ip, const BytecodeChunk &chunk);
-    [[noreturn]] void enrichAndThrow(const std::exception &ex,
-                                     const Instruction *ip,
-                                     const BytecodeChunk &chunk);
+    Error buildEnrichedError(const keel::Exception &ex, const Instruction *ip, const BytecodeChunk &chunk);
+    [[noreturn]] void enrichAndThrow(const keel::Exception &ex, const Instruction *ip, const BytecodeChunk &chunk);
 
     void forSetVar(Value &varReg, const ForState &fs);
 
+    enum class DispatchStep : keel::u8 { Next, Continue, EnterFrame };
+    DispatchStep execColdOpcode(const Instruction &I, const Instruction *&ip,
+                                Value *&R, CallFrame &frame, const BytecodeChunk &chunk,
+                                keel::Array<CallCacheEntry> &resolvedFuncs);
+
+    void execMulTransposed(const Instruction &I, Value *R);
+    void execPowScalar(keel::u16 dst, keel::f64 base, keel::f64 exp, OpCode fallbackOp,
+                       keel::u16 lhsReg, keel::u16 rhsReg, Value *R);
+    void execEqIdentical(const Instruction &I, Value *R);
+    bool execFuseEwise(const Instruction &I, Value *R);
+    bool execForInit(const Instruction &I, Value *R);
+    bool execRowGet(const Instruction &I, Value *R, CallFrame &frame, const Instruction *ip);
+    bool execColGet(const Instruction &I, Value *R, CallFrame &frame, const Instruction *ip);
+    bool execIndexSet2D(const Instruction &I, Value *R, CallFrame &frame, const Instruction *ip);
+    bool execRowSet(const Instruction &I, Value *R, CallFrame &frame, const Instruction *ip);
+    bool execColSet(const Instruction &I, Value *R, CallFrame &frame, const Instruction *ip);
+    void execRetMulti(const Instruction &I, Value *R);
+    void execRetVarargout(const Instruction &I, Value *R);
+
     Value binarySlowPath(OpCode op, const Value &lhs, const Value &rhs);
     Value unarySlowPath(OpCode op, const Value &operand);
-    bool tryBinaryOpFrame(keel::u16 dst, OpCode op, keel::u16 lhsReg, keel::u16 rhsReg,
-                          CallFrame &frame, const Instruction *ip);
-    bool tryUnaryOpFrame(keel::u16 dst, OpCode op, keel::u16 operandReg,
-                         CallFrame &frame, const Instruction *ip);
-    bool tryObjectSubsrefFrame(keel::u16 dst, keel::u16 selfReg, keel::ArrayRef<Value> idx,
-                               CallFrame &frame, const Instruction *ip);
-    bool tryObjectSubsrefFrameObj(const Value &self, keel::u16 dst, keel::ArrayRef<Value> idx,
-                                  CallFrame &frame, const Instruction *ip);
-    bool tryObjectSubsasgnFrame(keel::u16 objReg, keel::ArrayRef<Value> idxAndVal,
-                                CallFrame &frame, const Instruction *ip);
-    bool execIndexSet1DSlow(const Instruction &I, Value *R,
-                            CallFrame &frame, const Instruction *ip);
-    bool execIndexSet2DSlow(const Instruction &I, Value *R,
-                            CallFrame &frame, const Instruction *ip);
-    bool execIndexSet2DValues(keel::u16 dstReg, const Value &ri, const Value &ci,
-                              const Value &val, Value *R,
-                              CallFrame &frame, const Instruction *ip);
-    bool tryExecTiledSliceLoop(const BytecodeChunk &chunk,
-                               const Instruction *forInitIp,
-                               const Instruction &forInitInstr,
-                               keel::f64 start, keel::f64 step, keel::usize count,
-                               Value *R);
-    bool execIndexSetND(const Instruction &I, Value *R,
-                        CallFrame &frame, const Instruction *ip);
-    bool execFieldGet(keel::u16 dstReg, keel::u16 objReg, keel::StringRef fname,
-                      Value *R, CallFrame &frame, const Instruction *ip);
-    void execFieldGetOrCreate(keel::u16 dstReg, keel::u16 objReg, keel::StringRef fname,
-                              Value *R);
-    bool execFieldSet(keel::u16 objReg, keel::u16 valReg, keel::StringRef fname,
-                      Value *R, CallFrame &frame, const Instruction *ip);
-    bool execCallMethod(const Instruction &I, Value *R,
-                        CallFrame &frame, const Instruction *ip);
-    bool execCallMethodMulti(const Instruction &I, Value *R,
-                             CallFrame &frame, const Instruction *ip);
+    bool tryBinaryOpFrame(keel::u16 dst, OpCode op, keel::u16 lhsReg, keel::u16 rhsReg, CallFrame &frame, const Instruction *ip);
+    bool tryUnaryOpFrame(keel::u16 dst, OpCode op, keel::u16 operandReg, CallFrame &frame, const Instruction *ip);
+    bool tryObjectSubsrefFrame(keel::u16 dst, keel::u16 selfReg, keel::ArrayRef<Value> idx, CallFrame &frame, const Instruction *ip);
+    bool tryObjectSubsrefFrameObj(const Value &self, keel::u16 dst, keel::ArrayRef<Value> idx, CallFrame &frame, const Instruction *ip);
+    bool tryObjectSubsasgnFrame(keel::u16 objReg, keel::ArrayRef<Value> idxAndVal, CallFrame &frame, const Instruction *ip);
+    bool execIndexSet1DSlow(const Instruction &I, Value *R, CallFrame &frame, const Instruction *ip);
+    bool execIndexSet2DSlow(const Instruction &I, Value *R, CallFrame &frame, const Instruction *ip);
+    bool execIndexSet2DValues(keel::u16 dstReg, const Value &ri, const Value &ci, const Value &val, Value *R, CallFrame &frame, const Instruction *ip);
+    bool tryExecTiledSliceLoop(const BytecodeChunk &chunk, const Instruction *forInitIp, const Instruction &forInitInstr,
+                               keel::f64 start, keel::f64 step, keel::usize count, Value *R);
+    bool execIndexSetND(const Instruction &I, Value *R, CallFrame &frame, const Instruction *ip);
+    bool execFieldGet(keel::u16 dstReg, keel::u16 objReg, keel::StringRef fname, Value *R, CallFrame &frame, const Instruction *ip);
+    void execFieldGetOrCreate(keel::u16 dstReg, keel::u16 objReg, keel::StringRef fname, Value *R);
+    bool execFieldSet(keel::u16 objReg, keel::u16 valReg, keel::StringRef fname, Value *R, CallFrame &frame, const Instruction *ip);
+    bool execCallMethod(const Instruction &I, Value *R, CallFrame &frame, const Instruction *ip);
+    bool execCallMethodMulti(const Instruction &I, Value *R, CallFrame &frame, const Instruction *ip);
     void execCallBuiltin(const Instruction &I, Value *R);
-    const Value *findDynLocalVar(const BytecodeChunk &chunk, const CallFrame &frame,
-                                 const Value *R, const keel::String &name) const;
+    const Value *findDynLocalVar(const BytecodeChunk &chunk, const CallFrame &frame, const Value *R, const keel::String &name) const;
     // Unified scope-isolated dynamic variable lookup shared by ASSERT_DEF and
     // execCallNamedSingleSpan fallbacks. Never leaks workspaceEnv into function frames.
-    keel::Optional<Value> lookupDynamicVar(const BytecodeChunk &chunk, const CallFrame &frame,
-                                           const Value *R, keel::StringRef name,
-                                           bool checkParentFunc) const;
-    bool execCallNamedSingleSpan(keel::u16 dstReg, keel::i32 funcIdx, keel::u16 nargout_val,
-                                 const Value *AB, keel::usize NF, Value *&R,
-                                 CallFrame &frame, const Instruction *ip,
-                                 keel::Array<CallCacheEntry> &resolvedFuncs);
-    bool execCallNamedMultiSpan(keel::u16 outBase, keel::i32 funcIdx, keel::u16 nout,
-                                const Value *AB, keel::usize NF, Value *R,
-                                CallFrame &frame, const Instruction *ip,
-                                keel::Array<CallCacheEntry> &resolvedFuncs);
-    bool execCallIndirect(const Instruction &I, Value *R,
-                          CallFrame &frame, const Instruction *ip);
-    bool execCallIndirectTarget(const Value &target, keel::u16 dstReg, keel::u16 argBase, keel::u16 na,
-                                Value *R, CallFrame &frame, const Instruction *ip);
-    bool execCallIndirectSpan(const Value &target, keel::u16 dstReg,
-                              const Value *AB, keel::usize na, Value *R, CallFrame &frame,
-                              const Instruction *ip);
-    bool execCallIndirectMulti(const Instruction &I, Value *R,
-                               CallFrame &frame, const Instruction *ip);
-    bool dispatchFuncHandle_(const Value &fh, const Value *userArgs, keel::usize na,
-                             keel::u16 outBase, keel::u16 nout, bool isMulti,
-                             Value *R, CallFrame &frame, const Instruction *ip);
+    keel::Optional<Value> lookupDynamicVar(const BytecodeChunk &chunk, const CallFrame &frame, const Value *R,
+                                           keel::StringRef name, bool checkParentFunc) const;
+    bool execCallNamedSingleSpan(keel::u16 dstReg, keel::i32 funcIdx, keel::u16 nargout_val, const Value *AB, keel::usize NF,
+                                 Value *&R, CallFrame &frame, const Instruction *ip, keel::Array<CallCacheEntry> &resolvedFuncs);
+    bool execCallNamedMultiSpan(keel::u16 outBase, keel::i32 funcIdx, keel::u16 nout, const Value *AB, keel::usize NF,
+                                Value *R, CallFrame &frame, const Instruction *ip, keel::Array<CallCacheEntry> &resolvedFuncs);
+    bool execCallIndirect(const Instruction &I, Value *R, CallFrame &frame, const Instruction *ip);
+    bool execCallIndirectTarget(const Value &target, keel::u16 dstReg, keel::u16 argBase, keel::u16 na, Value *R, CallFrame &frame, const Instruction *ip);
+    bool execCallIndirectSpan(const Value &target, keel::u16 dstReg, const Value *AB, keel::usize na, Value *R, CallFrame &frame, const Instruction *ip);
+    bool execCallIndirectMulti(const Instruction &I, Value *R, CallFrame &frame, const Instruction *ip);
+    bool dispatchFuncHandle_(const Value &fh, const Value *userArgs, keel::usize na, keel::u16 outBase, keel::u16 nout,
+                             bool isMulti, Value *R, CallFrame &frame, const Instruction *ip);
     void execIndirectIndex(const Instruction &I, Value *R);
-    void execIndirectIndexTarget(const Value &target, keel::u16 dstReg, keel::u16 argBase, keel::u16 na,
-                                 Value *R);
-    void execIndirectIndexSpan(const Value &mv, keel::u16 dstReg, const Value *AB,
-                               keel::usize na, Value *R);
+    void execIndirectIndexTarget(const Value &target, keel::u16 dstReg, keel::u16 argBase, keel::u16 na, Value *R);
+    void execIndirectIndexSpan(const Value &mv, keel::u16 dstReg, const Value *AB, keel::usize na, Value *R);
     void execDisplay(const Instruction &I, Value *R, const BytecodeChunk &chunk);
     void execWho(const Instruction &I, Value *R, const BytecodeChunk &chunk);
     void execWhos(const Instruction &I, Value *R, const BytecodeChunk &chunk);
     void execCatOp(const Instruction &I, Value *R, const BytecodeChunk &chunk);
     bool execSlice2DBinOpSet(const Instruction &I, Value *R);
     void execCellOp(const Instruction &I, Value *R, CallFrame &frame);
-    bool execCallTransposedTry(const Instruction &I, Value *&R, CallFrame &frame,
-                               keel::Array<CallCacheEntry> &resolvedFuncs);
+    bool execCallTransposedTry(const Instruction &I, Value *&R, CallFrame &frame, keel::Array<CallCacheEntry> &resolvedFuncs);
     void execLoadEnd(const Instruction &I, Value *R);
     void execMulAddSubSlow(const Instruction &I, Value *R);
-    bool execForInitRange(const Instruction &I, Value *R, const BytecodeChunk &chunk,
-                          const Instruction *ip, DebugController *dbgCtl);
+    bool execForInitRange(const Instruction &I, Value *R, const BytecodeChunk &chunk, const Instruction *ip, DebugController *dbgCtl);
     void execColonOp(const Instruction &I, Value *R);
-    bool execIndexGetSlow(const Instruction &I, Value *R,
-                          CallFrame &frame, const Instruction *ip);
-    bool execIndexGet2DSlow(const Instruction &I, Value *R,
-                            CallFrame &frame, const Instruction *ip);
-    bool execRowGetSlow(const Instruction &I, Value *R,
-                        CallFrame &frame, const Instruction *ip);
-    bool execColGetSlow(const Instruction &I, Value *R,
-                        CallFrame &frame, const Instruction *ip);
-    bool execIndexGetND(const Instruction &I, Value *R,
-                        CallFrame &frame, const Instruction *ip);
+    bool execIndexGetSlow(const Instruction &I, Value *R, CallFrame &frame, const Instruction *ip);
+    bool execIndexGet2DSlow(const Instruction &I, Value *R, CallFrame &frame, const Instruction *ip);
+    bool execRowGetSlow(const Instruction &I, Value *R, CallFrame &frame, const Instruction *ip);
+    bool execColGetSlow(const Instruction &I, Value *R, CallFrame &frame, const Instruction *ip);
+    bool execIndexGetND(const Instruction &I, Value *R, CallFrame &frame, const Instruction *ip);
     void execIndexDeleteOp(const Instruction &I, Value *R);
-    void execStructAndUpvalOp(const Instruction &I, Value *R,
-                              CallFrame &frame, const BytecodeChunk &chunk);
+    void execStructAndUpvalOp(const Instruction &I, Value *R, CallFrame &frame, const BytecodeChunk &chunk);
     void execCallSuperCtor(const Instruction &I, Value *R, const BytecodeChunk &chunk);
     void execCallSuperMethod(const Instruction &I, Value *R, const BytecodeChunk &chunk);
-    bool execCallIndirectFlatten(const Instruction &I, Value *R,
-                                 CallFrame &frame, const Instruction *ip);
-    bool execAssertDef(const Instruction &I, Value *&R, CallFrame &frame,
-                       const Instruction *ip, const BytecodeChunk &chunk);
-    void execClearDyn(const Instruction &I, Value *R,
-                      CallFrame &frame, const BytecodeChunk &chunk);
-    void execExistVar(const Instruction &I, Value *R,
-                      CallFrame &frame, const BytecodeChunk &chunk);
+    bool execCallIndirectFlatten(const Instruction &I, Value *R, CallFrame &frame, const Instruction *ip);
+    bool execAssertDef(const Instruction &I, Value *&R, CallFrame &frame, const Instruction *ip, const BytecodeChunk &chunk);
+    void execClearDyn(const Instruction &I, Value *R, CallFrame &frame, const BytecodeChunk &chunk);
+    void execExistVar(const Instruction &I, Value *R, CallFrame &frame, const BytecodeChunk &chunk);
     [[noreturn]] void execThrowOp(const Instruction &I, const Value *R);
 
     DebugController *debugCtl();
