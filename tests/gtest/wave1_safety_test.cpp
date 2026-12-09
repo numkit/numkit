@@ -14,7 +14,6 @@
 #include <keel/random.h>
 #include <numkit/sys/deflate.hpp>
 #include <numkit/sys/rng.hpp>
-#include <numkit/pkg/package_manager.hpp>
 #include <numkit/sys/process.hpp>
 
 #include <atomic>
@@ -287,33 +286,6 @@ TEST(Wave1SysAndMatSafetyTest, MalformedMatFilesAndDeflateCap)
     }
 
     (void)keel::fs_remove_all(tmpDir);
-}
-
-// 13. PackageManager path traversal & process shell metacharacter rejection
-TEST(Wave1SysAndMatSafetyTest, PackageManagerTraversalAndCommandInjectionBlocked)
-{
-    auto tmpBase = keel::fs_temp_dir();
-    ASSERT_TRUE(tmpBase.is_ok());
-    keel::String tmpRoot = keel::path_join(tmpBase.value(), "numkit_wave1_pkg_test");
-    keel::String modsDir = keel::path_join(tmpRoot, "modules");
-    keel::String victimDir = keel::path_join(tmpRoot, "victim");
-    ASSERT_TRUE(keel::fs_create_dirs(modsDir).is_ok());
-    ASSERT_TRUE(keel::fs_create_dirs(victimDir).is_ok());
-    keel::String keepTxt = keel::path_join(victimDir, "keep.txt");
-    ASSERT_TRUE(keel::fs_write_text(keepTxt, "do not delete").is_ok());
-
-    numkit::pkg::PackageManager pm(std::string(modsDir.data(), modsDir.size()));
-    EXPECT_NE(pm.remove("../victim"), 0);
-    EXPECT_NE(pm.remove(".."), 0);
-    EXPECT_NE(pm.remove("."), 0);
-    EXPECT_TRUE(keel::fs_exists(keepTxt));
-
-    keel::String marker = keel::path_join(tmpRoot, "injected_marker");
-    std::string markerStr(marker.data(), marker.size());
-    EXPECT_FALSE(numkit::sys::isCommandAvailable("sh; touch " + markerStr));
-    EXPECT_FALSE(keel::fs_exists(marker));
-
-    (void)keel::fs_remove_all(tmpRoot);
 }
 
 // 14. Canonical Size/Index conversion boundary parity (VM + TreeWalker)

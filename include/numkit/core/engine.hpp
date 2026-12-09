@@ -21,11 +21,14 @@
 #include <numkit/sys/rng_context.hpp>
 #include <numkit/core/engine_attachment.hpp>
 
+namespace keel {
+class QuotaAllocator;
+} // namespace keel
+
 namespace numkit {
 
 class VM;
 class Compiler;
-class QuotaAllocator;
 class DebugFacade;       // grouped debugger handle (engine.debug()); defined below
 struct FunctionRegistryState; // encapsulated function/namespace/persistent state; engine_internal.hpp
 struct ClassRegistryState;    // encapsulated class registry/classdef state; engine_internal.hpp
@@ -755,7 +758,7 @@ public:
     // Backend-aware: VM walks frames_, lazy-allocating frame.env on the
     // way; TW walks its own activeFrames_ stack maintained via RAII
     // guards around callUserFunction.
-    Environment *callerEnv(keel::i32 n = 0);
+    Environment *callerEnv(keel::usize depth = 0u) const noexcept override;
 
     // Number of user-function frames between the running builtin and
     // the top-level. 0 means the builtin was called directly from a
@@ -926,7 +929,7 @@ public:
 private:
     struct QuotaOwner
     {
-        QuotaAllocator *ptr = nullptr;
+        keel::QuotaAllocator *ptr = nullptr;
         ~QuotaOwner() noexcept;
     } quotaOwner_;
     keel::Allocator *mr_;  // quota-wrapped allocator; outlives Engine if Values survive

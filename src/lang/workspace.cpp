@@ -14,6 +14,7 @@
 #include <keel/format.h>
 #include <keel/hash_set.h>
 #include <keel/ref.h>
+#include <keel/regex.h>
 #include <keel/smart_ptr.h>
 #include <keel/string.h>
 #include "lang/lang_internal.hpp"
@@ -70,17 +71,18 @@ void rt_clear(keel::ArrayRef<Value> args, keel::usize,
                              : keel::String();
 
     if (first == "-regexp") {
-        keel::Array<keel::String> pats;
+        keel::Array<keel::regex::Regex> res;
         for (keel::usize i = 1; i < args.size(); ++i) {
             if (!args[i].isText()) continue;
             keel::String patStr = args[i].toString();
-            try {
-                lang::regexValidate(patStr);
-                pats.push_back(keel::move(patStr));
-            } catch (const Error &) {
+            auto compiled = keel::regex::Regex::compile(patStr);
+            if (compiled.is_err()) {
                 throw numkit::Error(
-                    keel::format("clear -regexp: invalid pattern '{}'", patStr).c_str());
+                    keel::format("clear -regexp: invalid pattern '{}' ({})",
+                                 patStr,
+                                 keel::regex::error_message(compiled.error().code)).c_str());
             }
+            res.push_back(keel::move(compiled.value()));
         }
         auto applyTo = [&](Environment *e) {
             if (!e) return;
@@ -88,8 +90,8 @@ void rt_clear(keel::ArrayRef<Value> args, keel::usize,
             for (const auto &g : e->globalNames()) candidates.push_back(g.clone());
             for (const auto &p : e->persistentNames()) candidates.push_back(p.clone());
             for (const auto &n : candidates) {
-                for (const auto &pat : pats) {
-                    if (lang::regexSearch(n, pat)) {
+                for (const auto &re : res) {
+                    if (re.is_match(n)) {
                         e->remove(n);
                         break;
                     }

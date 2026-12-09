@@ -176,6 +176,10 @@ public:
         engine_.syncEnv(env);
     }
 
+    Environment *callerEnv(keel::usize depth = 0u) const noexcept override {
+        return engine_.callerEnv(depth);
+    }
+
     void forEachEnvVar(Environment *env, keel::FunctionRef<void(keel::StringRef, const Value &)> fn) const override {
         engine_.forEachEnvVar(env, fn);
     }

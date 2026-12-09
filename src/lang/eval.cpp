@@ -424,7 +424,7 @@ void rt_evalin(keel::ArrayRef<Value> args, keel::usize nargout,
         if (coreEngine(ctx).callerDepth() < 1)
             throw numkit::Error(
                 "evalin: 'caller' is not valid in the base workspace");
-        target = coreEngine(ctx).callerEnv(1);
+        target = coreEngine(ctx).callerEnv(1u);
         if (!target) target = &coreEngine(ctx).workspaceEnv();
     } else {
         throw numkit::Error(

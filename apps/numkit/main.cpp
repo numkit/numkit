@@ -25,7 +25,9 @@
 #include <numkit/ide/ide_session.hpp>
 #endif
 #include <numkit/sys/env.hpp>
-#include <numkit/pkg/package_manager.hpp>
+#ifdef NUMKIT_CLI_WITH_PKG
+#include <numkit/pkg.hpp>
+#endif
 #include <numkit/core/build_info.hpp>
 #ifdef NUMKIT_CLI_WITH_JIT
 #include <numkit/codegen/jit.hpp>
@@ -386,6 +388,7 @@ int runCodegenSubcommand(const char *argv0, keel::ArrayRef<keel::String> args)
     return res.is_ok() ? res->exit_code : 1;
 }
 
+#ifdef NUMKIT_CLI_WITH_PKG
 void printPkgUsage(const char *prog)
 {
     keel::print("Usage: {} pkg <command> [arguments]\n\n"
@@ -476,6 +479,13 @@ int runPkgCommand(int argc, char **argv)
         return 1;
     }
 }
+#else
+int runPkgCommand(int /*argc*/, char ** /*argv*/)
+{
+    keel::eprint("numkit: pkg is disabled in this build (built without numkit_pkg)\n");
+    return 1;
+}
+#endif
 
 void printVersion()
 {

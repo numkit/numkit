@@ -367,16 +367,6 @@ void rt_iscategorical(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef
                                    ctx.engine->allocator());
 }
 
-void rt_istimetable(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs,
-                     CallContext &ctx)
-{
-    if (args.size() != 1)
-        throw Error("istimetable: requires 1 argument", 0, 0, "istimetable", "",
-                    "numkit:istimetable:nargin");
-    outs[0] = Value::logicalScalar(checkIsClassOrSub(args[0], "timetable", coreEngine(ctx)),
-                                   ctx.engine->allocator());
-}
-
 struct RegEntry {
     const char *name;
     void (*fn)(keel::ArrayRef<Value>, keel::usize, keel::MutArrayRef<Value>, CallContext &);
@@ -395,7 +385,6 @@ constexpr RegEntry kReflectionFns[] = {
     {"superclasses", &rt_superclasses},
     {"metaclass", &rt_metaclass},
     {"iscategorical", &rt_iscategorical},
-    {"istimetable", &rt_istimetable},
 };
 
 } // namespace

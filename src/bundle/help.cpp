@@ -11,7 +11,7 @@
 #include <keel/string.h>
 #include <keel/utf8.h>
 #include <numkit/core/help.hpp>
-#include "engine/help_catalog.hpp"
+#include "bundle/help_catalog.hpp"
 #include "engine/engine_internal.hpp"
 #include <numkit/core/engine.hpp>
 #include <numkit/value/value.hpp>
@@ -217,8 +217,7 @@ static void helpAdapter(keel::ArrayRef<Value> args, keel::usize nargout, keel::M
     if (args.empty()) {
         text = formatAllWithDynamicTopics(catalog, eng);
     } else {
-        keel::String query = args[0].isChar() ? args[0].toString() : keel::String{};
-        if (query.empty() && args[0].isString()) query = args[0].toString();
+        keel::String query = args[0].isText() ? args[0].toString() : keel::String{};
 
         const HelpCategory *cat = catalog.findCategory(query);
         if (cat) {

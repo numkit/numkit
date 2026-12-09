@@ -18,8 +18,32 @@ option(NUMKIT_BUILD_TESTS "Build GoogleTest suite" ON)
 
 include(FetchContent)
 
-# ── Domain foundation modules (value, sys, math, linalg, ode, optim, dsp, io, hdf5) ──
-foreach(_dom_mod value sys math linalg ode optim dsp io hdf5)
+# ── Local sibling keelcpp checkouts (when built standalone) ───────────────
+foreach(_keel_pair
+    "KEEL:keel"
+    "KEEL_REGEX:regex"
+    "KEEL_LINALG:linalg"
+    "KEEL_VMATH:vmath"
+)
+    string(REPLACE ":" ";" _keel_parts "${_keel_pair}")
+    list(GET _keel_parts 0 _keel_var)
+    list(GET _keel_parts 1 _keel_dir)
+    if(NOT DEFINED FETCHCONTENT_SOURCE_DIR_${_keel_var})
+        if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../../../../keelcpp/${_keel_dir}/CMakeLists.txt")
+            set(FETCHCONTENT_SOURCE_DIR_${_keel_var}
+                "${CMAKE_CURRENT_SOURCE_DIR}/../../../../keelcpp/${_keel_dir}" CACHE PATH "")
+        elseif(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../../../keelcpp/${_keel_dir}/CMakeLists.txt")
+            set(FETCHCONTENT_SOURCE_DIR_${_keel_var}
+                "${CMAKE_CURRENT_SOURCE_DIR}/../../../keelcpp/${_keel_dir}" CACHE PATH "")
+        elseif(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../../keelcpp/${_keel_dir}/CMakeLists.txt")
+            set(FETCHCONTENT_SOURCE_DIR_${_keel_var}
+                "${CMAKE_CURRENT_SOURCE_DIR}/../../keelcpp/${_keel_dir}" CACHE PATH "")
+        endif()
+    endif()
+endforeach()
+
+# ── Domain foundation modules ─────────────────────────────────────────────
+foreach(_dom_mod value sys str time table math linalg ode optim dsp io hdf5)
     if(NOT TARGET numkit_${_dom_mod})
         if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../${_dom_mod}/CMakeLists.txt")
             message(STATUS "Using local numkit/${_dom_mod} from ${CMAKE_CURRENT_SOURCE_DIR}/../${_dom_mod}")
@@ -35,6 +59,28 @@ foreach(_dom_mod value sys math linalg ode optim dsp io hdf5)
     endif()
 endforeach()
 
+if(NOT TARGET keel::regex)
+    find_package(keel_regex QUIET CONFIG)
+    if(TARGET keel::keel_regex AND NOT TARGET keel::regex)
+        add_library(keel::regex ALIAS keel::keel_regex)
+    endif()
+endif()
+if(NOT TARGET keel::regex)
+    FetchContent_Declare(keel_regex GIT_REPOSITORY https://github.com/keelcpp/regex.git GIT_TAG main)
+    FetchContent_MakeAvailable(keel_regex)
+endif()
+
+if(NOT TARGET keel::linalg)
+    find_package(keel_linalg QUIET CONFIG)
+    if(TARGET keel::keel_linalg AND NOT TARGET keel::linalg)
+        add_library(keel::linalg ALIAS keel::keel_linalg)
+    endif()
+endif()
+if(NOT TARGET keel::linalg)
+    FetchContent_Declare(keel_linalg GIT_REPOSITORY https://github.com/keelcpp/linalg.git GIT_TAG main)
+    FetchContent_MakeAvailable(keel_linalg)
+endif()
+
 # ── Pure Engine & Language Runtime: numkit_engine ─────────────────────────
 file(GLOB NUMKIT_ENGINE_SOURCES CONFIGURE_DEPENDS
     "src/frontend/*.cpp"
@@ -45,7 +91,6 @@ file(GLOB NUMKIT_ENGINE_SOURCES CONFIGURE_DEPENDS
     "src/debug/*.cpp"
     "src/reactive/*.cpp"
 )
-list(REMOVE_ITEM NUMKIT_ENGINE_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/src/engine/standard_library.cpp")
 
 add_library(numkit_engine STATIC ${NUMKIT_ENGINE_SOURCES})
 add_library(numkit::engine ALIAS numkit_engine)
@@ -65,30 +110,20 @@ target_link_libraries(numkit_engine
     PRIVATE
         keel::keel
         keel::vmath
+        keel::regex
 )
 
 if(NUMKIT_WITH_SIMD)
     target_compile_definitions(numkit_engine PUBLIC NUMKIT_WITH_SIMD=1)
 endif()
 
-# ── Package Manager Add-on: numkit_pkg ────────────────────────────────────
-file(GLOB NUMKIT_PKG_SOURCES CONFIGURE_DEPENDS "src/pkg/*.cpp")
-add_library(numkit_pkg STATIC ${NUMKIT_PKG_SOURCES})
-add_library(numkit::pkg ALIAS numkit_pkg)
-target_include_directories(numkit_pkg
-    PUBLIC
-        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
-        $<INSTALL_INTERFACE:include>
-    PRIVATE
-        ${CMAKE_CURRENT_SOURCE_DIR}/src
-)
-target_link_libraries(numkit_pkg
-    PUBLIC  numkit_engine
-    PRIVATE keel::keel
+# ── Composition & Domain Fusion Library: numkit ───────────────────────────
+file(GLOB NUMKIT_BUNDLE_SOURCES CONFIGURE_DEPENDS
+    "src/bundle/*.cpp"
+    "src/fusion/*.cpp"
 )
 
-# ── Composition Library: numkit ───────────────────────────────────────────
-add_library(numkit STATIC src/engine/standard_library.cpp)
+add_library(numkit STATIC ${NUMKIT_BUNDLE_SOURCES})
 add_library(numkit::numkit ALIAS numkit)
 add_library(numkit::core ALIAS numkit)
 
@@ -103,6 +138,9 @@ target_include_directories(numkit
 target_link_libraries(numkit
     PUBLIC
         numkit_engine
+        numkit_str
+        numkit_time
+        numkit_table
         numkit_math
         numkit_linalg
         numkit_ode
@@ -111,7 +149,9 @@ target_link_libraries(numkit
         numkit_io
         numkit_hdf5
     PRIVATE
-        numkit_pkg
+        keel::keel
+        keel::vmath
+        keel::linalg
 )
 
 # ── Shared C-ABI Library: numkit_c ────────────────────────────────────────
@@ -148,7 +188,7 @@ if(NUMKIT_BUILD_CLI)
         RUNTIME_OUTPUT_NAME numkit
         ARCHIVE_OUTPUT_NAME numkit_cli
     )
-    target_link_libraries(numkit_cli PRIVATE numkit numkit_pkg)
+    target_link_libraries(numkit_cli PRIVATE numkit)
     if(MSVC)
         target_link_options(numkit_cli PRIVATE /STACK:8388608)
     endif()
@@ -178,7 +218,6 @@ if(NUMKIT_BUILD_TESTS)
         tests/gtest/matrix_test.cpp
         tests/gtest/ops_test.cpp
         tests/gtest/numeric_test.cpp
-        tests/gtest/package_manager_test.cpp
         tests/gtest/reactive_session_test.cpp
         tests/gtest/known_bugs_test.cpp
         tests/gtest/wave1_safety_test.cpp
@@ -196,7 +235,6 @@ if(NUMKIT_BUILD_TESTS)
     )
     target_link_libraries(numkit_gtest PRIVATE
         numkit
-        numkit_pkg
         keel::compress
         GTest::gtest
     )

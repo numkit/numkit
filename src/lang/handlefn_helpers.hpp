@@ -1,9 +1,8 @@
-// toolboxes/builtin/src/datatypes/_handlefn_helpers.hpp
+// src/lang/handlefn_helpers.hpp
 //
 // Shared cellfun / structfun helpers — built-in fast-path dispatch for
 // common function handles (numel, length, isnumeric, sum, ...) plus the
-// callback fallback for anonymous handles. Header-only so cell.cpp and
-// struct.cpp can share it without risking ODR violations.
+// callback fallback for anonymous handles.
 //
 // Everything is `inline` to keep this header-only.
 

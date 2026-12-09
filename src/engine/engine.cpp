@@ -16,10 +16,9 @@
 #include <keel/utf8.h>
 #include <keel/math.h>
 #include <keel/time.h>
+#include <keel/allocators.h>
 #include <numkit/core/engine.hpp>
 #include <numkit/value/error.hpp>
-#include "engine/caching_allocator.hpp"
-#include "engine/quota_allocator.hpp"
 #include "engine/script_batcher.hpp"
 #include "compiler/compiler.hpp"
 #include <numkit/core/lexer.hpp>
@@ -40,20 +39,20 @@ namespace numkit {
 // Construction
 // ============================================================
 // No explicit allocator → recycle large transient buffers through a
-// process-wide cache (see caching_allocator.hpp). Embedders that supply
+// process-wide cache (see <keel/allocators.h>). Embedders that supply
 // their own allocator are used as-is and never wrapped.
 Engine::QuotaOwner::~QuotaOwner() noexcept
 {
     if (ptr) {
-        ptr->releaseEngineOwner();
+        ptr->release_owner();
         ptr = nullptr;
     }
 }
 
-Engine::Engine() : Engine(numkit::defaultCachedAllocator()) {}
+Engine::Engine() : Engine(keel::default_caching_allocator()) {}
 
 Engine::Engine(keel::Allocator *mr)
-    : quotaOwner_{QuotaAllocator::create(mr ? mr : numkit::defaultCachedAllocator())}
+    : quotaOwner_{keel::QuotaAllocator::create(mr ? mr : keel::default_caching_allocator())}
     , mr_(quotaOwner_.ptr->allocator())
     , funcReg_(keel::make_unique<FunctionRegistryState>())
     , classReg_(keel::make_unique<ClassRegistryState>())
@@ -379,17 +378,17 @@ bool Engine::ticWasCalled() const
 void Engine::setMaxMemoryBytes(keel::usize maxBytes) noexcept
 {
     if (quotaOwner_.ptr)
-        quotaOwner_.ptr->setMaxBytes(maxBytes);
+        quotaOwner_.ptr->set_max_bytes(maxBytes);
 }
 
 keel::usize Engine::maxMemoryBytes() const noexcept
 {
-    return quotaOwner_.ptr ? quotaOwner_.ptr->maxBytes() : 0;
+    return quotaOwner_.ptr ? quotaOwner_.ptr->max_bytes() : 0;
 }
 
 keel::usize Engine::memoryUsageBytes() const noexcept
 {
-    return quotaOwner_.ptr ? quotaOwner_.ptr->usedBytes() : 0;
+    return quotaOwner_.ptr ? quotaOwner_.ptr->used_bytes() : 0;
 }
 
 bool Engine::pauseEnabled() const noexcept
@@ -784,15 +783,14 @@ keel::i32 Engine::callerDepth() const
     return vm_ ? vm_->callDepth() : 0;
 }
 
-Environment *Engine::callerEnv(keel::i32 n)
+Environment *Engine::callerEnv(keel::usize depth) const noexcept
 {
-    if (n < 0) n = 0;
-    return vm_ ? vm_->callerEnvAtDepth(n) : workspaceEnv_.get();
+    return vm_ ? vm_->callerEnvAtDepth(keel::as<keel::i32>(depth)) : workspaceEnv_.get();
 }
 
 void Engine::assignToCaller(keel::i32 n, keel::StringRef name, Value val)
 {
-    Environment *env = callerEnv(n);
+    Environment *env = callerEnv(n > 0 ? keel::as<keel::usize>(n) : 0u);
     if (!env) env = workspaceEnv_.get();
     if (vm_)
         vm_->assignInCallerFrame(n, name, val);
