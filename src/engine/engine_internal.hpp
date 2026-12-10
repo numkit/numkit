@@ -236,6 +236,7 @@ struct SessionState
     bool pauseEnabled = true;
     keel::Array<CallStackFrame> lastErrorStack;
     Value lastErrorStruct;
+    Value pendingThrowCause;
     keel::Array<FusionRule> fusionRules;
     bool fusionEnabled = true;
     keel::usize fusionHits = 0;
@@ -273,6 +274,8 @@ struct EngineAccess
     static void clearPersistentForFunc(Engine &e, keel::StringRef funcName);
     static void reinstallBuiltinSources(Engine &e);
     static void setLastErrorStack(Engine &e, keel::Array<CallStackFrame> stack);
+    static void setPendingThrowCause(Engine &e, const Value &cause);
+    static Value takePendingThrowCause(Engine &e);
     static const UserFunction *lookupUserFunction(Engine &e, keel::StringRef name, const Environment *env);
     static void registerCallbackBuiltin(Engine &e, keel::StringRef name, keel::Arc<CallbackBuiltin> cb);
     static Compiler *compilerPtr(Engine &e) noexcept;

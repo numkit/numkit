@@ -50,18 +50,39 @@ static Value allocCellShape(const Dims &d, keel::Allocator *mr)
     return Value::cellND(buf, nd, mr);
 }
 
-static Value packArrayfunUniform(const keel::Array<Value> &results, const Dims &outDims,
-                                 keel::Allocator *mr)
+static Value packHigherOrderOutput(const keel::Array<Value> &results, const Dims &outDims,
+                                   bool uniform, const char *fn, keel::Allocator *mr)
 {
     const keel::usize n = results.size();
+    if (!uniform) {
+        Value out = allocCellShape(outDims, mr);
+        for (keel::usize k = 0u; k < n; ++k)
+            out.cellAt(k) = results[k];
+        return out;
+    }
     if (n == 0u)
         return allocMatrixShape(outDims, ValueType::DOUBLE, mr);
+    for (keel::usize k = 0u; k < n; ++k) {
+        if (!results[k].isScalar())
+            throw Error(keel::format("{}: fn returned a non-scalar; pass 'UniformOutput', false", fn),
+                        0, 0, fn, "", keel::format_small<96>("numkit:{}:notScalar", fn).c_str());
+    }
     if (results[0].isObject())
         return Value::objectConcatN(results.data(), n, outDims, mr);
     if (results[0].isLogical()) {
         Value out = allocMatrixShape(outDims, ValueType::LOGICAL, mr);
         for (keel::usize k = 0u; k < n; ++k)
             out.logicalDataMut()[k] = results[k].toBool() ? 1u : 0u;
+        return out;
+    }
+    if (results[0].isChar()) {
+        Value out = allocMatrixShape(outDims, ValueType::CHAR, mr);
+        char *od = out.charDataMut();
+        for (keel::usize k = 0u; k < n; ++k) {
+            od[k] = results[k].isChar() && !results[k].isEmpty()
+                ? results[k].charData()[0]
+                : '\0';
+        }
         return out;
     }
     if (results[0].isString()) {
@@ -89,21 +110,22 @@ static Value packArrayfunUniform(const keel::Array<Value> &results, const Dims &
             Value out = allocMatrixShape(outDims, ValueType::COMPLEX_SINGLE, mr);
             keel::c32 *od = out.complexSingleDataMut();
             for (keel::usize k = 0u; k < n; ++k) {
-                if (results[k].type() == ValueType::COMPLEX_SINGLE)
-                    od[k] = results[k].complexSingleData()[0];
-                else
-                    od[k] = keel::c32(results[k].singleData()[0], keel::f32{0.0});
+                od[k] = (results[k].type() == ValueType::COMPLEX_SINGLE)
+                            ? results[k].complexSingleData()[0]
+                            : keel::c32(results[k].singleData()[0], keel::f32{0.0});
             }
             return out;
         }
         Value out = allocMatrixShape(outDims, ValueType::COMPLEX, mr);
         keel::c64 *od = out.complexDataMut();
-        for (keel::usize k = 0u; k < n; ++k) {
-            if (results[k].isComplex())
-                od[k] = results[k].toComplex();
-            else
-                od[k] = keel::c64(results[k].toScalar(), 0.0);
-        }
+        for (keel::usize k = 0u; k < n; ++k)
+            od[k] = results[k].isComplex() ? results[k].toComplex() : keel::c64(results[k].toScalar(), 0.0);
+        return out;
+    }
+    if (allSingleOrCxSingle) {
+        Value out = allocMatrixShape(outDims, ValueType::SINGLE, mr);
+        for (keel::usize k = 0u; k < n; ++k)
+            out.singleDataMut()[k] = results[k].singleData()[0];
         return out;
     }
     Value out = allocMatrixShape(outDims, ValueType::DOUBLE, mr);
@@ -112,47 +134,22 @@ static Value packArrayfunUniform(const keel::Array<Value> &results, const Dims &
     return out;
 }
 
-static Value cellfun(FnHandle fn, const Value &c, bool uniformOutput, keel::Allocator *mr)
+template <typename Apply>
+static void runHigherOrderMulti(keel::usize nElem, const Dims &outDims, bool uniform,
+                                keel::usize nout, const char *fn, Apply applyElem,
+                                keel::MutArrayRef<Value> outs, keel::Allocator *mr)
 {
-    if (!c.isCell())
-        throw Error("cellfun: second argument must be a cell array",
-                    0, 0, "cellfun", "", "numkit:cellfun:notCell");
-
-    const keel::usize n = c.numel();
-    keel::ArenaTemp scratch = keel::get_scratch(mr);
-    keel::Array<Value> results(scratch.allocator());
-    results.reserve(n);
-    for (keel::usize i = 0u; i < n; ++i) {
-        Value arg = c.cellAt(i);
-        Value out;
-        keel::ArrayRef<Value> ar(&arg, 1u);
-        keel::MutArrayRef<Value> ou(&out, 1u);
-        fn(ar, ou, mr);
-        results.push_back(keel::move(out));
+    keel::Array<keel::Array<Value>> cols(nout);
+    for (keel::usize j = 0u; j < nout; ++j)
+        cols[j].reserve(nElem);
+    keel::Array<Value> rowOut(nout);
+    for (keel::usize i = 0u; i < nElem; ++i) {
+        applyElem(i, keel::MutArrayRef<Value>(rowOut.data(), nout));
+        for (keel::usize j = 0u; j < nout; ++j)
+            cols[j].push_back(keel::move(rowOut[j]));
     }
-
-    if (uniformOutput) {
-        const ValueType outT = (n > 0u && results[0].isLogical())
-                                   ? ValueType::LOGICAL
-                                   : ValueType::DOUBLE;
-        auto out = allocMatrixShape(c.dims(), outT, mr);
-        for (keel::usize i = 0u; i < n; ++i) {
-            const Value &v = results[i];
-            if (!v.isScalar())
-                throw Error("cellfun: fn returned a non-scalar; pass 'UniformOutput', false",
-                            0, 0, "cellfun", "", "numkit:cellfun:notScalar");
-            if (outT == ValueType::LOGICAL)
-                out.logicalDataMut()[i] = v.toBool() ? 1u : 0u;
-            else
-                out.doubleDataMut()[i] = v.toScalar();
-        }
-        return out;
-    }
-
-    Value out = allocCellShape(c.dims(), mr);
-    for (keel::usize i = 0u; i < n; ++i)
-        out.cellAt(i) = keel::move(results[i]);
-    return out;
+    for (keel::usize j = 0u; j < nout && j < outs.size(); ++j)
+        outs[j] = packHigherOrderOutput(cols[j], outDims, uniform, fn, mr);
 }
 
 struct CellfunCallbackBuiltin : CallbackBuiltin
@@ -168,7 +165,10 @@ struct CellfunCallbackBuiltin : CallbackBuiltin
             return nullptr;
         if (args.size() > 2u && args[2].isCell())
             return nullptr;
-        const bool uniform = hf::parseUniformOutputFlag(args, 2u, "cellfun");
+        const hf::HigherOrderOpts opts = hf::parseHigherOrderOpts(args, 2u, "cellfun");
+        if (!opts.errorHandler.isUnset())
+            return nullptr;
+        const bool uniform = opts.uniform;
         auto *mr = eng.allocator();
         Value cellArg = args[1];
         Dims outDims = cellArg.dims();
@@ -182,78 +182,12 @@ struct CellfunCallbackBuiltin : CallbackBuiltin
             return callArgs;
         };
         cont->pack = [uniform, outDims, mr](keel::Array<Value> &results) -> Value {
-            const keel::usize n = results.size();
-            if (uniform) {
-                const ValueType outT = (n > 0u && results[0].isLogical())
-                                           ? ValueType::LOGICAL
-                                           : ValueType::DOUBLE;
-                Value out = allocMatrixShape(outDims, outT, mr);
-                for (keel::usize k = 0u; k < n; ++k) {
-                    const Value &v = results[k];
-                    if (!v.isScalar())
-                        throw Error("cellfun: fn returned a non-scalar; pass 'UniformOutput', "
-                                    "false",
-                                    0, 0, "cellfun", "", "numkit:cellfun:notScalar");
-                    if (outT == ValueType::LOGICAL)
-                        out.logicalDataMut()[k] = v.toBool() ? 1u : 0u;
-                    else
-                        out.doubleDataMut()[k] = v.toScalar();
-                }
-                return out;
-            }
-            Value out = allocCellShape(outDims, mr);
-            for (keel::usize k = 0u; k < n; ++k)
-                out.cellAt(k) = results[k];
-            return out;
+            return packHigherOrderOutput(results, outDims, uniform, "cellfun", mr);
         };
         cont->results.reserve(cont->n);
         return cont;
     }
 };
-
-template <typename Apply>
-static Value cellfunN(keel::ArrayRef<Value> cells, bool uniformOutput, Apply apply,
-                      keel::Allocator *mr)
-{
-    const keel::usize nc = cells.size();
-    const Value &C0 = cells[0];
-    const keel::usize n = C0.numel();
-    keel::ArenaTemp scratch = keel::get_scratch(mr);
-    keel::Array<Value> results(scratch.allocator());
-    results.reserve(n);
-    keel::Array<Value> argbuf(nc, scratch.allocator());
-    for (keel::usize i = 0u; i < n; ++i) {
-        for (keel::usize k = 0u; k < nc; ++k)
-            argbuf[k] = cells[k].cellAt(i);
-        Value out;
-        keel::ArrayRef<Value> ar(argbuf.data(), nc);
-        keel::MutArrayRef<Value> ou(&out, 1u);
-        apply(ar, ou, mr);
-        results.push_back(keel::move(out));
-    }
-    const auto &d = C0.dims();
-    if (uniformOutput) {
-        const ValueType outT = (n > 0u && results[0].isLogical())
-                                   ? ValueType::LOGICAL
-                                   : ValueType::DOUBLE;
-        Value out = allocMatrixShape(d, outT, mr);
-        for (keel::usize i = 0u; i < n; ++i) {
-            const Value &v = results[i];
-            if (!v.isScalar())
-                throw Error("cellfun: fn returned a non-scalar; pass 'UniformOutput', false",
-                            0, 0, "cellfun", "", "numkit:cellfun:notScalar");
-            if (outT == ValueType::LOGICAL)
-                out.logicalDataMut()[i] = v.toBool() ? 1u : 0u;
-            else
-                out.doubleDataMut()[i] = v.toScalar();
-        }
-        return out;
-    }
-    Value out = allocCellShape(d, mr);
-    for (keel::usize i = 0u; i < n; ++i)
-        out.cellAt(i) = keel::move(results[i]);
-    return out;
-}
 
 static Value cellfunStringForm(keel::ArrayRef<Value> args, keel::Allocator *mr,
                                const Engine *engine)
@@ -340,15 +274,18 @@ static Value cellfunStringForm(keel::ArrayRef<Value> args, keel::Allocator *mr,
     return out;
 }
 
-void rt_cellfun(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs,
+void rt_cellfun(keel::ArrayRef<Value> args, keel::usize nargout, keel::MutArrayRef<Value> outs,
                 CallContext &ctx)
 {
     if (args.size() < 2u)
         throw Error("cellfun: requires at least 2 arguments (fn, C)",
                     0, 0, "cellfun", "", "numkit:cellfun:nargin");
     auto *mr = ctx.engine->allocator();
+    const keel::usize nout = keel::max<keel::usize>(nargout, 1u);
 
     if (args[0].isText()) {
+        if (nout > 1u)
+            throw Error("cellfun: too many output arguments", 0, 0, "cellfun", "", "numkit:cellfun:maxlhs");
         outs[0] = cellfunStringForm(args, mr, coreEnginePtr(ctx));
         return;
     }
@@ -359,32 +296,7 @@ void rt_cellfun(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value
     if (nCells == 0u)
         throw Error("cellfun: second argument must be a cell array",
                     0, 0, "cellfun", "", "numkit:cellfun:notCell");
-    const bool uniform = hf::parseUniformOutputFlag(args, 1u + nCells, "cellfun");
-
-    if (nCells == 1u) {
-        hf::BuiltinFn f = hf::BuiltinFn::Numel;
-        const bool isBuiltin = hf::tryParseBuiltinHandle(args[0], f, "cellfun");
-        if (uniform && isBuiltin && hf::builtinReturnsString(f))
-            throw Error("cellfun: @class output must use UniformOutput=false",
-                        0, 0, "cellfun", "", "numkit:cellfun:nonUniform");
-        if (isBuiltin) {
-            auto cb = [f](keel::ArrayRef<Value> ar, keel::MutArrayRef<Value> ou,
-                          keel::Allocator *mr_) {
-                ou[0] = hf::applyBuiltin(mr_, f, ar[0], "cellfun");
-            };
-            outs[0] = cellfun(cb, args[1], uniform, mr);
-        } else {
-            const auto &handle = args[0];
-            auto cb = [&ctx, &handle](keel::ArrayRef<Value> ar, keel::MutArrayRef<Value> ou,
-                                      keel::Allocator * /*mr*/) {
-                auto r = ctx.engine->callFunctionHandleMulti(handle, ar, ou.size());
-                for (keel::usize i = 0u; i < ou.size() && i < r.size(); ++i)
-                    ou[i] = keel::move(r[i]);
-            };
-            outs[0] = cellfun(cb, args[1], uniform, mr);
-        }
-        return;
-    }
+    const hf::HigherOrderOpts opts = hf::parseHigherOrderOpts(args, 1u + nCells, "cellfun");
 
     const keel::usize n0 = args[1].numel();
     for (keel::usize k = 1u; k < nCells; ++k) {
@@ -392,14 +304,27 @@ void rt_cellfun(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value
             throw Error("cellfun: all of the input cell arrays must be the same size",
                         0, 0, "cellfun", "", "numkit:cellfun:size");
     }
-    const auto &handle = args[0];
-    auto cb = [&ctx, &handle](keel::ArrayRef<Value> ar, keel::MutArrayRef<Value> ou,
-                              keel::Allocator * /*mr*/) {
-        auto r = ctx.engine->callFunctionHandleMulti(handle, ar, ou.size());
-        for (keel::usize i = 0u; i < ou.size() && i < r.size(); ++i)
-            ou[i] = keel::move(r[i]);
+
+    hf::BuiltinFn f = hf::BuiltinFn::Numel;
+    const bool isBuiltin = (nCells == 1u && nout == 1u) ? hf::tryParseBuiltinHandle(args[0], f, "cellfun") : false;
+    if (opts.uniform && isBuiltin && hf::builtinReturnsString(f))
+        throw Error("cellfun: @class output must use UniformOutput=false",
+                    0, 0, "cellfun", "", "numkit:cellfun:nonUniform");
+
+    keel::Array<Value> argbuf(nCells);
+    auto applyElem = [&](keel::usize i, keel::MutArrayRef<Value> ou) {
+        for (keel::usize k = 0u; k < nCells; ++k)
+            argbuf[k] = args[1u + k].cellAt(i);
+        if (isBuiltin) {
+            ou[0] = hf::applyBuiltin(mr, f, argbuf[0], "cellfun");
+            return;
+        }
+        auto r = hf::evalHandleWithErrorHandler(coreEngine(ctx), args[0], opts.errorHandler,
+                                                argbuf.as_ref(), i, nout, mr);
+        for (keel::usize j = 0u; j < ou.size() && j < r.size(); ++j)
+            ou[j] = keel::move(r[j]);
     };
-    outs[0] = cellfunN(keel::ArrayRef<Value>(&args[1], nCells), uniform, cb, mr);
+    runHigherOrderMulti(n0, args[1].dims(), opts.uniform, nout, "cellfun", applyElem, outs, mr);
 }
 
 struct ArrayfunCallbackBuiltin : CallbackBuiltin
@@ -459,19 +384,14 @@ struct ArrayfunCallbackBuiltin : CallbackBuiltin
             return callArgs;
         };
         cont->pack = [uniform, outDims, mr](keel::Array<Value> &results) -> Value {
-            if (uniform)
-                return packArrayfunUniform(results, outDims, mr);
-            Value out = allocCellShape(outDims, mr);
-            for (keel::usize k = 0u; k < results.size(); ++k)
-                out.cellAt(k) = results[k];
-            return out;
+            return packHigherOrderOutput(results, outDims, uniform, "arrayfun", mr);
         };
         cont->results.reserve(n);
         return cont;
     }
 };
 
-void rt_arrayfun(keel::ArrayRef<Value> args, keel::usize /*nargout*/,
+void rt_arrayfun(keel::ArrayRef<Value> args, keel::usize nargout,
                  keel::MutArrayRef<Value> outs, CallContext &ctx)
 {
     if (args.size() < 2u)
@@ -481,17 +401,19 @@ void rt_arrayfun(keel::ArrayRef<Value> args, keel::usize /*nargout*/,
     const Value &handle = args[0];
 
     bool uniformOutput = true;
+    Value errorHandler;
     keel::Array<const Value *> inputs;
     inputs.reserve(args.size() - 1u);
     for (keel::usize i = 1u; i < args.size(); ++i) {
         if (args[i].isText() && i + 1u < args.size()) {
             keel::String key = args[i].toString();
             if (key.equals_ignore_ascii_case("uniformoutput")) {
-                uniformOutput = args[i + 1u].toScalar() != 0.0;
+                uniformOutput = args[i + 1u].toBool();
                 ++i;
                 continue;
             }
             if (key.equals_ignore_ascii_case("errorhandler")) {
+                errorHandler = args[i + 1u];
                 ++i;
                 continue;
             }
@@ -507,86 +429,18 @@ void rt_arrayfun(keel::ArrayRef<Value> args, keel::usize /*nargout*/,
             throw numkit::Error("arrayfun: all input arrays must be the same size");
     }
     auto *mr = ctx.engine->allocator();
-
-    keel::ArenaTemp scratch = keel::get_scratch(mr);
-    keel::Array<keel::ArrayRef<keel::f64>> inputViews(inputs.size(), scratch.allocator());
-    for (keel::usize k = 0u; k < inputs.size(); ++k)
-        inputViews[k] = inputs[k]->viewDouble(scratch);
+    const keel::usize nout = keel::max<keel::usize>(nargout, 1u);
 
     keel::Array<Value> callArgs(inputs.size());
-    if (uniformOutput) {
-        keel::Array<Value> results;
-        results.reserve(n);
-        for (keel::usize i = 0u; i < n; ++i) {
-            for (keel::usize k = 0u; k < inputs.size(); ++k)
-                callArgs[k] = Value::scalar(inputViews[k][i], mr);
-            results.push_back(ctx.engine->callFunctionHandle(
-                handle,
-                keel::ArrayRef<Value>(callArgs.data(), callArgs.size()),
-                ctx.env));
-        }
-        if (!outs.empty())
-            outs[0] = packArrayfunUniform(results, inputs[0]->dims(), mr);
-    } else {
-        auto cell = allocCellShape(inputs[0]->dims(), mr);
-        for (keel::usize i = 0u; i < n; ++i) {
-            for (keel::usize k = 0u; k < inputs.size(); ++k)
-                callArgs[k] = Value::scalar(inputViews[k][i], mr);
-            Value r = ctx.engine->callFunctionHandle(
-                handle,
-                keel::ArrayRef<Value>(callArgs.data(), callArgs.size()),
-                ctx.env);
-            cell.cellAt(i) = keel::move(r);
-        }
-        if (!outs.empty())
-            outs[0] = keel::move(cell);
-    }
-}
-
-static Value structfun(FnHandle fn, const Value &s, bool uniformOutput, keel::Allocator *mr)
-{
-    if (!s.isStruct())
-        throw Error("structfun: second argument must be a scalar struct",
-                    0, 0, "structfun", "", "numkit:structfun:notStruct");
-
-    const auto &fields = s.structFields();
-    keel::ArenaTemp scratch = keel::get_scratch(mr);
-    const auto ordered = s.fieldNamesInOrder(scratch.allocator());
-    const keel::usize n = ordered.size();
-    keel::Array<Value> results(scratch.allocator());
-    results.reserve(n);
-    for (keel::usize i = 0u; i < n; ++i) {
-        const auto *valPtr = fields.get(ordered[i]);
-        Value arg = valPtr ? *valPtr : Value();
-        Value out;
-        keel::ArrayRef<Value> ar(&arg, 1u);
-        keel::MutArrayRef<Value> ou(&out, 1u);
-        fn(ar, ou, mr);
-        results.push_back(keel::move(out));
-    }
-
-    if (uniformOutput) {
-        const ValueType outT = (n > 0u && results[0].isLogical())
-                                   ? ValueType::LOGICAL
-                                   : ValueType::DOUBLE;
-        auto out = Value::matrix(n, 1u, outT, mr);
-        for (keel::usize i = 0u; i < n; ++i) {
-            const Value &v = results[i];
-            if (!v.isScalar())
-                throw Error("structfun: fn returned a non-scalar; pass 'UniformOutput', false",
-                            0, 0, "structfun", "", "numkit:structfun:notScalar");
-            if (outT == ValueType::LOGICAL)
-                out.logicalDataMut()[i] = v.toBool() ? 1u : 0u;
-            else
-                out.doubleDataMut()[i] = v.toScalar();
-        }
-        return out;
-    }
-
-    auto out = Value::cell(n, 1u, mr);
-    for (keel::usize i = 0u; i < n; ++i)
-        out.cellAt(i) = keel::move(results[i]);
-    return out;
+    auto applyElem = [&](keel::usize i, keel::MutArrayRef<Value> ou) {
+        for (keel::usize k = 0u; k < inputs.size(); ++k)
+            callArgs[k] = inputs[k]->elemAt(i, mr);
+        auto r = hf::evalHandleWithErrorHandler(coreEngine(ctx), handle, errorHandler,
+                                                callArgs.as_ref(), i, nout, mr);
+        for (keel::usize j = 0u; j < ou.size() && j < r.size(); ++j)
+            ou[j] = keel::move(r[j]);
+    };
+    runHigherOrderMulti(n, inputs[0]->dims(), uniformOutput, nout, "arrayfun", applyElem, outs, mr);
 }
 
 struct StructfunCallbackBuiltin : CallbackBuiltin
@@ -600,7 +454,10 @@ struct StructfunCallbackBuiltin : CallbackBuiltin
             return nullptr;
         if (!args[1].isStruct() || args[1].isStructArray())
             return nullptr;
-        const bool uniform = hf::parseUniformOutputFlag(args, 2u, "structfun");
+        const hf::HigherOrderOpts opts = hf::parseHigherOrderOpts(args, 2u, "structfun");
+        if (!opts.errorHandler.isUnset())
+            return nullptr;
+        const bool uniform = opts.uniform;
         auto *mr = eng.allocator();
         const auto &fields = args[1].structFields();
         const auto ordered = args[1].fieldNamesInOrder();
@@ -620,67 +477,48 @@ struct StructfunCallbackBuiltin : CallbackBuiltin
             return callArgs;
         };
         cont->pack = [uniform, mr](keel::Array<Value> &results) -> Value {
-            const keel::usize n = results.size();
-            if (uniform) {
-                const ValueType outT = (n > 0u && results[0].isLogical())
-                                           ? ValueType::LOGICAL
-                                           : ValueType::DOUBLE;
-                Value out = Value::matrix(n, 1u, outT, mr);
-                for (keel::usize k = 0u; k < n; ++k) {
-                    const Value &v = results[k];
-                    if (!v.isScalar())
-                        throw Error("structfun: fn returned a non-scalar; pass 'UniformOutput', "
-                                    "false",
-                                    0, 0, "structfun", "", "numkit:structfun:notScalar");
-                    if (outT == ValueType::LOGICAL)
-                        out.logicalDataMut()[k] = v.toBool() ? 1u : 0u;
-                    else
-                        out.doubleDataMut()[k] = v.toScalar();
-                }
-                return out;
-            }
-            Value out = Value::cell(n, 1u, mr);
-            for (keel::usize k = 0u; k < n; ++k)
-                out.cellAt(k) = results[k];
-            return out;
+            return packHigherOrderOutput(results, Dims(results.size(), 1u), uniform, "structfun", mr);
         };
         cont->results.reserve(cont->n);
         return cont;
     }
 };
 
-void rt_structfun(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs,
+void rt_structfun(keel::ArrayRef<Value> args, keel::usize nargout, keel::MutArrayRef<Value> outs,
                   CallContext &ctx)
 {
     if (args.size() < 2u)
         throw Error("structfun: requires at least 2 arguments (fn, S)",
                     0, 0, "structfun", "", "numkit:structfun:nargin");
-    const bool uniform = hf::parseUniformOutputFlag(args, 2u, "structfun");
-
+    if (!args[1].isStruct() || args[1].isStructArray())
+        throw Error("structfun: second argument must be a scalar struct",
+                    0, 0, "structfun", "", "numkit:structfun:notStruct");
+    const hf::HigherOrderOpts opts = hf::parseHigherOrderOpts(args, 2u, "structfun");
     auto *mr = ctx.engine->allocator();
-    hf::BuiltinFn f = hf::BuiltinFn::Numel;
-    const bool isBuiltin = hf::tryParseBuiltinHandle(args[0], f, "structfun");
+    const keel::usize nout = keel::max<keel::usize>(nargout, 1u);
 
-    if (uniform && isBuiltin && hf::builtinReturnsString(f))
+    hf::BuiltinFn f = hf::BuiltinFn::Numel;
+    const bool isBuiltin = (nout == 1u) ? hf::tryParseBuiltinHandle(args[0], f, "structfun") : false;
+    if (opts.uniform && isBuiltin && hf::builtinReturnsString(f))
         throw Error("structfun: @class output must use UniformOutput=false",
                     0, 0, "structfun", "", "numkit:structfun:nonUniform");
 
-    if (isBuiltin) {
-        auto cb = [f](keel::ArrayRef<Value> ar, keel::MutArrayRef<Value> ou,
-                      keel::Allocator *mr_) {
-            ou[0] = hf::applyBuiltin(mr_, f, ar[0], "structfun");
-        };
-        outs[0] = structfun(cb, args[1], uniform, mr);
-    } else {
-        const auto &handle = args[0];
-        auto cb = [&ctx, &handle](keel::ArrayRef<Value> ar, keel::MutArrayRef<Value> ou,
-                                  keel::Allocator * /*mr*/) {
-            auto r = ctx.engine->callFunctionHandleMulti(handle, ar, ou.size());
-            for (keel::usize i = 0u; i < ou.size() && i < r.size(); ++i)
-                ou[i] = keel::move(r[i]);
-        };
-        outs[0] = structfun(cb, args[1], uniform, mr);
-    }
+    const auto &fields = args[1].structFields();
+    const auto ordered = args[1].fieldNamesInOrder(mr);
+    const keel::usize n = ordered.size();
+    auto applyElem = [&](keel::usize i, keel::MutArrayRef<Value> ou) {
+        const auto *valPtr = fields.get(ordered[i]);
+        Value arg = valPtr ? *valPtr : Value();
+        if (isBuiltin) {
+            ou[0] = hf::applyBuiltin(mr, f, arg, "structfun");
+            return;
+        }
+        auto r = hf::evalHandleWithErrorHandler(coreEngine(ctx), args[0], opts.errorHandler,
+                                                keel::ArrayRef<Value>(&arg, 1u), i, nout, mr);
+        for (keel::usize j = 0u; j < ou.size() && j < r.size(); ++j)
+            ou[j] = keel::move(r[j]);
+    };
+    runHigherOrderMulti(n, Dims(n, 1u), opts.uniform, nout, "structfun", applyElem, outs, mr);
 }
 
 } // namespace detail

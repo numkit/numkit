@@ -78,6 +78,7 @@ enum class TokenType {
     // its centralized advance() helper, so script-level grammar is
     // unaffected.
     COMMENT,
+    RAW_CHAR,
     END_OF_INPUT
 };
 

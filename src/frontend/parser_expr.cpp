@@ -423,6 +423,10 @@ ASTNodePtr Parser::parsePrimary()
         callNode->children.push_back(keel::move(argStr));
         return callNode;
     }
+    case TokenType::RAW_CHAR: {
+        keel::String err = keel::format("Unexpected character '{}'", current().value);
+        throw numkit::Error(err.c_str());
+    }
     default: {
         keel::String err = keel::format("Unexpected token '{}' at line {} col {}",
                                         current().value, ln, cl);

@@ -466,6 +466,14 @@ keel::Array<Token> Lexer::tokenize()
         if (readOperator())
             continue;
 
+        if (keel::as<keel::u8>(c) > 0x20u && keel::as<keel::u8>(c) != 0x7fu) {
+            const keel::i32 al = line_, ac = col_;
+            const char raw[2] = {c, '\0'};
+            advance();
+            addToken(TokenType::RAW_CHAR, raw, al, ac);
+            continue;
+        }
+
         keel::String msg = keel::format("Unexpected character '{}'", c);
         error(msg);
     }

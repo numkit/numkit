@@ -130,17 +130,27 @@ inline Value applyBuiltin(keel::Allocator *mr, BuiltinFn f, const Value &v,
                  0, 0, fn, "", keel::format("numkit:{}:internal", fn));
 }
 
-inline bool parseUniformOutputFlag(keel::ArrayRef<Value> args, keel::usize dataArgCount,
-                                   const char *fn)
-{
+struct HigherOrderOpts {
     bool uniform = true;
+    Value errorHandler;
+};
+
+inline HigherOrderOpts parseHigherOrderOpts(keel::ArrayRef<Value> args, keel::usize dataArgCount,
+                                            const char *fn)
+{
+    HigherOrderOpts opts;
     for (keel::usize i = dataArgCount; i + 1 < args.size(); i += 2) {
         if (!args[i].isText())
             throw Error(keel::format("{}: expected option name (string)", fn),
                          0, 0, fn, "", keel::format("numkit:{}:badFlag", fn));
         const keel::String key = args[i].toString();
         if (key.equals_ignore_ascii_case("uniformoutput")) {
-            uniform = args[i + 1].toBool();
+            opts.uniform = args[i + 1].toBool();
+        } else if (key.equals_ignore_ascii_case("errorhandler")) {
+            if (!args[i + 1].isFuncHandle())
+                throw Error(keel::format("{}: ErrorHandler must be a function handle", fn),
+                             0, 0, fn, "", keel::format("numkit:{}:badErrorHandler", fn));
+            opts.errorHandler = args[i + 1];
         } else {
             throw Error(keel::format("{}: unsupported option '{}'", fn, key),
                          0, 0, fn, "", keel::format("numkit:{}:badFlag", fn));
@@ -149,7 +159,38 @@ inline bool parseUniformOutputFlag(keel::ArrayRef<Value> args, keel::usize dataA
     if ((args.size() - dataArgCount) % 2 != 0)
         throw Error(keel::format("{}: option name without value", fn),
                      0, 0, fn, "", keel::format("numkit:{}:badFlag", fn));
-    return uniform;
+    return opts;
+}
+
+inline bool parseUniformOutputFlag(keel::ArrayRef<Value> args, keel::usize dataArgCount,
+                                   const char *fn)
+{
+    return parseHigherOrderOpts(args, dataArgCount, fn).uniform;
+}
+
+inline keel::Array<Value> evalHandleWithErrorHandler(Engine &eng,
+                                                     const Value &handle,
+                                                     const Value &errHandler,
+                                                     keel::ArrayRef<Value> callArgs,
+                                                     keel::usize elemIdx,
+                                                     keel::usize nout,
+                                                     keel::Allocator *mr)
+{
+    if (errHandler.isUnset() || !errHandler.isFuncHandle())
+        return eng.callFunctionHandleMulti(handle, callArgs, nout);
+    try {
+        return eng.callFunctionHandleMulti(handle, callArgs, nout);
+    } catch (const Error &e) {
+        Value errS = Value::structure(mr);
+        errS.field("identifier") = Value::fromString(e.identifier(), mr);
+        errS.field("message") = Value::fromString(e.what(), mr);
+        errS.field("index") = Value::scalar(keel::as<keel::f64>(elemIdx + 1u), mr);
+        keel::Array<Value> ehArgs(1u + callArgs.size());
+        ehArgs[0] = keel::move(errS);
+        for (keel::usize k = 0u; k < callArgs.size(); ++k)
+            ehArgs[1u + k] = callArgs[k];
+        return eng.callFunctionHandleMulti(errHandler, ehArgs.as_ref(), nout);
+    }
 }
 
 } // namespace numkit::lang::detail::handlefn

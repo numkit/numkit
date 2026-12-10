@@ -362,8 +362,17 @@ void VM::popCallFrame(Value retVal)
         R_ = nullptr;
         lastResult_ = keel::move(retVal);
     }
-    if (!isScriptFrame && engine_.hasPendingFinalizers())
-        engine_.drainUnreferencedFinalizers();
+    if (!isScriptFrame && engine_.hasPendingFinalizers()) {
+        if (frames_.empty()) {
+            Value savedLast = keel::move(lastResult_);
+            keel::Array<Value> savedBuf = keel::move(returnBuf_);
+            engine_.drainUnreferencedFinalizers();
+            lastResult_ = keel::move(savedLast);
+            returnBuf_ = keel::move(savedBuf);
+        } else {
+            engine_.drainUnreferencedFinalizers();
+        }
+    }
 }
 
 void VM::forSetVar(Value &varReg, const ForState &fs)

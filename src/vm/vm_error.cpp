@@ -7,6 +7,7 @@
 #include <keel/string.h>
 #include "compiler/bytecode.hpp"
 #include "debug/debugger.hpp"
+#include "engine/engine_internal.hpp"
 #include <numkit/core/engine.hpp>
 #include "vm/vm.hpp"
 #include <numkit/value/error.hpp>
@@ -112,7 +113,15 @@ bool VM::dispatchTryCatch(const char *msg, const char *identifier)
     }
 
     engine_.recordLastError(msg, identifier, stack.as_ref());
-    frame.R[th.exReg] = makeExceptionStruct(msg, identifier, stack.as_ref(), keel::default_allocator());
+    Value exStruct = makeExceptionStruct(msg, identifier, stack.as_ref(), keel::default_allocator());
+    Value cause = EngineAccess::takePendingThrowCause(engine_);
+    if (!cause.isUnset() && cause.isCell()) {
+        exStruct.field("cause") = cause;
+        Value le = engine_.lastError();
+        le.field("cause") = keel::move(cause);
+        engine_.setLastError(le);
+    }
+    frame.R[th.exReg] = keel::move(exStruct);
     frame.ip = th.catchIp;
     return true;
 }

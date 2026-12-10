@@ -130,7 +130,8 @@ bool Parser::isCommandStyleCall() const
             && (operand.type == TokenType::IDENTIFIER
                 || operand.type == TokenType::NUMBER
                 || operand.type == TokenType::STRING
-                || operand.type == TokenType::DQSTRING);
+                || operand.type == TokenType::DQSTRING
+                || operand.type == TokenType::RAW_CHAR);
     }
 
     // Relative path in command form: e.g. `load ../sampleEEGdata` or `load ./foo`
@@ -213,6 +214,7 @@ bool Parser::isCommandStyleCall() const
     case TokenType::KW_TRUE:
     case TokenType::KW_FALSE:
     case TokenType::KW_GLOBAL:
+    case TokenType::RAW_CHAR:
         return true;
     case TokenType::KW_IF:
         return current().value == "dbstop" || current().value == "dbclear";

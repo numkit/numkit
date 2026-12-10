@@ -125,22 +125,22 @@ void rt_localfunctions(keel::ArrayRef<Value>, keel::usize, keel::MutArrayRef<Val
     outs[0] = Value::cell(0, 1, ctx.engine->allocator());
 }
 
-void rt_class(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs,
+void rt_class(keel::ArrayRef<Value> args, keel::usize nargout, keel::MutArrayRef<Value> outs,
                CallContext &ctx)
 {
-    if (args.empty())
-        throw numkit::Error("class requires an argument");
+    argcheck::checkNargin(args.size(), 1u, 1u, "class");
+    argcheck::checkNargout(nargout, 1u, "class");
     outs[0] = Value::fromString(
         args[0].isObject() ? args[0].objectClassNameRef()
                            : keel::StringRef(mtypeName(args[0].type())),
         ctx.engine->allocator());
 }
 
-void rt_isa(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs,
+void rt_isa(keel::ArrayRef<Value> args, keel::usize nargout, keel::MutArrayRef<Value> outs,
              CallContext &ctx)
 {
-    if (args.size() < 2)
-        throw numkit::Error("isa requires two arguments");
+    argcheck::checkNargin(args.size(), 2u, 2u, "isa");
+    argcheck::checkNargout(nargout, 1u, "isa");
     const keel::StringRef target = args[1].asStringRef();
     const Value &x = args[0];
     bool result = false;
@@ -180,11 +180,16 @@ void rt_isa(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> ou
     outs[0] = Value::logicalScalar(result, ctx.engine->allocator());
 }
 
-void rt_isobject(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs,
+void rt_isobject(keel::ArrayRef<Value> args, keel::usize nargout, keel::MutArrayRef<Value> outs,
                   CallContext &ctx)
 {
-    outs[0] = Value::logicalScalar(!args.empty() && args[0].isObject(),
-                                   ctx.engine->allocator());
+    argcheck::checkNargin(args.size(), 1u, 1u, "isobject");
+    argcheck::checkNargout(nargout, 1u, "isobject");
+    const Value &x = args[0];
+    const bool isMcos = x.isObject() || x.isString()
+                        || (x.isStruct() && x.hasField("identifier")
+                            && x.hasField("message") && x.hasField("stack"));
+    outs[0] = Value::logicalScalar(isMcos, ctx.engine->allocator());
 }
 
 void rt_properties(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs,
@@ -400,6 +405,18 @@ void rt_nargout(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value
                             ctx.engine->allocator());
 }
 
+void rt_namelengthmax(keel::ArrayRef<Value> args, keel::usize nargout,
+                      keel::MutArrayRef<Value> outs, CallContext &ctx)
+{
+    if (!args.empty())
+        throw Error("namelengthmax: too many input arguments", 0, 0,
+                    "namelengthmax", "", "numkit:namelengthmax:maxrhs");
+    if (nargout > 1u)
+        throw Error("namelengthmax: too many output arguments", 0, 0,
+                    "namelengthmax", "", "numkit:namelengthmax:maxlhs");
+    outs[0] = Value::scalar(2048.0, ctx.engine->allocator());
+}
+
 struct RegEntry {
     const char *name;
     void (*fn)(keel::ArrayRef<Value>, keel::usize, keel::MutArrayRef<Value>, CallContext &);
@@ -419,6 +436,7 @@ constexpr RegEntry kReflectionFns[] = {
     {"metaclass", &rt_metaclass},
     {"nargin", &rt_nargin},
     {"nargout", &rt_nargout},
+    {"namelengthmax", &rt_namelengthmax},
 };
 
 } // namespace

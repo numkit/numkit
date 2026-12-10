@@ -26,6 +26,12 @@ void error(keel::ArrayRef<Value> args)
     if (args.empty())
         throw Error("Error");
 
+    if (args.size() == 1
+        && ((args[0].isStruct() && args[0].isEmpty())
+            || (args[0].isChar() && args[0].toString().empty()))) {
+        return;
+    }
+
     // error(MException-struct)
     if (args[0].isStruct()) {
         keel::String msg = args[0].hasField("message") ? args[0].field("message").toString()
@@ -92,7 +98,24 @@ Value mexception(keel::ArrayRef<Value> args, keel::Allocator *mr)
     me.field("identifier") = Value::fromString(id, mr);
     me.field("message") = Value::fromString(msg, mr);
     me.field("stack") = Value::structArray(0, 1, mr);
+    me.field("cause") = Value::cell(0, 1, mr);
     return me;
+}
+
+Value addCauseStruct(const Value &baseMe, const Value &causeMe, keel::Allocator *mr)
+{
+    if (!baseMe.isStruct() || !causeMe.isStruct())
+        throw Error("addCause: both arguments must be MException values",
+                    0, 0, "addCause", "", "numkit:MException:badCause");
+    Value out = baseMe;
+    Value existing = out.hasField("cause") ? out.field("cause") : Value::cell(0, 1, mr);
+    const keel::usize n = existing.isCell() ? existing.numel() : 0u;
+    Value next = Value::cell(n + 1u, 1u, mr);
+    for (keel::usize i = 0u; i < n; ++i)
+        next.cellAt(i) = existing.cellAt(i);
+    next.cellAt(n) = causeMe;
+    out.field("cause") = keel::move(next);
+    return out;
 }
 
 void rethrowStruct(const Value &me)
@@ -228,6 +251,8 @@ void rt_rethrow(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value
         throw Error("rethrow requires an MException struct", 0, 0, "rethrow", "",
                      "numkit:rethrow:nargin");
     restoreExceptionStack(args[0], ctx);
+    if (ctx.engine && args[0].isStruct() && args[0].hasField("cause"))
+        EngineAccess::setPendingThrowCause(coreEngine(ctx), args[0].field("cause"));
     rethrowStruct(args[0]);
 }
 
@@ -237,7 +262,17 @@ void rt_throw(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value>,
         throw Error("throw requires an MException struct", 0, 0, "throw", "",
                      "numkit:throw:nargin");
     restoreExceptionStack(args[0], ctx);
+    if (ctx.engine && args[0].isStruct() && args[0].hasField("cause"))
+        EngineAccess::setPendingThrowCause(coreEngine(ctx), args[0].field("cause"));
     rethrowStruct(args[0]);
+}
+
+void rt_addCause(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs, CallContext &ctx)
+{
+    if (args.size() != 2u)
+        throw Error("addCause: requires 2 arguments (base, cause)",
+                    0, 0, "addCause", "", "numkit:addCause:nargin");
+    outs[0] = addCauseStruct(args[0], args[1], ctx.engine->allocator());
 }
 
 void rt_assert(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value>, CallContext &)
@@ -348,6 +383,7 @@ void registerDiagnosticsRuntime(Engine &engine)
     engine.registerFunction("lasterror",  &detail::rt_lasterror);
     engine.registerFunction("dbstack",    &detail::rt_dbstack);
     engine.registerFunction("MException", &detail::rt_MException);
+    engine.registerFunction("addCause",   &detail::rt_addCause);
     engine.registerFunction("rethrow",    &detail::rt_rethrow);
     engine.registerFunction("throw",      &detail::rt_throw);
     engine.registerFunction("assert",     &detail::rt_assert);

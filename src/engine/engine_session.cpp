@@ -404,6 +404,13 @@ void EngineAccess::clearAllPersistent(Engine &e) { e.clearAllPersistent(); }
 void EngineAccess::clearPersistentForFunc(Engine &e, keel::StringRef funcName) { e.clearPersistentForFunc(funcName); }
 void EngineAccess::reinstallBuiltinSources(Engine &e) { e.reinstallBuiltinSources(); }
 void EngineAccess::setLastErrorStack(Engine &e, keel::Array<CallStackFrame> stack) { e.setLastErrorStack(keel::move(stack)); }
+void EngineAccess::setPendingThrowCause(Engine &e, const Value &cause) { e.session_->pendingThrowCause = cause; }
+Value EngineAccess::takePendingThrowCause(Engine &e)
+{
+    Value out = keel::move(e.session_->pendingThrowCause);
+    e.session_->pendingThrowCause = Value();
+    return out;
+}
 const UserFunction *EngineAccess::lookupUserFunction(Engine &e, keel::StringRef name, const Environment *env)
 {
     return e.lookupUserFunction(name, env);

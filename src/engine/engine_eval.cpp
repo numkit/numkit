@@ -299,6 +299,7 @@ Value makeExceptionStruct(keel::StringRef message,
         st.setField(i, "line", Value::scalar(keel::as<keel::f64>(stack[i].line), mr));
     }
     err.field("stack") = keel::move(st);
+    err.field("cause") = Value::cell(0, 1, mr);
     return err;
 }
 

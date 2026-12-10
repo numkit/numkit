@@ -96,7 +96,7 @@ Value iskeyword(keel::ArrayRef<Value> args, keel::Allocator *mr)
 
 bool isvarname(keel::StringRef s)
 {
-    if (s.empty()) return false;
+    if (s.empty() || s.size() > 2048u) return false;
     if (keel::is_ascii_alpha(s[0]) == 0) return false;
     for (keel::usize i = 1; i < s.size(); ++i) {
         const keel::u8 c = keel::as<keel::u8>(s[i]);
@@ -249,17 +249,19 @@ void rt_loadedmodules(keel::ArrayRef<Value> args, keel::usize nargout, keel::Mut
     outs[0] = keel::move(c);
 }
 
-void builtin_iskeyword(keel::ArrayRef<Value> args, keel::usize,
+void builtin_iskeyword(keel::ArrayRef<Value> args, keel::usize nargout,
                        keel::MutArrayRef<Value> outs, CallContext &ctx)
 {
     argcheck::checkNargin(args.size(), 0, 1, "iskeyword");
+    argcheck::checkNargout(nargout, 1u, "iskeyword");
     outs[0] = iskeyword(args, ctx.engine->allocator());
 }
 
-void builtin_isvarname(keel::ArrayRef<Value> args, keel::usize,
+void builtin_isvarname(keel::ArrayRef<Value> args, keel::usize nargout,
                        keel::MutArrayRef<Value> outs, CallContext &ctx)
 {
     argcheck::checkNargin(args.size(), 1, 1, "isvarname");
+    argcheck::checkNargout(nargout, 1u, "isvarname");
     outs[0] = isvarname(args, ctx.engine->allocator());
 }
 
