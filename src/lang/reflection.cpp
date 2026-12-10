@@ -16,6 +16,7 @@
 #include <numkit/value/value.hpp>
 #include <numkit/value/object.hpp>
 #include <numkit/value/error.hpp>
+#include "engine/engine_internal.hpp"
 #include "lang/lang_internal.hpp"
 
 namespace numkit::lang {
@@ -172,6 +173,9 @@ void rt_isa(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> ou
             result = isFloat;
         else if (target == "integer")
             result = isInt;
+        else if (target == "MException")
+            result = x.isStruct() && x.hasField("identifier")
+                     && x.hasField("message") && x.hasField("stack");
     }
     outs[0] = Value::logicalScalar(result, ctx.engine->allocator());
 }
@@ -191,6 +195,18 @@ void rt_properties(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Va
     const keel::StringRef cn = args[0].isObject() ? args[0].objectClassNameRef()
                                                   : args[0].asStringRef();
     const BuiltinClass *cls = ctx.engine->findClass(cn);
+    if (cls && !cls->propMeta.empty()) {
+        keel::Array<keel::String> pub;
+        pub.reserve(cls->propMeta.size());
+        for (const auto &pm : cls->propMeta)
+            if (pm.getAccess == "public")
+                pub.push_back(pm.name.clone());
+        Value c = Value::cell(pub.size(), 1, ctx.engine->allocator());
+        for (keel::usize i = 0; i < pub.size(); ++i)
+            c.cellAt(i) = Value::fromString(pub[i], ctx.engine->allocator());
+        outs[0] = c;
+        return;
+    }
     const keel::usize n = cls ? cls->propNames.size() : 0;
     Value c = Value::cell(n, 1, ctx.engine->allocator());
     for (keel::usize i = 0; i < n; ++i)
@@ -316,8 +332,10 @@ void rt_metaclass(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Val
     keel::StringRef cn;
     if (args[0].isObject()) {
         cn = args[0].objectClassNameRef();
-    } else if (args[0].type() == ValueType::CHAR) {
+    } else if (args[0].isText()) {
         keel::StringRef cand = args[0].asStringRef();
+        if (!ctx.engine->findClass(cand))
+            (void)EngineAccess::lookupUserFunction(coreEngine(ctx), cand, ctx.env);
         if (ctx.engine->findClass(cand))
             cn = cand;
         else
@@ -326,6 +344,60 @@ void rt_metaclass(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Val
         cn = mtypeName(args[0].type());
     }
     outs[0] = buildMetaClass(cn, coreEngine(ctx), mr);
+}
+
+void rt_metaClassFromName(keel::ArrayRef<Value> args, keel::usize,
+                          keel::MutArrayRef<Value> outs, CallContext &ctx)
+{
+    if (args.empty() || !args[0].isText())
+        throw Error("meta.class.fromName: class name string required", 0, 0,
+                    "meta.class.fromName", "", "numkit:meta:InvalidClassName");
+    const keel::StringRef cand = args[0].asStringRef();
+    if (!ctx.engine->findClass(cand))
+        (void)EngineAccess::lookupUserFunction(coreEngine(ctx), cand, ctx.env);
+    if (!ctx.engine->findClass(cand)) {
+        outs[0] = Value::objectConcatN(nullptr, 0, Dims{0, 0}, ctx.engine->allocator());
+        return;
+    }
+    outs[0] = buildMetaClass(cand, coreEngine(ctx), ctx.engine->allocator());
+}
+
+void rt_nargin(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs,
+               CallContext &ctx)
+{
+    Engine &eng = coreEngine(ctx);
+    if (args.empty()) {
+        const keel::i64 n = eng.currentFunctionNargin();
+        if (n < 0)
+            throw Error("nargin: not valid outside a function without arguments",
+                        0, 0, "nargin", "", "numkit:nargin:outsideFunction");
+        outs[0] = Value::scalar(keel::as<keel::f64>(n), ctx.engine->allocator());
+        return;
+    }
+    if (args.size() != 1u)
+        throw Error("nargin: requires 0 or 1 argument", 0, 0, "nargin", "",
+                    "numkit:nargin:maxrhs");
+    outs[0] = Value::scalar(keel::as<keel::f64>(eng.queryFunctionArity(args[0], false)),
+                            ctx.engine->allocator());
+}
+
+void rt_nargout(keel::ArrayRef<Value> args, keel::usize, keel::MutArrayRef<Value> outs,
+                CallContext &ctx)
+{
+    Engine &eng = coreEngine(ctx);
+    if (args.empty()) {
+        const keel::i64 n = eng.currentFunctionNargout();
+        if (n < 0)
+            throw Error("nargout: not valid outside a function without arguments",
+                        0, 0, "nargout", "", "numkit:nargout:outsideFunction");
+        outs[0] = Value::scalar(keel::as<keel::f64>(n), ctx.engine->allocator());
+        return;
+    }
+    if (args.size() != 1u)
+        throw Error("nargout: requires 0 or 1 argument", 0, 0, "nargout", "",
+                    "numkit:nargout:maxrhs");
+    outs[0] = Value::scalar(keel::as<keel::f64>(eng.queryFunctionArity(args[0], true)),
+                            ctx.engine->allocator());
 }
 
 struct RegEntry {
@@ -345,13 +417,15 @@ constexpr RegEntry kReflectionFns[] = {
     {"ismethod", &rt_ismethod},
     {"superclasses", &rt_superclasses},
     {"metaclass", &rt_metaclass},
+    {"nargin", &rt_nargin},
+    {"nargout", &rt_nargout},
 };
 
 } // namespace
 
 void registerReflectionRuntime(Engine &engine)
 {
-    // ── meta.class / meta.property / meta.method ─────────────────
+    // ── meta.class / meta.property / meta.method / onCleanup ───────
     {
         BuiltinClass mp;
         mp.name = keel::String::from("meta.property");
@@ -373,7 +447,72 @@ void registerReflectionRuntime(Engine &engine)
                                "Sealed", "Abstract"})
             mc.propNames.push_back(keel::String::from(pn));
         mc.propGet = &metaPropGet;
+        auto metaEqImpl = [](const Value &lhs, const Value &rhs, bool negate, keel::Allocator *mr) -> Value {
+            if (!lhs.isObject() || !rhs.isObject()
+                || lhs.objectClassNameRef() != "meta.class"
+                || rhs.objectClassNameRef() != "meta.class")
+                return Value::logicalScalar(negate, mr);
+            auto metaName = [](const Value &v, keel::usize i) -> keel::StringRef {
+                const ObjectState *st = v.objectStateAt(i);
+                const Value *np = st ? st->props.get("Name") : nullptr;
+                return (np && np->isText()) ? np->asStringRef() : keel::StringRef{};
+            };
+            const keel::usize nl = lhs.objectCount();
+            const keel::usize nr = rhs.objectCount();
+            if (nl == 1u && nr == 1u) {
+                const bool same = metaName(lhs, 0u) == metaName(rhs, 0u);
+                return Value::logicalScalar(negate ? !same : same, mr);
+            }
+            const Dims &outDims = (nl >= nr) ? lhs.dims() : rhs.dims();
+            Value res = Value::forDims(outDims, ValueType::LOGICAL, mr);
+            keel::u8 *out = res.logicalDataMut();
+            for (keel::usize i = 0u; i < outDims.numel(); ++i) {
+                const bool same = metaName(lhs, nl == 1u ? 0u : i) == metaName(rhs, nr == 1u ? 0u : i);
+                out[i] = (negate ? !same : same) ? 1u : 0u;
+            }
+            return res;
+        };
+        auto mcEq = [metaEqImpl](Value &self, keel::ArrayRef<Value> a, keel::usize,
+                                 keel::MutArrayRef<Value> o, CallContext &c) {
+            const Value &lhs = a.size() >= 2u ? a[0] : self;
+            const Value &rhs = a.size() >= 2u ? a[1] : (a.size() == 1u ? a[0] : Value::Empty);
+            if (!o.empty()) o[0] = metaEqImpl(lhs, rhs, false, c.engine->allocator());
+        };
+        auto mcNe = [metaEqImpl](Value &self, keel::ArrayRef<Value> a, keel::usize,
+                                 keel::MutArrayRef<Value> o, CallContext &c) {
+            const Value &lhs = a.size() >= 2u ? a[0] : self;
+            const Value &rhs = a.size() >= 2u ? a[1] : (a.size() == 1u ? a[0] : Value::Empty);
+            if (!o.empty()) o[0] = metaEqImpl(lhs, rhs, true, c.engine->allocator());
+        };
+        mc.ops.put(keel::String::from("eq"), mcEq);
+        mc.ops.put(keel::String::from("ne"), mcNe);
+        mc.methods.put(keel::String::from("eq"), mcEq);
+        mc.methods.put(keel::String::from("ne"), mcNe);
         engine.registerClass(keel::move(mc));
+        engine.registerFunction("meta.class", "fromName", &rt_metaClassFromName);
+
+        BuiltinClass oc;
+        oc.name = keel::String::from("onCleanup");
+        oc.isHandle = true;
+        oc.propNames.push_back(keel::String::from("task"));
+        oc.propGet = &metaPropGet;
+        oc.construct = [](keel::ArrayRef<Value> args, CallContext &ctx) -> Value {
+            if (args.size() != 1u || !args[0].isFuncHandle())
+                throw Error("onCleanup: argument must be a function handle",
+                            0, 0, "onCleanup", "", "numkit:onCleanup:InvalidArgument");
+            return coreEngine(ctx).makeOnCleanup(args[0]);
+        };
+        oc.methods.put(keel::String::from("delete"),
+                       [](Value &self, keel::ArrayRef<Value>, keel::usize,
+                          keel::MutArrayRef<Value>, CallContext &ctx) {
+                           const ObjectState *st = self.objectStateConst();
+                           if (!st) return;
+                           if (const Value *task = st->props.get("task");
+                               task && task->isFuncHandle()) {
+                               (void)ctx.engine->callFunctionHandleMulti(*task, {}, 0);
+                           }
+                       });
+        engine.registerClass(keel::move(oc));
     }
 
     for (const auto &entry : kReflectionFns)

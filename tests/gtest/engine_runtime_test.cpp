@@ -182,3 +182,47 @@ TEST_F(EngineRuntimeTest, DebugSessionBreakpointsAndDbupDbdown)
     EXPECT_EQ(st, ExecStatus::Completed);
     EXPECT_DOUBLE_EQ(engine.getVariable("z")->toScalar(), 14.0);
 }
+
+TEST_F(EngineRuntimeTest, WhoAndWhosGlobAndRegexpPatterns)
+{
+    engine.eval("out_beta = 2; out_alpha = 1; other = 9;");
+    Value g = engine.eval("g_ = who('out_*'); g_");
+    ASSERT_TRUE(g.isCell());
+    ASSERT_EQ(g.numel(), 2u);
+    EXPECT_EQ(g.cellAt(0).toString(), "out_alpha");
+    EXPECT_EQ(g.cellAt(1).toString(), "out_beta");
+
+    Value q = engine.eval("q_ = who('other'); q_");
+    ASSERT_TRUE(q.isCell());
+    ASSERT_EQ(q.numel(), 1u);
+    EXPECT_EQ(q.cellAt(0).toString(), "other");
+
+    Value re = engine.eval("r_ = whos('-regexp', '^out_b.*'); r_");
+    ASSERT_TRUE(re.isStruct());
+    ASSERT_EQ(re.numel(), 1u);
+    EXPECT_EQ(re.field("name").toString(), "out_beta");
+}
+
+TEST_F(EngineRuntimeTest, FevalNamedSubfunctionDoesNotSkipFrameUnderTieredJitHook)
+{
+    engine.setTieredJitHook([](Engine &, keel::StringRef, keel::StringRef,
+                               keel::ArrayRef<Value> args, keel::usize nargout,
+                               keel::MutArrayRef<Value> outs) -> bool {
+        if (args.size() != 2 || nargout > 1 || outs.empty())
+            return false;
+        outs[0] = Value::scalar(args[0].toScalar() + args[1].toScalar());
+        return true;
+    });
+    Value r = engine.eval(
+        "fh = @step_fn;\n"
+        "acc = 1.0;\n"
+        "for k = 1:4\n"
+        "  acc = feval(fh, acc, k);\n"
+        "end\n"
+        "function y = step_fn(x, k); y = x + k; end\n");
+    (void)r;
+    ASSERT_NE(engine.getVariable("acc"), nullptr);
+    EXPECT_DOUBLE_EQ(engine.getVariable("acc")->toScalar(), 11.0);
+    ASSERT_NE(engine.getVariable("fh"), nullptr);
+    EXPECT_TRUE(engine.getVariable("fh")->isFuncHandle());
+}

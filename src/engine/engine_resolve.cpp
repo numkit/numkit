@@ -431,12 +431,27 @@ const UserFunction *Engine::lookupUserFunction(keel::StringRef name,
                 return f;
         }
     }
+    if (name.find('.') == keel::kInvalidIndex) {
+        if (auto *pf = resolvePrivateMFile_(name))
+            return pf;
+    }
     if (auto *f = lookupUserFunctionLocal(name))
         return f;
     // Direct path: parse-and-load <name>.m (or +pkg/.../<leaf>.m for a
     // dotted name) from the search path.
     if (auto *f = resolveMFile_(name))
         return f;
+    if (auto *af = resolveAtFolderClass_(name))
+        return af;
+
+    // Dotted `ClassName.staticMember` / `pkg.ClassName.staticMember`: loading
+    // the class prefix registers its static methods and Constant properties as
+    // qualified externals, which findExternal() picks up on the next check.
+    if (const keel::usize lastDot = name.rfind('.'); lastDot != keel::kInvalidIndex && lastDot > 0) {
+        keel::StringRef clsPrefix = name.substr(0, lastDot);
+        if (!findClass(clsPrefix))
+            resolveMFile_(clsPrefix);
+    }
 
     // No scope to walk imports from — nothing more to try.
     if (!env)

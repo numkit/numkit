@@ -15,12 +15,11 @@ void promoteCondShortCircuitAnd(ASTNode *node)
 {
     if (!node || node->type != NodeType::BINARY_OP)
         return;
-    if (node->strValue == "&" || node->strValue == "&&") {
-        node->strValue.assign("&&");
+    if (node->strValue == "&" || node->strValue == "|") {
+        node->condShortCircuit = true;
         for (auto &ch : node->children)
             promoteCondShortCircuitAnd(ch.get());
-    } else if (node->strValue == "|" || node->strValue == "||") {
-        node->strValue.assign("||");
+    } else if (node->strValue == "&&" || node->strValue == "||") {
         for (auto &ch : node->children)
             promoteCondShortCircuitAnd(ch.get());
     }
@@ -166,7 +165,7 @@ ASTNodePtr Parser::parseTryCatch()
             }
         }
         skipTerminators();
-    node->children.push_back(parseBlock(keel::ArrayRef<TokenType>(kEndTerms)));
+        node->children.push_back(parseBlock(keel::ArrayRef<TokenType>(kEndTerms)));
     }
 
     node->endLine = current().line;
@@ -243,7 +242,12 @@ ASTNodePtr Parser::parseFunctionDef()
         consume(TokenType::ASSIGN, "=");
     }
 
-    node->strValue = consume(TokenType::IDENTIFIER, "function name").value;
+    if (inMethodsBlock_ && check(TokenType::KW_END)) {
+        node->strValue = keel::String::from("end");
+        advance();
+    } else {
+        node->strValue = consume(TokenType::IDENTIFIER, "function name").value;
+    }
     // classdef property accessors carry a dotted name: `get.Prop` / `set.Prop`.
     if (check(TokenType::DOT)) {
         advance();
@@ -267,7 +271,21 @@ ASTNodePtr Parser::parseFunctionDef()
     }
 
     skipTerminators();
-    node->children.push_back(parseBlock(keel::ArrayRef<TokenType>(kEndTerms)));
+    keel::Array<ASTNodePtr> argBlocks;
+    while (isArgumentsBlockStart()) {
+        argBlocks.push_back(parseArgumentsBlock());
+    }
+    auto bodyBlock = parseBlock(keel::ArrayRef<TokenType>(kEndTerms));
+    if (!argBlocks.empty() && bodyBlock) {
+        keel::Array<ASTNodePtr> merged;
+        merged.reserve(argBlocks.size() + bodyBlock->children.size());
+        for (auto &ab : argBlocks)
+            merged.push_back(keel::move(ab));
+        for (auto &st : bodyBlock->children)
+            merged.push_back(keel::move(st));
+        bodyBlock->children = keel::move(merged);
+    }
+    node->children.push_back(keel::move(bodyBlock));
 
     if (check(TokenType::KW_END)) {
         node->endLine = current().line;
@@ -346,15 +364,18 @@ ASTNodePtr Parser::parseClassDef()
         const bool isProps = check(TokenType::IDENTIFIER) && current().value == "properties";
         const bool isMethods = check(TokenType::IDENTIFIER) && current().value == "methods";
         const bool isEnum = check(TokenType::IDENTIFIER) && current().value == "enumeration";
-        if (!isProps && !isMethods && !isEnum) {
+        const bool isEvents = check(TokenType::IDENTIFIER) && current().value == "events";
+        if (!isProps && !isMethods && !isEnum && !isEvents) {
             keel::String err = keel::format(
-                "classdef '{}': expected 'properties', 'methods' or 'enumeration' block at line {}",
+                "classdef '{}': expected 'properties', 'methods', 'events' or 'enumeration' block at line {}",
                 node->strValue, current().line);
             throw numkit::Error(err.c_str());
         }
         advance();                              // consume the block keyword
         keel::Array<keel::String> blockAttrs = parseAttrBlock();
         skipTerminators();
+        const bool savedInMethods = inMethodsBlock_;
+        inMethodsBlock_ = isMethods;
 
         while (!isAtEnd() && !check(TokenType::KW_END)) {
             if (isProps) {
@@ -402,7 +423,21 @@ ASTNodePtr Parser::parseClassDef()
                 }
                 node->children.push_back(keel::move(em));
                 match(TokenType::COMMA); // members may be comma-separated on a line
+            } else if (isEvents) {
+                auto [evln, evcl] = loc();
+                auto ev = makeNode(NodeType::CLASSDEF_EVENT, evln, evcl);
+                ev->strValue = consume(TokenType::IDENTIFIER, "event name").value;
+                ev->classAttrs = blockAttrs.clone();
+                node->children.push_back(keel::move(ev));
+                match(TokenType::COMMA);
             } else if (!check(TokenType::KW_FUNCTION)) {
+                auto consumeMethodName = [&]() -> keel::String {
+                    if (check(TokenType::KW_END)) {
+                        advance();
+                        return keel::String::from("end");
+                    }
+                    return consume(TokenType::IDENTIFIER, "method name").value;
+                };
                 // Abstract method: a signature with no `function`/body —
                 // `[o1,o2] = name(p...)`, `o = name(p...)`, `name(p...)`, or `name`.
                 auto [fln, fcl] = loc();
@@ -418,12 +453,12 @@ ASTNodePtr Parser::parseClassDef()
                     }
                     consume(TokenType::RBRACKET, "]");
                     consume(TokenType::ASSIGN, "=");
-                    fn->strValue = consume(TokenType::IDENTIFIER, "method name").value;
+                    fn->strValue = consumeMethodName();
                 } else {
-                    keel::String first = consume(TokenType::IDENTIFIER, "method name").value;
+                    keel::String first = consumeMethodName();
                     if (match(TokenType::ASSIGN)) {
                         fn->returnNames.push_back(keel::move(first));
-                        fn->strValue = consume(TokenType::IDENTIFIER, "method name").value;
+                        fn->strValue = consumeMethodName();
                     } else {
                         fn->strValue = keel::move(first);
                     }
@@ -445,8 +480,10 @@ ASTNodePtr Parser::parseClassDef()
             }
             skipTerminators();
         }
+        inMethodsBlock_ = savedInMethods;
         consume(TokenType::KW_END, isProps      ? "end (properties)"
                                    : isEnum     ? "end (enumeration)"
+                                   : isEvents   ? "end (events)"
                                                 : "end (methods)");
         skipTerminators();
     }

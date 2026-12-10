@@ -217,13 +217,45 @@ Environment *VM::materializeFrameEnv(CallFrame &f, const Value *frameRegs)
 Environment *VM::callerEnvAtDepth(keel::i32 n)
 {
     if (n < 0) n = 0;
+    auto syncScriptFramesAbove = [&](Environment *target, keel::usize fromFrame, keel::usize toFrame,
+                                     const CallFrame *frames, keel::usize totalFrames,
+                                     const keel::Array<Value> *regSnap) {
+        if (!target || fromFrame >= toFrame || toFrame > totalFrames)
+            return;
+        for (keel::usize si = fromFrame; si < toFrame; ++si) {
+            const auto &sf = frames[si];
+            if (!sf.isScriptFrame || !sf.chunk)
+                continue;
+            const Value *sr = regSnap
+                ? ((sf.regBase + sf.nregs <= regSnap->size()) ? &(*regSnap)[sf.regBase] : nullptr)
+                : sf.R;
+            if (!sr)
+                continue;
+            for (const auto &[vn, reg] : sf.chunk->varMap) {
+                if (reg >= sf.nregs || !sf.chunk->assignedVars.contains(vn))
+                    continue;
+                const Value v = readChunkVar(*sf.chunk, sr, sf.nregs, vn, reg);
+                if (!v.isUnset() && !v.isDeleted())
+                    target->setLocal(vn, v);
+            }
+            if (sf.dynVars) {
+                for (auto [dn, dv] : *sf.dynVars) {
+                    if (!dv.isUnset() && !dv.isDeleted())
+                        target->setLocal(dn, dv);
+                }
+            }
+        }
+    };
     keel::i32 seen = 0;
     for (keel::usize fi = frames_.size(); fi-- > 0;) {
         auto &f = frames_[fi];
         if (f.isScriptFrame)
             continue;
-        if (seen == n)
-            return materializeFrameEnv(f, f.R);
+        if (seen == n) {
+            Environment *e = materializeFrameEnv(f, f.R);
+            syncScriptFramesAbove(e, fi + 1u, frames_.size(), frames_.data(), frames_.size(), nullptr);
+            return e;
+        }
         ++seen;
     }
     for (keel::usize psi = activePausedStates_.size(); psi-- > 0;) {
@@ -237,11 +269,17 @@ Environment *VM::callerEnvAtDepth(keel::i32 n)
                 const Value *psR = (f.regBase + f.nregs <= ps->regSnapshot.size())
                                        ? &ps->regSnapshot[f.regBase]
                                        : nullptr;
-                return materializeFrameEnv(f, psR);
+                Environment *e = materializeFrameEnv(f, psR);
+                syncScriptFramesAbove(e, fi + 1u, ps->frames.size(),
+                                      ps->frames.data(), ps->frames.size(), &ps->regSnapshot);
+                if (psi == activePausedStates_.size() - 1u)
+                    syncScriptFramesAbove(e, 0u, frames_.size(), frames_.data(), frames_.size(), nullptr);
+                return e;
             }
             ++seen;
         }
     }
+    syncScriptFramesAbove(&engine_.workspaceEnv(), 0u, frames_.size(), frames_.data(), frames_.size(), nullptr);
     return &engine_.workspaceEnv();
 }
 
@@ -538,7 +576,8 @@ bool VM::pushCallbackFrame(const Value &handle, keel::ArrayRef<Value> args, keel
     if (!uf) {
         if (const BytecodeChunk *fc = findCompiledFunc(fhName)) {
             pushCallFrame(*fc, args.data(), args.size(), /*destReg=*/0, nargout,
-                          /*isMulti=*/false, 0, 0, keel::StringRef{}, /*isCtor=*/false, /*ctorSeed=*/nullptr);
+                          /*isMulti=*/false, 0, 0, keel::StringRef{}, /*isCtor=*/false,
+                          /*ctorSeed=*/nullptr, /*allowTieredJit=*/false);
             frames_.back().cont = keel::move(cont);
             return true;
         }
@@ -548,7 +587,8 @@ bool VM::pushCallbackFrame(const Value &handle, keel::ArrayRef<Value> args, keel
     if (!cc)
         return false;
     pushCallFrame(*cc, args.data(), args.size(), /*destReg=*/0, nargout,
-                  /*isMulti=*/false, 0, 0, keel::StringRef{}, /*isCtor=*/false, /*ctorSeed=*/nullptr);
+                  /*isMulti=*/false, 0, 0, keel::StringRef{}, /*isCtor=*/false,
+                  /*ctorSeed=*/nullptr, /*allowTieredJit=*/false);
     frames_.back().cont = keel::move(cont);
     return true;
 }

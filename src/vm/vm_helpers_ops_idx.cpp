@@ -186,6 +186,47 @@ bool VM::tryObjectSubsasgnFrame(keel::u16 objReg, keel::ArrayRef<Value> idxAndVa
     return true;
 }
 
+bool VM::tryObjectSubsStructFrame(const Value &self, keel::u16 dstOrRootReg, const Value &S,
+                                  bool isAssign, const Value &rhsVal, keel::u16 nout,
+                                  CallFrame &frame, const Instruction *ip)
+{
+    if (!self.isObject())
+        return false;
+    keel::String ownerClass;
+    keel::Array<Value> args;
+    const BytecodeChunk *cc = engine_.resolveSubsStructChunk(
+        self, S, isAssign, rhsVal, ownerClass, args);
+    if (!cc)
+        return false;
+    frame.ip = ip + 1;
+    pushCallFrame(*cc, args.data(), args.size(), dstOrRootReg, nout, false, 0, 0,
+                  ownerClass, /*isCtor=*/false);
+    return true;
+}
+
+VM::DispatchStep VM::execObjChainSubs(const Instruction &I, Value *R,
+                                      CallFrame &frame, const Instruction *ip)
+{
+    const keel::usize nlinks = keel::as<keel::usize>(I.d);
+    const bool isAssign = (I.e != 0u);
+    Value S = Value::structArray(1u, nlinks, engine_.mr_);
+    for (keel::usize k = 0; k < nlinks; ++k) {
+        S.setField(k, "type", R[I.c + 2u * k]);
+        S.setField(k, "subs", R[I.c + 2u * k + 1u]);
+    }
+    const Value rhsVal = isAssign ? R[I.c + 2u * nlinks] : Value();
+    const keel::u16 nout = isAssign ? keel::u16{1} : keel::max<keel::u16>(I.f, keel::u16{1});
+    if (tryObjectSubsStructFrame(R[I.b], I.a, S, isAssign, rhsVal, nout, frame, ip))
+        return DispatchStep::EnterFrame;
+    if (isAssign) {
+        R[I.a] = engine_.evalSubsasgnChain(R[I.b], S, rhsVal, /*bypassCustom=*/false, currentCallEnv());
+    } else {
+        auto res = engine_.evalSubsrefChain(R[I.b], S, nout, /*bypassCustom=*/false, currentCallEnv());
+        R[I.a] = res.empty() ? Value() : keel::move(res[0]);
+    }
+    return DispatchStep::Next;
+}
+
 bool VM::execFieldGet(keel::u16 dstReg, keel::u16 objReg, keel::StringRef fname,
                       Value *R, CallFrame &frame, const Instruction *ip)
 {
@@ -193,6 +234,30 @@ bool VM::execFieldGet(keel::u16 dstReg, keel::u16 objReg, keel::StringRef fname,
         if (!isDeletedHandleAllowedMethod(fname))
             ensureValidHandleObject(R[objReg]);
         const keel::StringRef cn = R[objReg].objectClassNameRef();
+        if (!engine_.shouldBypassCustomSubs(cn)) {
+            if (const BuiltinClass *cls = engine_.findClass(cn); cls && cls->subsref) {
+                Value s = buildSubsStruct(".", {Value::fromString(fname, engine_.mr_)}, engine_.mr_);
+                if (tryObjectSubsStructFrame(R[objReg], dstReg, s, false, Value(), 1, frame, ip))
+                    return true;
+                auto res = engine_.evalSubsrefChain(R[objReg], s, 1u, false, currentCallEnv());
+                R[dstReg] = res.empty() ? Value() : keel::move(res[0]);
+                return false;
+            }
+        }
+        const keel::usize n = R[objReg].objectCount();
+        if (n != 1) {
+            if (n == 0) {
+                R[dstReg] = Value::csl(0, engine_.mr_);
+                return false;
+            }
+            Value csl = Value::csl(n, engine_.mr_);
+            for (keel::usize i = 0; i < n; ++i) {
+                Value elem = R[objReg].objectSubArray(keel::ArrayRef<keel::usize>(&i, 1), engine_.mr_);
+                csl.cslAt(i) = engine_.objectPropGet(elem, fname, currentCallEnv());
+            }
+            R[dstReg] = keel::move(csl);
+            return false;
+        }
         if (const UserFunction *g = engine_.classGetter(cn, fname)) {
             if (const BytecodeChunk *gc = engine_.ensureClassMethodChunk(*g)) {
                 engine_.enforcePropGetAccess(cn, fname);
@@ -262,6 +327,15 @@ bool VM::execFieldSet(keel::u16 objReg, keel::u16 valReg, keel::StringRef fname,
     if (R[objReg].isObject()) {
         ensureValidHandleObject(R[objReg]);
         const keel::StringRef cn = R[objReg].objectClassNameRef();
+        if (!engine_.shouldBypassCustomSubs(cn)) {
+            if (const BuiltinClass *cls = engine_.findClass(cn); cls && cls->subsasgn) {
+                Value s = buildSubsStruct(".", {Value::fromString(fname, engine_.mr_)}, engine_.mr_);
+                if (tryObjectSubsStructFrame(R[objReg], objReg, s, true, R[valReg], 1, frame, ip))
+                    return true;
+                R[objReg] = engine_.evalSubsasgnChain(R[objReg], s, R[valReg], false, currentCallEnv());
+                return false;
+            }
+        }
         if (const UserFunction *s = engine_.classSetter(cn, fname)) {
             if (const BytecodeChunk *sc = engine_.ensureClassMethodChunk(*s)) {
                 engine_.enforcePropSetAccess(cn, fname);
@@ -283,7 +357,19 @@ bool VM::execFieldSet(keel::u16 objReg, keel::u16 valReg, keel::StringRef fname,
     if (!R[objReg].isStruct())
         throw numkit::Error("Dot indexing requires a struct");
     if (R[objReg].isStructArray()) {
-        R[objReg].setFieldAll(fname, R[valReg]);
+        if (R[valReg].isCsl()) {
+            const keel::usize n = R[objReg].numel();
+            if (R[valReg].cslCount() != n)
+                throw numkit::Error("Unable to perform assignment because the number of items on the left and right sides differ");
+            for (keel::usize k = 0; k < n; ++k)
+                R[objReg].setField(k, fname, R[valReg].cslAt(k));
+        } else {
+            R[objReg].setFieldAll(fname, R[valReg]);
+        }
+    } else if (R[valReg].isCsl()) {
+        if (R[valReg].cslCount() != 1u)
+            throw numkit::Error("Unable to perform assignment because the number of items on the left and right sides differ");
+        R[objReg].field(fname) = R[valReg].cslAt(0u);
     } else if (!lvalDetaches_.empty()
                && lvalDetaches_.back().kind == LvalDetach::Kind::Field
                && lvalDetaches_.back().containerRegAbs == frame.regBase + objReg

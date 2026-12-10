@@ -69,8 +69,7 @@ public:
     using PluginContext::registerFunctions;
     bool registerFunctionIfAbsent(keel::StringRef name, BuiltinFn fn);
     bool registerFunctionIfAbsent(keel::StringRef ns, keel::StringRef name, BuiltinFn fn);
-    void registerHostCallback(keel::StringRef ns, keel::StringRef name, HostCallbackFn fn,
-                              OpaqueFnPtr targetFn, void *userData) override;
+    void registerHostCallback(keel::StringRef ns, keel::StringRef name, HostCallbackFn fn, OpaqueFnPtr targetFn, void *userData) override;
 
     void registerDynamicFunction(keel::StringRef name, ExternalFunc func);
     void registerDynamicFunction(keel::StringRef ns, keel::StringRef name, ExternalFunc func);
@@ -83,6 +82,7 @@ public:
 
     void registerBuiltinMSource(keel::StringRef src) override;
     void registerBuiltinClassSource(keel::StringRef src) override;
+    void registerEventAndLegacyBuiltins();
 
     void deleteHandleObject(const Value &obj);
     Value isValidHandleObject(const Value &obj) const;
@@ -120,15 +120,11 @@ public:
 
     struct EvalResult {
         Value value;
-        bool ok = true;
-        bool debugStop = false;
-        keel::String errorMessage;
-        keel::String errorId;
-        keel::i32 errorLine = 0;
-        keel::i32 errorCol = 0;
+        bool ok = true; bool debugStop = false;
+        keel::String errorMessage; keel::String errorId;
+        keel::i32 errorLine = 0; keel::i32 errorCol = 0;
         keel::String errorFunc;
-        keel::String errorFile;
-        keel::String errorContext;
+        keel::String errorFile; keel::String errorContext;
         keel::Array<CallStackFrame> errorStack;
     };
     EvalResult evalSafe(keel::StringRef code);
@@ -146,9 +142,7 @@ public:
     keel::usize fusionHits() const;
     void resetFusionHits();
 
-    using TieredJitHook = keel::Function<bool(Engine &engine, keel::StringRef funcName,
-                                              keel::StringRef sourceText, keel::ArrayRef<Value> args,
-                                              keel::usize nargout, keel::MutArrayRef<Value> outs)>;
+    using TieredJitHook = keel::Function<bool(Engine &engine, keel::StringRef funcName, keel::StringRef sourceText, keel::ArrayRef<Value> args, keel::usize nargout, keel::MutArrayRef<Value> outs)>;
     void setTieredJitHook(TieredJitHook hook) { tieredJitHook_ = keel::move(hook); }
     const TieredJitHook &tieredJitHook() const noexcept { return tieredJitHook_; }
 
@@ -171,20 +165,16 @@ public:
     void setMaxRecursionDepth(keel::i32 depth);
     keel::i32 maxRecursionDepth() const noexcept { return maxRecursionDepth_; }
     void setMaxMemoryBytes(keel::usize maxBytes) noexcept;
-    [[nodiscard]] keel::usize maxMemoryBytes() const noexcept;
-    [[nodiscard]] keel::usize memoryUsageBytes() const noexcept;
+    [[nodiscard]] keel::usize maxMemoryBytes() const noexcept; [[nodiscard]] keel::usize memoryUsageBytes() const noexcept;
 
     void setExecutionTimeoutMs(keel::u64 timeoutMs) noexcept { timeoutMs_.store(timeoutMs, keel::MemoryOrder::Release); }
     [[nodiscard]] keel::u64 executionTimeoutMs() const noexcept { return timeoutMs_.load(keel::MemoryOrder::Acquire); }
 
-    bool pauseEnabled() const noexcept;
-    void setPauseEnabled(bool on) noexcept;
+    bool pauseEnabled() const noexcept; void setPauseEnabled(bool on) noexcept;
 
     void requestCancel() noexcept { cancelRequested_.store(true, keel::MemoryOrder::Release); }
     void clearCancel() noexcept { cancelRequested_.store(false, keel::MemoryOrder::Release); }
-    [[nodiscard]] bool isCancelRequested() const noexcept override;
-    void checkCancelled() const override;
-    void checkCancelledNow() const;
+    [[nodiscard]] bool isCancelRequested() const noexcept override; void checkCancelled() const override; void checkCancelledNow() const;
 
     void outputText(keel::StringRef s) override;
     PluginLoader &pluginLoader();
@@ -200,8 +190,7 @@ public:
     bool hasCallableName(keel::StringRef name) const;
 
     Value callFunctionHandle(const Value &handle, keel::ArrayRef<Value> args, Environment *env = nullptr) override;
-    keel::Array<Value> callFunctionHandleMulti(const Value &handle, keel::ArrayRef<Value> args,
-                                               keel::usize nout, Environment *env = nullptr) override;
+    keel::Array<Value> callFunctionHandleMulti(const Value &handle, keel::ArrayRef<Value> args, keel::usize nout, Environment *env = nullptr) override;
     bool isUserCodeHandle(const Value &handle) const;
 
     void addPath(keel::StringRef dir);
@@ -222,6 +211,8 @@ public:
     keel::String inputName(keel::i32 k);
     keel::i64 currentFunctionNargin() const;
     keel::i64 currentFunctionNargout() const;
+    keel::i64 queryFunctionArity(const Value &target, bool isNargout);
+    Value makeOnCleanup(const Value &task);
 
     void setTicTimer(TimePoint tp);
     TimePoint ticTimer() const;
@@ -336,6 +327,18 @@ private:
     bool prepareObjectArrayStore(Value &dst, const Value &rhs) const;
     void objectStoreSlice(Value &dst, keel::ArrayRef<keel::Array<keel::usize>> perDim, const Value &val, Environment *env);
     bool tryObjectSubsasgn(Value &self, keel::ArrayRef<Value> idxAndVal, Environment *env);
+    bool shouldBypassCustomSubs(keel::StringRef className) const;
+    void pushBuiltinBypass() noexcept;
+    void popBuiltinBypass() noexcept;
+    const BytecodeChunk *resolveSubsStructChunk(const Value &self, const Value &S, bool isAssign,
+                                                const Value &rhsVal, keel::String &ownerClassOut,
+                                                keel::Array<Value> &argsOut);
+    keel::Array<Value> evalSubsrefChain(const Value &obj, const Value &S, keel::usize nout,
+                                        bool bypassCustom, Environment *env);
+    Value evalSubsasgnChain(Value obj, const Value &S, const Value &rhsVal,
+                            bool bypassCustom, Environment *env);
+    keel::usize evalNumArgsFromSubscript(const Value &obj, const Value &S, const Value &ctxArg,
+                                         bool bypassCustom, Environment *env);
     Value objectPropGet(const Value &obj, keel::StringRef name, Environment *env);
     void objectPropSet(Value &objSlot, keel::StringRef name, const Value &rhs, Environment *env);
     void objectElemPropSet(Value &objSlot, keel::usize linearIdx, keel::StringRef name, const Value &rhs, Environment *env);
@@ -393,6 +396,9 @@ private:
     void evictUserFunction_(keel::StringRef name);
     keel::UniquePtr<ASTNode> parseCode_(keel::StringRef code);
     const UserFunction *resolveMFile_(keel::StringRef name);
+    const UserFunction *resolvePrivateMFile_(keel::StringRef name);
+    const UserFunction *resolveAtFolderClass_(keel::StringRef name);
+    Value constructLegacyObject_(const Value &s, keel::StringRef className);
     Value evalConstExpr(const ASTNode *expr);
     void deleteSingleHandleState_(const keel::Arc<ObjectState> &st);
     void teardownAllHandleStates_();

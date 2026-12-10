@@ -16,7 +16,8 @@ namespace numkit {
 bool VM::execCallNamedMultiSpan(keel::u16 outBase, keel::i32 funcIdx, keel::u16 nout,
                                 const Value *AB, keel::usize NF, Value *R,
                                 CallFrame &frame, const Instruction *ip,
-                                keel::Array<CallCacheEntry> &resolvedFuncs)
+                                keel::Array<CallCacheEntry> &resolvedFuncs,
+                                bool packCsl)
 {
     const BytecodeChunk &chunk = *frame.chunk;
     const keel::String &funcName = chunk.strings[funcIdx];
@@ -25,6 +26,13 @@ bool VM::execCallNamedMultiSpan(keel::u16 outBase, keel::i32 funcIdx, keel::u16 
         for (keel::u16 i = 0; i < nout; ++i)
             if (outPtr[i].isUnset())
                 throw numkit::Error("Too many output arguments.");
+        if (packCsl) {
+            Value csl = Value::csl(nout, engine_.mr_);
+            for (keel::usize i = 0; i < nout; ++i)
+                csl.cslAt(i) = keel::move(outPtr[i]);
+            R[outBase] = keel::move(csl);
+            return;
+        }
         for (keel::usize i = 0; i < nout; ++i)
             R[outBase + i] = keel::move(outPtr[i]);
     };
@@ -40,7 +48,8 @@ bool VM::execCallNamedMultiSpan(keel::u16 outBase, keel::i32 funcIdx, keel::u16 
         if (const BytecodeChunk *fc = findCompiledFunc(hName)) {
             frame.ip = ip + 1;
             returnBuf_.clear();
-            pushCallFrame(*fc, cargs.data(), cargs.size(), 0, nout, true, outBase, nout);
+            pushCallFrame(*fc, cargs.data(), cargs.size(), 0, nout, true, outBase, nout,
+                          {}, false, nullptr, true, packCsl);
             return true;
         }
         if (const ExternalFunc *fp = engine_.findExternal(hName, currentCallEnv())) {
@@ -72,7 +81,8 @@ bool VM::execCallNamedMultiSpan(keel::u16 outBase, keel::i32 funcIdx, keel::u16 
         if (ce.userChunk) {
             frame.ip = ip + 1;
             returnBuf_.clear();
-            pushCallFrame(*ce.userChunk, AB, NF, 0, nout, true, outBase, nout);
+            pushCallFrame(*ce.userChunk, AB, NF, 0, nout, true, outBase, nout,
+                          {}, false, nullptr, true, packCsl);
             return true;
         }
         if (ce.extFunc && !hasImports && originStable) {
@@ -99,7 +109,7 @@ bool VM::execCallNamedMultiSpan(keel::u16 outBase, keel::i32 funcIdx, keel::u16 
                     frame.ip = ip + 1;
                     returnBuf_.clear();
                     pushCallFrame(*mc, AB, NF, 0, nout, true, outBase, nout,
-                                  (*mfp)->ownerClass, false);
+                                  (*mfp)->ownerClass, false, nullptr, true, packCsl);
                     return true;
                 }
             }
@@ -123,7 +133,8 @@ bool VM::execCallNamedMultiSpan(keel::u16 outBase, keel::i32 funcIdx, keel::u16 
         resolvedFuncs[funcIdx] = {found, nullptr, curEpoch};
         frame.ip = ip + 1;
         returnBuf_.clear();
-        pushCallFrame(*found, AB, NF, 0, nout, true, outBase, nout);
+        pushCallFrame(*found, AB, NF, 0, nout, true, outBase, nout,
+                      {}, false, nullptr, true, packCsl);
         return true;
     }
 
@@ -131,14 +142,15 @@ bool VM::execCallNamedMultiSpan(keel::u16 outBase, keel::i32 funcIdx, keel::u16 
         const BytecodeChunk *found = findCompiledFunc(uf->name);
         if (!found)
             found = engine_.ensureClassMethodChunk(*uf);
-        if (!hasImports && originStable) {
+        if (!hasImports && originStable && uf->name == funcName) {
             if (funcIdx >= keel::as<keel::i32>(resolvedFuncs.size()))
                 resolvedFuncs.resize(funcIdx + 1);
             resolvedFuncs[funcIdx] = {found, nullptr, curEpoch};
         }
         frame.ip = ip + 1;
         returnBuf_.clear();
-        pushCallFrame(*found, AB, NF, 0, nout, true, outBase, nout);
+        pushCallFrame(*found, AB, NF, 0, nout, true, outBase, nout,
+                      {}, false, nullptr, true, packCsl);
         return true;
     }
 

@@ -175,6 +175,9 @@ BytecodeChunk Compiler::compileFunction(const ASTNode *funcDef,
     // loaded by the VM on entry).
     keel::u16 narginReg = varRegLookup("nargin");
     keel::u16 nargoutReg = varRegLookup("nargout");
+    definedRegs_.set(narginReg);
+    definedRegs_.set(nargoutReg);
+    setupFunctionArguments(bodyRoot);
 
     // Collect direct nested function definitions and set up lexical upvalues.
     keel::Array<const ASTNode *> directNestedDefs;
@@ -389,6 +392,8 @@ BytecodeChunk Compiler::compileFunction(const ASTNode *funcDef,
     if (bodyRoot) {
         const ASTNode *savedRoot = chunkRootAst_;
         chunkRootAst_            = bodyRoot;
+        if (chunk_.hasArgumentsBlock)
+            compileArgumentsPrologue(bodyRoot);
         compileNode(bodyRoot);
         chunkRootAst_ = savedRoot;
     }

@@ -186,6 +186,12 @@ bool Compiler::needsGeneralLValuePath(const ASTNode *lhs) const
 keel::u16 Compiler::compileLValueStore(const ASTNode *lhs, const ASTNode *rhsNode,
                                      keel::i32 inValReg, bool suppress)
 {
+    if (lhs != skipSubsasgnChainLhs_) {
+        keel::u16 chainRoot = 0;
+        if (tryCompileChainedSubsasgn(lhs, rhsNode, inValReg, suppress, chainRoot))
+            return chainRoot;
+    }
+
     // ── Flatten the accessor chain (root → outermost) ──
     keel::Array<LvAcc> acc;
     const ASTNode *cur = lhs;

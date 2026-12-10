@@ -59,6 +59,10 @@ void VM::execCatOp(const Instruction &I, Value *R, const BytecodeChunk &chunk)
             case OpCode::HORZCAT_APPEND: {
                 Value &dst = R[I.a];
                 const Value &val = R[I.b];
+                if (dst.isUnset()) {
+                    dst = val;
+                    break;
+                }
                 if ((val.isDoubleScalar() || (val.isHeapDouble() && val.numel() == 1))
                     && dst.heapRefCount() == 1
                     && (dst.isEmpty()
@@ -153,7 +157,8 @@ void VM::execCatOp(const Instruction &I, Value *R, const BytecodeChunk &chunk)
                 Value &dst = R[I.a];
                 const Value &src = R[I.b];
                 keel::Array<Value> elems;
-                elems.push_back(dst);
+                if (!dst.isUnset())
+                    elems.push_back(dst);
                 if (src.isStruct()) {
                     keel::usize n = src.numel();
                     if (n == 0 && !src.hasField(fname))
@@ -190,7 +195,12 @@ void VM::execCatOp(const Instruction &I, Value *R, const BytecodeChunk &chunk)
                     throw numkit::Error(
                         "Comma-separated list expansion needs a struct or object");
                 }
-                dst = Value::horzcat(elems.data(), elems.size(), engine_.mr_);
+                if (elems.empty())
+                    dst = Value::matrix(0, 0, ValueType::DOUBLE, engine_.mr_);
+                else if (elems.size() == 1)
+                    dst = keel::move(elems[0]);
+                else
+                    dst = Value::horzcat(elems.data(), elems.size(), engine_.mr_);
                 break;
             }
             case OpCode::HORZCAT_APPEND_FLATTEN: {
@@ -201,13 +211,19 @@ void VM::execCatOp(const Instruction &I, Value *R, const BytecodeChunk &chunk)
                 Value             &dst  = R[I.a];
                 const Value       &elem = R[I.b];
                 keel::Array<Value> elems;
-                elems.push_back(dst);
+                if (!dst.isUnset())
+                    elems.push_back(dst);
                 if (elem.isCsl())
                     for (keel::usize k = 0; k < elem.cslCount(); ++k)
                         elems.push_back(elem.cslAt(k));
                 else
                     elems.push_back(elem);
-                dst = Value::horzcat(elems.data(), elems.size(), engine_.mr_);
+                if (elems.empty())
+                    dst = Value::matrix(0, 0, ValueType::DOUBLE, engine_.mr_);
+                else if (elems.size() == 1)
+                    dst = keel::move(elems[0]);
+                else
+                    dst = Value::horzcat(elems.data(), elems.size(), engine_.mr_);
                 break;
             }
 

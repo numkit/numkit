@@ -14,6 +14,26 @@
 
 namespace numkit {
 
+namespace {
+
+inline void validateDynFieldNameOrThrow(const Value &v)
+{
+    if (!v.isText())
+        throw numkit::Error("Argument to dynamic structure reference must evaluate to a valid field name");
+    const keel::StringRef s = v.asStringRef();
+    if (s.empty() || !((s[0] >= 'A' && s[0] <= 'Z') || (s[0] >= 'a' && s[0] <= 'z')))
+        throw numkit::Error(keel::format("Invalid field name: '{}'", s).c_str());
+    for (keel::usize i = 1u; i < s.size(); ++i) {
+        const char ch = s[i];
+        const bool ok = (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z')
+                        || (ch >= '0' && ch <= '9') || ch == '_';
+        if (!ok)
+            throw numkit::Error(keel::format("Invalid field name: '{}'", s).c_str());
+    }
+}
+
+} // namespace
+
 void VM::execMulTransposed(const Instruction &I, Value *R)
 {
     const keel::u8 trA = keel::as<keel::u8>(I.e & 3u);
@@ -377,13 +397,16 @@ VM::DispatchStep VM::execColdOpcode(const Instruction &I, const Instruction *&ip
                    ? DispatchStep::EnterFrame
                    : DispatchStep::Next;
     case OpCode::FIELD_GET_DYN:
+        validateDynFieldNameOrThrow(R[I.c]);
         return execFieldGet(I.a, I.b, R[I.c].asStringRef(), R, frame, ip)
                    ? DispatchStep::EnterFrame
                    : DispatchStep::Next;
     case OpCode::FIELD_GET_OR_CREATE_DYN:
+        validateDynFieldNameOrThrow(R[I.c]);
         execFieldGetOrCreate(I.a, I.b, R[I.c].asStringRef(), R);
         return DispatchStep::Next;
     case OpCode::FIELD_SET_DYN:
+        validateDynFieldNameOrThrow(R[I.b]);
         return execFieldSet(I.a, I.c, R[I.b].asStringRef(), R, frame, ip)
                    ? DispatchStep::EnterFrame
                    : DispatchStep::Next;
@@ -411,8 +434,27 @@ VM::DispatchStep VM::execColdOpcode(const Instruction &I, const Instruction *&ip
     case OpCode::CELL_SET_2D:
     case OpCode::CELL_GET_ND:
     case OpCode::CELL_SET_ND:
-        execCellOp(I, R, frame);
+        frame.ip = ip;
+        return execCellOp(I, R, frame, ip) ? DispatchStep::EnterFrame : DispatchStep::Next;
+    case OpCode::JMP_IF_NOT_CUSTOM_SUBS: {
+        bool match = false;
+        if (R[I.a].isObject()) {
+            const keel::StringRef cn = R[I.a].objectClassNameRef();
+            if (!engine_.shouldBypassCustomSubs(cn)) {
+                const BuiltinClass *cls = engine_.findClass(cn);
+                if (cls && ((I.b != 0u) ? (cls->subsasgn ? true : false) : (cls->subsref ? true : false)))
+                    match = true;
+            }
+        }
+        if (!match) {
+            ip += I.d;
+            return DispatchStep::Continue;
+        }
         return DispatchStep::Next;
+    }
+    case OpCode::OBJ_CHAIN_SUBS:
+        frame.ip = ip;
+        return execObjChainSubs(I, R, frame, ip);
 
     // ── General / indirect / OOP calls ───────────────────
     case OpCode::CALL_TRANSPOSED_TRY:
@@ -437,6 +479,38 @@ VM::DispatchStep VM::execColdOpcode(const Instruction &I, const Instruction *&ip
                                       R, frame, ip, resolvedFuncs)
                    ? DispatchStep::EnterFrame
                    : DispatchStep::Next;
+    }
+    case OpCode::CALL_MULTI_CSL: {
+        frame.ip = ip;
+        const keel::u16 rtNout = keel::as<keel::u16>(keel::max<keel::i64>(0, keel::round_i64(R[I.e].toScalar())));
+        SplatArgs splat = splatCallArgs(R, I.b, I.c);
+        return execCallNamedMultiSpan(I.a, I.d, rtNout, splat.data(), splat.size(),
+                                      R, frame, ip, resolvedFuncs, /*packCsl=*/true)
+                   ? DispatchStep::EnterFrame
+                   : DispatchStep::Next;
+    }
+    case OpCode::CSL_CELL_COUNT: {
+        const Value &cell = R[I.b];
+        const Value &sub = R[I.c];
+        keel::usize cnt = 0u;
+        if (sub.isChar() && sub.asStringRef() == ":") {
+            cnt = cell.isCell() ? cell.numel() : 0u;
+        } else if (sub.isLogical()) {
+            const keel::u8 *ld = sub.logicalData();
+            for (keel::usize k = 0u; k < sub.numel(); ++k)
+                if (ld[k] != 0u) ++cnt;
+        } else {
+            cnt = sub.numel();
+        }
+        R[I.a] = Value::scalar(keel::as<keel::f64>(cnt), engine_.mr_);
+        return DispatchStep::Next;
+    }
+    case OpCode::CSL_FIELD_COUNT: {
+        const Value &obj = R[I.b];
+        const keel::usize cnt = obj.isStruct() ? obj.numel()
+                                               : (obj.isObject() ? obj.objectCount() : 1u);
+        R[I.a] = Value::scalar(keel::as<keel::f64>(cnt), engine_.mr_);
+        return DispatchStep::Next;
     }
     case OpCode::CALL_METHOD:
         frame.ip = ip;
@@ -470,9 +544,16 @@ VM::DispatchStep VM::execColdOpcode(const Instruction &I, const Instruction *&ip
         if (I.c == 0 && !R[I.a].isUnset() && !R[I.a].isDeleted())
             return DispatchStep::Next;
         return execAssertDef(I, R, frame, ip, chunk) ? DispatchStep::EnterFrame : DispatchStep::Next;
-    case OpCode::CLEAR_VAR:
+    case OpCode::CLEAR_VAR: {
+        const bool wasHandle = R[I.a].isObject() && R[I.a].objectIsHandle();
         R[I.a] = Value::deleted();
+        if (wasHandle && engine_.hasPendingFinalizers()) {
+            frame.ip = ip + 1;
+            engine_.drainUnreferencedFinalizers();
+            return DispatchStep::EnterFrame;
+        }
         return DispatchStep::Next;
+    }
     case OpCode::CLEAR_DYN:
         execClearDyn(I, R, frame, chunk);
         return DispatchStep::Next;

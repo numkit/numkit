@@ -168,6 +168,20 @@ bool Lexer::isAtLineStart(keel::usize position) const
     return true;
 }
 
+bool Lexer::isBlockCommentDelimiterLine(keel::usize position) const
+{
+    if (!isAtLineStart(position))
+        return false;
+    for (keel::usize i = position + 2; i < src_.size(); ++i) {
+        char ch = src_[i];
+        if (ch == '\n')
+            return true;
+        if (ch != ' ' && ch != '\t' && ch != '\r')
+            return false;
+    }
+    return true;
+}
+
 // ─── context checks ────────────────────────────────────────────────────
 
 bool Lexer::isValueToken(TokenType t) const
@@ -276,8 +290,11 @@ void Lexer::insertImplicitComma()
             return;
     }
 
+    if (next == '~' && scanPos + 1 < src_.size() && src_[scanPos + 1] == '=')
+        return;
+
     bool nextIsValue = isDigit(next) || isAlpha(next) || next == '(' || next == '[' || next == '{'
-                       || next == '\'' || next == '"' || next == '~' || next == '@' || next == '.';
+                       || next == '\'' || next == '"' || next == '~' || next == '@' || next == '?' || next == '.';
 
     if (nextIsValue) {
         addToken(TokenType::COMMA, ",", line_, col_);
@@ -305,11 +322,11 @@ void Lexer::skipBlockComment()
 
     keel::i32 depth = 1;
     while (pos_ < src_.size() && depth > 0) {
-        if (peek() == '%' && peek(1) == '}' && isAtLineStart(pos_)) {
+        if (peek() == '%' && peek(1) == '}' && isBlockCommentDelimiterLine(pos_)) {
             depth--;
             advance(); // '%'
             advance(); // '}'
-        } else if (peek() == '%' && peek(1) == '{' && isAtLineStart(pos_)) {
+        } else if (peek() == '%' && peek(1) == '{' && isBlockCommentDelimiterLine(pos_)) {
             depth++;
             advance(); // '%'
             advance(); // '{'
@@ -348,7 +365,7 @@ void Lexer::skipSpacesAndComments()
             }
             advance();
         } else if (c == '%') {
-            if (peek(1) == '{' && isAtLineStart()) {
+            if (peek(1) == '{' && isBlockCommentDelimiterLine(pos_)) {
                 skipBlockComment();
             } else {
                 // Line comment `% ...` — emit as a COMMENT token so

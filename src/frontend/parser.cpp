@@ -266,6 +266,99 @@ keel::f64 Parser::parseDouble(keel::StringRef text, keel::i32 line, keel::i32 co
     return res.value();
 }
 
+void Parser::parseNumberLiteral(keel::StringRef text, ASTNode &dst, keel::i32 line, keel::i32 col)
+{
+    keel::String clean;
+    clean.reserve(text.size());
+    for (char c : text) {
+        if (c != '_')
+            clean.push_back(c);
+    }
+
+    auto throwInvalid = [&](keel::StringRef msg = "Invalid number literal") -> void {
+        keel::String err = keel::format("{} '{}' at line {} col {}", msg, text, line, col);
+        throw numkit::Error(err.c_str());
+    };
+
+    if (clean.empty())
+        throwInvalid();
+
+    keel::i32 radix = 0;
+    if (clean.size() > 2 && clean[0] == '0') {
+        if (clean[1] == 'x' || clean[1] == 'X') radix = 16;
+        else if (clean[1] == 'b' || clean[1] == 'B') radix = 2;
+        else if (clean[1] == 'o' || clean[1] == 'O') radix = 8;
+    }
+
+    if (radix != 0) {
+        keel::StringRef body = clean.substr(2);
+        keel::StringRef digits = body;
+        keel::StringRef suffix;
+        for (keel::usize i = 0; i < body.size(); ++i) {
+            if (body[i] == 's' || body[i] == 'u') {
+                digits = body.substr(0, i);
+                suffix = body.substr(i);
+                break;
+            }
+        }
+        if (digits.empty() || digits[0] == '-' || digits[0] == '+')
+            throwInvalid();
+        auto res = keel::parse_u64(digits, radix);
+        if (!res.is_ok())
+            throwInvalid();
+        const keel::u64 val = res.value();
+
+        ValueType vt = ValueType::UINT64;
+        if (suffix.empty()) {
+            if (val <= 0xFFull)            vt = ValueType::UINT8;
+            else if (val <= 0xFFFFull)     vt = ValueType::UINT16;
+            else if (val <= 0xFFFFFFFFull) vt = ValueType::UINT32;
+            else                           vt = ValueType::UINT64;
+            dst.numValue = keel::as<keel::f64>(val);
+        } else if (suffix == "u8") {
+            if (val > 0xFFull) throwInvalid("Integer literal overflow for uint8");
+            vt = ValueType::UINT8;
+            dst.numValue = keel::as<keel::f64>(val);
+        } else if (suffix == "s8") {
+            if (val > 0xFFull) throwInvalid("Integer literal overflow for int8");
+            vt = ValueType::INT8;
+            dst.numValue = keel::as<keel::f64>(keel::as<keel::i8>(keel::as<keel::u8>(val)));
+        } else if (suffix == "u16") {
+            if (val > 0xFFFFull) throwInvalid("Integer literal overflow for uint16");
+            vt = ValueType::UINT16;
+            dst.numValue = keel::as<keel::f64>(val);
+        } else if (suffix == "s16") {
+            if (val > 0xFFFFull) throwInvalid("Integer literal overflow for int16");
+            vt = ValueType::INT16;
+            dst.numValue = keel::as<keel::f64>(keel::as<keel::i16>(keel::as<keel::u16>(val)));
+        } else if (suffix == "u32") {
+            if (val > 0xFFFFFFFFull) throwInvalid("Integer literal overflow for uint32");
+            vt = ValueType::UINT32;
+            dst.numValue = keel::as<keel::f64>(val);
+        } else if (suffix == "s32") {
+            if (val > 0xFFFFFFFFull) throwInvalid("Integer literal overflow for int32");
+            vt = ValueType::INT32;
+            dst.numValue = keel::as<keel::f64>(keel::as<keel::i32>(keel::as<keel::u32>(val)));
+        } else if (suffix == "u64") {
+            vt = ValueType::UINT64;
+            dst.numValue = keel::as<keel::f64>(val);
+        } else if (suffix == "s64") {
+            vt = ValueType::INT64;
+            dst.numValue = keel::as<keel::f64>(keel::as<keel::i64>(val));
+        } else {
+            throwInvalid("Invalid integer literal suffix");
+        }
+
+        dst.isIntLiteral = true;
+        dst.intLiteralType = vt;
+        dst.intLiteralBits = val;
+        return;
+    }
+
+    dst.isIntLiteral = false;
+    dst.numValue = parseDouble(text, line, col);
+}
+
 // ============================================================
 // Точка входа
 // ============================================================

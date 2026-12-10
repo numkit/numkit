@@ -56,7 +56,7 @@ Value evalColonRangeValue(Engine &engine, Environment *env,
     ValueType t = ValueType::DOUBLE;
     for (keel::usize k = 0; k < nops; ++k) {
         const ValueType tk = ops[k].type();
-        if (tk == ValueType::DOUBLE)
+        if (tk == ValueType::DOUBLE || tk == ValueType::LOGICAL)
             continue;
         if (t == ValueType::DOUBLE)
             t = tk;
@@ -68,6 +68,8 @@ Value evalColonRangeValue(Engine &engine, Environment *env,
     for (keel::usize k = 0; k < nops; ++k) {
         if (ops[k].isEmpty())
             return Value::matrix(1, 0, t, mr);
+        if (ops[k].numel() != 1 || ops[k].isComplex() || !(ops[k].isNumeric() || ops[k].isChar() || ops[k].isLogical()))
+            throw numkit::Error("Colon operands must be real scalars");
     }
     if (nops == 2)
         return Value::colonRangeTyped(colonScalar(ops[0], mr), colonScalar(ops[1], mr), t, mr);
@@ -94,6 +96,18 @@ void VM::execLoadEnd(const Instruction &I, Value *R)
                 CallContext ctx{&engine_, currentCallEnv()};
                 (*endFn)(self, keel::ArrayRef<Value>(eargs, 2), 1,
                          keel::MutArrayRef<Value>(out, 1), ctx);
+                R[I.a] = keel::move(out[0]);
+                return;
+            }
+            if (const auto *userEndFn = cls->methods.get("end")) {
+                Value self = arr;
+                Value eargs[2] = {
+                    Value::scalar(keel::as<keel::f64>(I.c + 1), engine_.mr_),
+                    Value::scalar(keel::as<keel::f64>(ndims), engine_.mr_)};
+                Value out[1];
+                CallContext ctx{&engine_, currentCallEnv()};
+                (*userEndFn)(self, keel::ArrayRef<Value>(eargs, 2), 1,
+                             keel::MutArrayRef<Value>(out, 1), ctx);
                 R[I.a] = keel::move(out[0]);
                 return;
             }

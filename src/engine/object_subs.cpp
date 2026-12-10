@@ -21,6 +21,8 @@ const BytecodeChunk *Engine::resolveSubsrefChunk(const Value &self, keel::ArrayR
                                                  keel::Array<Value> &argsOut)
 {
     const keel::StringRef cn = self.objectClassNameRef();
+    if (shouldBypassCustomSubs(cn))
+        return nullptr;
     const BuiltinClass *cls = findClass(cn);
     if (!cls || !cls->subsref)
         return nullptr;
@@ -44,6 +46,8 @@ const BytecodeChunk *Engine::resolveSubsasgnChunk(const Value &self, keel::Array
                                                   keel::Array<Value> &argsOut)
 {
     const keel::StringRef cn = self.objectClassNameRef();
+    if (shouldBypassCustomSubs(cn))
+        return nullptr;
     const BuiltinClass *cls = findClass(cn);
     if (!cls || !cls->subsasgn)
         return nullptr;
@@ -69,6 +73,8 @@ bool Engine::tryObjectSubsref(Value &self, keel::ArrayRef<Value> args, keel::usi
                               Value &out, Environment *env)
 {
     ensureValidHandleObject(self);
+    if (shouldBypassCustomSubs(self.objectClassNameRef()))
+        return false;
     const BuiltinClass *cls = findClass(self.objectClassNameRef());
     if (!cls || !cls->subsref)
         return false;
@@ -82,6 +88,8 @@ bool Engine::tryObjectSubsref(Value &self, keel::ArrayRef<Value> args, keel::usi
 bool Engine::tryObjectSubsasgn(Value &self, keel::ArrayRef<Value> idxAndVal, Environment *env)
 {
     ensureValidHandleObject(self);
+    if (shouldBypassCustomSubs(self.objectClassNameRef()))
+        return false;
     const BuiltinClass *cls = findClass(self.objectClassNameRef());
     if (!cls || !cls->subsasgn)
         return false;

@@ -70,6 +70,13 @@ ASTNodePtr Parser::parseStatement()
         return node;
     }
     default:
+        if (isArgumentsBlockStart()) {
+            auto [ln, cl] = loc();
+            keel::String err = keel::format(
+                "An arguments block must precede all executable statements in a function (at line {} col {})",
+                ln, cl);
+            throw numkit::Error(err.c_str());
+        }
         return parseExpressionStatement();
     }
 }

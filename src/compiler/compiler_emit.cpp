@@ -396,17 +396,29 @@ keel::u16 Compiler::compileNodeExpand(const ASTNode *node)
         currentLoc_.col = node->col;
     }
 
+    {
+        keel::u16 chainReg = 0;
+        if (tryCompileChainedSubsref(node, chainReg))
+            return chainReg;
+    }
+
     switch (node->type) {
     case NodeType::BLOCK:
         return compileBlock(node);
     case NodeType::NUMBER_LITERAL:
         return compileNumber(node);
     case NodeType::IMAG_LITERAL: {
-        // 3i → complexScalar(0, 3)
+        // 0i / 0j evaluates to real double 0; non-zero 3i -> complexScalar(0, 3)
         keel::u16 dst = tempReg();
-        keel::i32 idx = appendConstant(
-            Value::complexScalar(0.0, node->numValue, nullptr));
-        emitAD(OpCode::LOAD_CONST, dst, idx);
+        if (node->numValue == 0.0) {
+            keel::i32 idx = addConstant(0.0);
+            emitAD(OpCode::LOAD_CONST, dst, idx);
+            scalarRegs_.set(dst);
+        } else {
+            keel::i32 idx = appendConstant(
+                Value::complexScalar(0.0, node->numValue, nullptr));
+            emitAD(OpCode::LOAD_CONST, dst, idx);
+        }
         return dst;
     }
     case NodeType::STRING_LITERAL:
@@ -476,6 +488,8 @@ keel::u16 Compiler::compileNodeExpand(const ASTNode *node)
         return compileCommandCall(node);
     case NodeType::FUNCTION_DEF:
         return compileFunctionDef(node);
+    case NodeType::ARGUMENTS_BLOCK:
+        return 0;
     case NodeType::CLASSDEF_DEF:
         engine_.registerClassDef(node); // register the class; emits no code
         return 0;

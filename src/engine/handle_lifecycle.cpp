@@ -64,8 +64,38 @@ void Engine::deleteSingleHandleState_(const keel::Arc<ObjectState> &st)
                     // or cycle breaking (_finGuard still clears state).
                 }
             }
+        } else if (const auto *cp = classReg_->classes.get(st->className); cp && *cp) {
+            if (const auto *mp = (*cp)->methods.get("delete"); mp && *mp) {
+                try {
+                    Value selfVal = Value::object(st->className, st, /*isHandle=*/true, mr_);
+                    Value outBuf[1];
+                    CallContext ctx{this, workspaceEnv_.get()};
+                    (*mp)(selfVal, keel::ArrayRef<Value>(), 0,
+                          keel::MutArrayRef<Value>(outBuf, 1), ctx);
+                } catch (const Error &e) {
+                    if (!classReg_->inTeardown
+                        && (e.identifier() == "numkit:interrupted"
+                            || e.identifier() == "numkit:ExecutionTimeout")) {
+                        throw;
+                    }
+                } catch (...) {
+                }
+            }
         }
     }
+}
+
+Value Engine::makeOnCleanup(const Value &task)
+{
+    auto *res = mr_ ? mr_ : keel::default_allocator();
+    auto st = keel::make_arc_in<ObjectState>(res, res);
+    st->className = keel::String::from("onCleanup", res);
+    st->props.put(keel::String::from("task", res), task);
+    if (classReg_) {
+        st->linkToRegistry(classReg_->liveHandleHead);
+        classReg_->registerFinalizer(st);
+    }
+    return Value::object("onCleanup", keel::move(st), /*isHandle=*/true, mr_);
 }
 
 void Engine::deleteHandleObject(const Value &obj)
@@ -112,12 +142,13 @@ void Engine::drainUnreferencedFinalizers()
         ~GcReentryGuard() noexcept { flag = false; }
     } _guard{classReg_->inHandleGc};
 
-    // Single cursor sweep with O(1) swap-and-pop removal via unregisterFinalizer;
-    // re-scans only if destroying one handle cascades and drops another's refcount to 1.
+    // Scan in reverse (LIFO) order and restart after each deletion so nested
+    // destructors and cleanup handles execute deterministically in stack order.
     bool progressed = true;
     while (progressed && !classReg_->finalizerPool.empty()) {
         progressed = false;
-        for (keel::usize i = 0; i < classReg_->finalizerPool.size();) {
+        for (keel::usize i = classReg_->finalizerPool.size(); i > 0;) {
+            --i;
             const auto &arc = classReg_->finalizerPool[i];
             if (!arc || arc->deleted) {
                 if (arc)
@@ -137,9 +168,8 @@ void Engine::drainUnreferencedFinalizers()
                 keel::Arc<ObjectState> ready = arc;
                 deleteSingleHandleState_(ready);
                 progressed = true;
-                continue;
+                break;
             }
-            ++i;
         }
     }
 }

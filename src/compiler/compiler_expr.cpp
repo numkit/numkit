@@ -16,6 +16,26 @@ namespace numkit {
 
 keel::u16 Compiler::compileNumber(const ASTNode *node)
 {
+    if (node->isIntLiteral) {
+        Value v = Value::matrixUninit(1, 1, node->intLiteralType, engine_.allocator());
+        const keel::u64 bits = node->intLiteralBits;
+        switch (node->intLiteralType) {
+        case ValueType::INT8:   *static_cast<keel::i8 *>(v.rawDataMut()) = keel::as<keel::i8>(keel::as<keel::u8>(bits)); break;
+        case ValueType::UINT8:  *static_cast<keel::u8 *>(v.rawDataMut()) = keel::as<keel::u8>(bits); break;
+        case ValueType::INT16:  *static_cast<keel::i16 *>(v.rawDataMut()) = keel::as<keel::i16>(keel::as<keel::u16>(bits)); break;
+        case ValueType::UINT16: *static_cast<keel::u16 *>(v.rawDataMut()) = keel::as<keel::u16>(bits); break;
+        case ValueType::INT32:  *static_cast<keel::i32 *>(v.rawDataMut()) = keel::as<keel::i32>(keel::as<keel::u32>(bits)); break;
+        case ValueType::UINT32: *static_cast<keel::u32 *>(v.rawDataMut()) = keel::as<keel::u32>(bits); break;
+        case ValueType::INT64:  *static_cast<keel::i64 *>(v.rawDataMut()) = keel::as<keel::i64>(bits); break;
+        case ValueType::UINT64: *static_cast<keel::u64 *>(v.rawDataMut()) = bits; break;
+        default: break;
+        }
+        keel::i32 idx = appendConstant(keel::move(v));
+        keel::u16 dst = tempReg();
+        emitAD(OpCode::LOAD_CONST, dst, idx);
+        return dst;
+    }
+
     keel::i32 idx = addConstant(node->numValue);
     if (const keel::u16 *pr = pinnedConstRegs_.get(idx)) {
         scalarRegs_.set(*pr);
@@ -59,6 +79,36 @@ keel::u16 Compiler::compileBinaryOp(const ASTNode *node)
 {
     const keel::String &op = node->strValue;
 
+    // Condition-context `&` / `|`: short-circuits using if/while truthiness
+    // (`all(lhs(:))` / `~isempty`), allowing matrix/empty operands without
+    // triggering TO_LOGICAL_SCALAR scalarity restrictions.
+    if (node->condShortCircuit && (op == "&" || op == "|")) {
+        keel::u16 dst = tempReg();
+        keel::u16 left = compileNode(node->children[0].get());
+        keel::usize scJumpPos = currentPos();
+        emitAD(op == "&" ? OpCode::JMP_FALSE : OpCode::JMP_TRUE, left, 0);
+
+        keel::HashMap<keel::i32, keel::u16> savedConsts = keel::move(constRegCache_);
+        constRegCache_.clear();
+        RegBitset savedScalars{scalarRegs_.words.clone()};
+        RegBitset savedDefined{definedRegs_.words.clone()};
+        keel::u16 right = compileNode(node->children[1].get());
+        emitABC(op == "&" ? OpCode::AND : OpCode::OR, dst, left, right);
+        keel::usize endJumpPos = currentPos();
+        emitD(OpCode::JMP, 0);
+
+        patchJump(scJumpPos, keel::as<keel::i32>(currentPos()) - keel::as<keel::i32>(scJumpPos));
+        keel::i32 scIdx = appendConstant(Value::logicalScalar(op == "|", engine_.allocator()));
+        emitAD(OpCode::LOAD_CONST, dst, scIdx);
+        patchJump(endJumpPos, keel::as<keel::i32>(currentPos()) - keel::as<keel::i32>(endJumpPos));
+
+        constRegCache_ = keel::move(savedConsts);
+        scalarRegs_ = keel::move(savedScalars);
+        scalarRegs_.reset(dst);
+        definedRegs_ = keel::move(savedDefined);
+        return dst;
+    }
+
     // Short-circuit: && and || need special handling
     // (right operand should not be evaluated if left decides result)
     if (op == "&&" || op == "||") {
@@ -94,9 +144,11 @@ keel::u16 Compiler::compileBinaryOp(const ASTNode *node)
     // it can't constant-fold, so checking here vs. below is equivalent.
     if (keel::i32 r = tryCompileFused(node); r >= 0) return keel::as<keel::u16>(r);
 
-    // Constant folding: both operands are number literals → compute at compile time
+    // Constant folding: both operands are double number literals → compute at compile time
     if (node->children[0]->type == NodeType::NUMBER_LITERAL
-        && node->children[1]->type == NodeType::NUMBER_LITERAL) {
+        && node->children[1]->type == NodeType::NUMBER_LITERAL
+        && !node->children[0]->isIntLiteral
+        && !node->children[1]->isIntLiteral) {
         keel::f64 lv = node->children[0]->numValue;
         keel::f64 rv = node->children[1]->numValue;
         keel::f64 result;
@@ -374,7 +426,8 @@ keel::u16 Compiler::compileUnaryOp(const ASTNode *node)
     const keel::String &op = node->strValue;
 
     // Constant folding: -<number> → load negated constant directly
-    if (op == "-" && node->children[0]->type == NodeType::NUMBER_LITERAL) {
+    if (op == "-" && node->children[0]->type == NodeType::NUMBER_LITERAL
+        && !node->children[0]->isIntLiteral) {
         keel::i32 idx = addConstant(-node->children[0]->numValue);
         if (const keel::u16 *cr = constRegCache_.get(idx)) {
             scalarRegs_.set(*cr);

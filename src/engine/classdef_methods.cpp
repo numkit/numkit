@@ -453,6 +453,21 @@ BuiltinClass synthesizeBuiltinClass(const keel::Arc<ClassDefDesc> &desc)
         }
     }
 
+    // Static methods may also be invoked on an instance (`obj.staticMethod(...)`);
+    // dispatch without forwarding `self` so arity matches Static signature.
+    for (auto [sname, si] : desc->statics) {
+        if (cls.methods.contains(sname))
+            continue;
+        const UserFunction *ufPtr = si.uf.get();
+        auto instStaticHook = [desc, ufPtr](Value &, keel::ArrayRef<Value> args,
+                                            keel::usize nargout, keel::MutArrayRef<Value> outs,
+                                            CallContext &ctx) {
+            classInvokeStatic(*desc, *ufPtr, args, nargout, outs, ctx);
+        };
+        static_assert(sizeof(instStaticHook) <= 32, "instStaticHook must fit in SmallFunction SBO");
+        cls.methods.put(sname.clone(), keel::move(instStaticHook));
+    }
+
     if (desc->isHandle) {
         if (!cls.methods.contains("delete"))
             cls.methods.put(keel::String::from("delete"), &handleDeleteMethod);

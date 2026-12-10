@@ -300,13 +300,22 @@ keel::u16 Compiler::compileMultiAssign(const ASTNode *node)
         return outRegs.empty() ? 0 : outRegs[0];
     }
 
+    const bool isSingleCslTarget =
+        complex && nout == 1 && node->lhsTargets.size() == 1 && node->lhsTargets[0]
+        && ((node->lhsTargets[0]->type == NodeType::CELL_INDEX
+             && node->lhsTargets[0]->children.size() == 2
+             && node->lhsTargets[0]->children[0]->type == NodeType::IDENTIFIER)
+            || (node->lhsTargets[0]->type == NodeType::FIELD_ACCESS
+                && node->lhsTargets[0]->children.size() == 1
+                && node->lhsTargets[0]->children[0]->type == NodeType::IDENTIFIER));
+
     // First-class multi-output call args [a,b]=f(x, c{idx}): if any arg is a brace cell-
     // index (a potential CSL, incl. a variable subscript), compile every arg with
     // compileNodeExpand (preserving a CSL) into consecutive registers and emit
     // CALL_FLATTEN_MULTI, which flattens any CSL arg into the runtime arg list and runs
-    // the full CALL_MULTI target dispatch. A plain named-function callee only -- a
-    // handle/variable callee falls through to the normal path. See csl_first_class.md.
-    if (callNode->children[0]->type == NodeType::IDENTIFIER) {
+    // the full CALL_MULTI target dispatch. Single-target CSL LHS ([varargout{1:n}]=f(c{:}))
+    // falls through to CALL_MULTI_CSL below which already splats CSL args at runtime.
+    if (!isSingleCslTarget && callNode->children[0]->type == NodeType::IDENTIFIER) {
         bool anyBraceArg = false;
         for (keel::usize i = 1; i < callNode->children.size(); ++i)
             if (callNode->children[i]->type == NodeType::CELL_INDEX) { anyBraceArg = true; break; }
@@ -386,6 +395,75 @@ keel::u16 Compiler::compileMultiAssign(const ASTNode *node)
             if (isCallable
                 || (!engine_.isKnownLeafName(funcName) && !engine_.hasFunction(funcName)))
                 calleeIsVar = true;
+        }
+    }
+
+    // Single CSL assignment target: [C{2:3}] = deal(...) or [arr.Prop] = deal(...)
+    if (complex && nout == 1 && !calleeIsVar && node->lhsTargets.size() == 1
+        && node->lhsTargets[0]) {
+        const ASTNode *tgt0 = node->lhsTargets[0].get();
+        const bool isCell1D = (tgt0->type == NodeType::CELL_INDEX
+                               && tgt0->children.size() == 2
+                               && tgt0->children[0]->type == NodeType::IDENTIFIER);
+        const bool isSimpleField = (tgt0->type == NodeType::FIELD_ACCESS
+                                    && tgt0->children.size() == 1
+                                    && tgt0->children[0]->type == NodeType::IDENTIFIER);
+        if (isCell1D || isSimpleField) {
+            const keel::String &rootName = tgt0->children[0]->strValue;
+            keel::u16 rootReg = varRegWrite(rootName);
+            emitUpvalLoadRawIfShared(rootName, rootReg);
+            keel::u16 idxReg = 0;
+            keel::u16 noutReg = tempReg();
+            if (isCell1D) {
+                IndexContextGuard guard(*this, rootReg, 1);
+                idxReg = compileNode(tgt0->children[1].get());
+                emitABC(OpCode::CSL_CELL_COUNT, noutReg, rootReg, idxReg);
+            } else {
+                emitAB(OpCode::CSL_FIELD_COUNT, noutReg, rootReg);
+            }
+            keel::Array<keel::u16> cslArgRegs;
+            for (keel::usize i = 1; i < callNode->children.size(); ++i)
+                cslArgRegs.push_back(compileNodeExpand(callNode->children[i].get()));
+            const NestedFuncInfo *nIt = nestedFuncInfo_.get(funcName);
+            if (nIt) {
+                for (const auto &uvName : nIt->upvalueNames) {
+                    const keel::u16 *boxPtr = allScopeUpvalueBoxRegs_.get(uvName);
+                    if (!boxPtr)
+                        throw numkit::Error("Compiler: missing upvalue box register");
+                    cslArgRegs.push_back(*boxPtr);
+                }
+            }
+            keel::u16 argBase = nextReg_;
+            for (keel::usize i = 0; i < cslArgRegs.size(); ++i) {
+                keel::u16 slot = tempReg();
+                if (cslArgRegs[i] != slot)
+                    emitAB(OpCode::MOVE, slot, cslArgRegs[i]);
+            }
+            keel::u16 outCslReg = tempReg();
+            keel::StringRef subName = nIt ? keel::StringRef{} : resolveFileSubfunc(funcName);
+            keel::i32 funcIdx = addStringConstant(
+                nIt ? nIt->compiledName.as_ref()
+                    : (!subName.empty() ? subName : funcName.as_ref()));
+            keel::usize callIdx = chunk_.code.size();
+            emit(Instruction::make_abcde(OpCode::CALL_MULTI_CSL, outCslReg, argBase,
+                                         keel::as<keel::u16>(cslArgRegs.size()),
+                                         funcIdx, noutReg));
+            recordCallArgNames(callNode, callIdx);
+            if (isCell1D) {
+                emitABC(OpCode::CELL_SET, rootReg, idxReg, outCslReg);
+            } else {
+                keel::i32 fieldIdx = addStringConstant(tgt0->strValue);
+                emitABC(OpCode::FIELD_SET, rootReg, outCslReg, 0);
+                chunk_.code.back().d = fieldIdx;
+            }
+            emitUpvalStoreIfShared(rootName, rootReg);
+            if (!mayClear_)
+                definedRegs_.set(rootReg);
+            if (!node->suppressOutput) {
+                keel::i32 dispIdx = addStringConstant(rootName);
+                emitAD(OpCode::DISPLAY, rootReg, dispIdx);
+            }
+            return outCslReg;
         }
     }
 

@@ -314,6 +314,8 @@ private:
     keel::u16 compileSwitch(const ASTNode *node);
     keel::u16 compileTryCatch(const ASTNode *node);
     keel::u16 compileGlobalPersistent(const ASTNode *node);
+    void setupFunctionArguments(const ASTNode *bodyRoot);
+    void compileArgumentsPrologue(const ASTNode *bodyRoot);
     keel::u16 compileFieldAccess(const ASTNode *node);
     keel::u16 compileFieldAssign(const ASTNode *node);
     keel::u16 compileCellLiteral(const ASTNode *node);
@@ -331,6 +333,12 @@ private:
     bool needsGeneralLValuePath(const ASTNode *lhs) const;
     keel::u16 compileLValueStore(const ASTNode *lhs, const ASTNode *rhsNode,
                                 keel::i32 inValReg, bool suppress);
+    bool tryCompileChainedSubsref(const ASTNode *node, keel::u16 &outReg);
+    bool tryCompileChainedSubsasgn(const ASTNode *lhs, const ASTNode *rhsNode,
+                                   keel::i32 inValReg, bool suppress,
+                                   keel::u16 &outRootReg);
+    bool inSubsrefNormalFallback_ = false;
+    const ASTNode *skipSubsasgnChainLhs_ = nullptr;
     keel::u16 compileSuperCall(const ASTNode *callNode, const ASTNode *superRef,
                               keel::i32 explicitOutBase, keel::u16 nout);
     keel::u16 compileAnonFunc(const ASTNode *node);

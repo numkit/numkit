@@ -268,7 +268,9 @@ void rt_inputname(keel::ArrayRef<Value> args, keel::usize,
     if (keel::as<keel::f64>(k) != kd || k < 1)
         throw numkit::Error("inputname: k must be a positive integer");
     keel::String name = coreEngine(ctx).inputName(k);
-    outs[0] = Value::fromString(name, ctx.engine->allocator());
+    outs[0] = name.empty()
+                  ? Value::matrix(0, 0, ValueType::CHAR, ctx.engine->allocator())
+                  : Value::fromString(name, ctx.engine->allocator());
 }
 
 void rt_exist(keel::ArrayRef<Value> args, keel::usize,

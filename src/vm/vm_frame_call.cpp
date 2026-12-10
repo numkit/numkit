@@ -16,7 +16,8 @@ void VM::pushCallFrame(const BytecodeChunk &funcChunk, const Value *args, keel::
                        keel::u16 destReg, keel::usize nargout,
                        bool isMulti, keel::u16 outBase, keel::u16 nout,
                        keel::StringRef ownerClass, bool isCtor,
-                       const Value *ctorSeed)
+                       const Value *ctorSeed, bool allowTieredJit,
+                       bool packCsl)
 {
     engine_.checkCancelled();
     const keel::i32 maxRec = engine_.maxRecursionDepth();
@@ -32,12 +33,16 @@ void VM::pushCallFrame(const BytecodeChunk &funcChunk, const Value *args, keel::
     // empty 0x0 when none) — same semantics as the reference engine.
     const bool va = !funcChunk.paramNames.empty()
                     && funcChunk.paramNames.back() == "varargin";
-    if (!va && userNargs > keel::as<keel::usize>(funcChunk.numParams))
+    const bool hasArgExtra = funcChunk.hasArgumentsExtra;
+    if (!va && !hasArgExtra && userNargs > keel::as<keel::usize>(funcChunk.numParams))
         throw numkit::Error(
             keel::format("Too many input arguments for function '{}'", funcChunk.name).c_str());
 
+    const keel::usize maxPos = hasArgExtra
+        ? keel::as<keel::usize>(funcChunk.argumentsFixedParams)
+        : keel::as<keel::usize>(funcChunk.numParams);
     keel::u32 nregs = funcChunk.numRegisters;
-    keel::usize pc = keel::min(userNargs, keel::as<keel::usize>(funcChunk.numParams));
+    keel::usize pc = keel::min(userNargs, maxPos);
 
     // Copy args, upvalue boxes, varargin, and ctorSeed BEFORE ensureRegStackCapacity,
     // since `args` or `ctorSeed` may point into caller registers inside regStack_.
@@ -50,10 +55,11 @@ void VM::pushCallFrame(const BytecodeChunk &funcChunk, const Value *args, keel::
 
     // Tiered Native JIT fast-path: intercept pure user functions & file-private
     // subfunctions when a TieredJitHook is attached and no debugger is active.
-    if (engine_.tieredJitHook() && !frames_.empty() && debugCtl() == nullptr
+    if (allowTieredJit && !packCsl && engine_.tieredJitHook() && !frames_.empty() && debugCtl() == nullptr
         && funcChunk.sourceCode && !funcChunk.sourceCode->empty()
         && ownerClass.empty() && !isCtor && ctorSeed == nullptr
         && !va && nUpvals == 0 && userNargs == keel::as<keel::usize>(funcChunk.numParams)
+        && !funcChunk.hasArgumentsBlock
         && funcChunk.globalNames.empty() && funcChunk.persistentNames.empty()
         && !funcChunk.mayUseInputname
         && (!isMulti || funcChunk.returnNames.size() >= keel::as<keel::usize>(nout))) {
@@ -96,6 +102,16 @@ void VM::pushCallFrame(const BytecodeChunk &funcChunk, const Value *args, keel::
             vaCell.cellAt(i - required) = args[i];
     }
 
+    Value extraArgsCell;
+    if (hasArgExtra) {
+        const keel::usize fixed = keel::as<keel::usize>(funcChunk.argumentsFixedParams);
+        extraArgsCell = userNargs > fixed
+                            ? Value::cell(1, userNargs - fixed, engine_.mr_)
+                            : Value::cell(0, 0, engine_.mr_);
+        for (keel::usize i = fixed; i < userNargs; ++i)
+            extraArgsCell.cellAt(i - fixed) = args[i];
+    }
+
     Value seedCopy;
     const bool hasSeed = (ctorSeed != nullptr && !funcChunk.returnNames.empty());
     if (hasSeed)
@@ -128,6 +144,9 @@ void VM::pushCallFrame(const BytecodeChunk &funcChunk, const Value *args, keel::
                 }
         }
     }
+
+    if (hasArgExtra && funcChunk.argumentsExtraReg < nregs)
+        newR[funcChunk.argumentsExtraReg] = keel::move(extraArgsCell);
 
     // Inject nargin/nargout into function scope in O(1)
     if (funcChunk.narginReg < nregs)
@@ -215,6 +234,7 @@ void VM::pushCallFrame(const BytecodeChunk &funcChunk, const Value *args, keel::
     cf.nout = nout;
     cf.ownerClass = keel::String::from(ownerClass);
     cf.isCtor = isCtor;
+    cf.packCsl = packCsl;
     cf.originDepth = originDepth;
     if (funcChunk.originKnown) {
         cf.scriptFile = funcChunk.originFile.clone();
@@ -260,6 +280,7 @@ void VM::popCallFrame(Value retVal)
 
     bool isScriptFrame = frame.isScriptFrame;
     const bool isMultiReturn = frame.isMultiReturn;
+    const bool packCsl = frame.packCsl;
     const keel::u16 outBase = frame.outBase;
     const keel::u16 nout = frame.nout;
     const keel::u16 destReg = frame.destReg;
@@ -314,7 +335,17 @@ void VM::popCallFrame(Value retVal)
                 returnBuf_.clear();
                 throw numkit::Error("Too many output arguments.");
             }
-            if (!returnBuf_.empty()) {
+            if (packCsl) {
+                Value csl = Value::csl(nout, engine_.mr_);
+                if (!returnBuf_.empty()) {
+                    for (keel::usize i = 0; i < nout && i < returnBuf_.size(); ++i)
+                        csl.cslAt(i) = keel::move(returnBuf_[i]);
+                    returnBuf_.clear();
+                } else if (nout >= 1u) {
+                    csl.cslAt(0u) = keel::move(retVal);
+                }
+                caller.R[outBase] = keel::move(csl);
+            } else if (!returnBuf_.empty()) {
                 for (keel::usize i = 0; i < nout && i < returnBuf_.size(); ++i)
                     caller.R[outBase + i] = keel::move(returnBuf_[i]);
                 returnBuf_.clear();

@@ -99,9 +99,10 @@ keel::u16 Compiler::compileMatrixLiteral(const ASTNode *node)
         }
 
         if (hasCsl) {
-            // Build dst incrementally. Seed as empty, then append each element.
+            // Build dst incrementally. Seed as unset so leading logical/int/char elements
+            // preserve their type instead of promoting against a synthetic 0x0 double.
             keel::u16 dst = tempReg();
-            emitA(OpCode::LOAD_EMPTY, dst);
+            emitAB(OpCode::LOAD_EMPTY, dst, 1);
             for (auto &elem : row->children) {
                 if (elem->type == NodeType::CELL_INDEX || elem->type == NodeType::DYNAMIC_FIELD_ACCESS) {
                     // cell CSL c{:} / c{vec} / c{idx} / c{r,:} or s.(f): compileNodeExpand
@@ -142,7 +143,7 @@ keel::u16 Compiler::compileMatrixLiteral(const ASTNode *node)
         // literals — documented, rare).
         if (row->children.size() > kLiteralBlockMax) {
             keel::u16 dst = tempReg();
-            emitA(OpCode::LOAD_EMPTY, dst);
+            emitAB(OpCode::LOAD_EMPTY, dst, 1);
             const keel::i32 mark = nextReg_;
             for (auto &elem : row->children) {
                 keel::u16 v = compileNode(elem.get());

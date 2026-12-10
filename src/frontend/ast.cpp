@@ -34,9 +34,13 @@ ASTNodePtr cloneNode(const ASTNode *src)
     dst->endCol = src->endCol;
     dst->strValue = src->strValue.clone();
     dst->numValue = src->numValue;
+    dst->isIntLiteral = src->isIntLiteral;
+    dst->intLiteralType = src->intLiteralType;
+    dst->intLiteralBits = src->intLiteralBits;
     dst->boolValue = src->boolValue;
     dst->suppressOutput = src->suppressOutput;
     dst->captureResult = src->captureResult;
+    dst->condShortCircuit = src->condShortCircuit;
     dst->paramNames = src->paramNames.clone();
     dst->returnNames = src->returnNames.clone();
     dst->classAttrs = src->classAttrs.clone();

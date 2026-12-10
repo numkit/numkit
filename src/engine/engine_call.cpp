@@ -44,9 +44,18 @@ bool Engine::isUserCodeHandle(const Value &handle) const
 {
     if (!handle.isFuncHandle())
         return false;
-    const keel::StringRef fn = handle.funcHandleNameRef();
-    return lookupUserFunctionLocal(fn) != nullptr
-           || (compiler_ && compiler_->findCompiled(fn) != nullptr);
+    keel::StringRef fn = handle.funcHandleNameRef();
+    if (lookupUserFunctionLocal(fn) != nullptr
+        || (compiler_ && compiler_->findCompiled(fn) != nullptr))
+        return true;
+    const BytecodeChunk *curChunk = vm_ ? vm_->currentFrameView().chunk : nullptr;
+    if (curChunk && curChunk->fileSubfuncs) {
+        if (const keel::String *q = curChunk->fileSubfuncs->get(fn)) {
+            return lookupUserFunctionLocal(*q) != nullptr
+                   || (compiler_ && compiler_->findCompiled(*q) != nullptr);
+        }
+    }
+    return false;
 }
 
 Value Engine::callFunctionHandle(const Value &handle,
@@ -204,6 +213,10 @@ keel::String Engine::inputName(keel::i32 k)
         throw numkit::Error("inputname: argument index must be >= 1");
     if (callerDepth() < 1)
         throw numkit::Error("inputname: must be called from within a function");
+    const keel::i32 maxArgs = vm_ ? vm_->currentFrameMaxInputArgs() : -1;
+    if (maxArgs >= 0 && k > maxArgs)
+        throw numkit::Error("inputname: argument index exceeds number of function inputs",
+                            0, 0, "inputname", "", "numkit:inputname:argNumOutOfRange");
 
     const auto names = vm_ ? vm_->currentFrameCallerArgNames()
                            : keel::ArrayRef<keel::String>{};
@@ -220,6 +233,51 @@ keel::i64 Engine::currentFunctionNargin() const
 keel::i64 Engine::currentFunctionNargout() const
 {
     return vm_ ? vm_->currentFunctionNargout() : -1;
+}
+
+keel::i64 Engine::queryFunctionArity(const Value &target, bool isNargout)
+{
+    keel::StringRef name;
+    if (target.isFuncHandle()) {
+        name = target.funcHandleNameRef();
+    } else if (target.isText()) {
+        name = target.asStringRef();
+    } else {
+        throw numkit::Error("nargin/nargout: argument must be a function handle or function name");
+    }
+
+    const BytecodeChunk *curChunk = vm_ ? vm_->currentFrameView().chunk : nullptr;
+    const auto res = resolveFuncHandle(
+        name, workspaceEnv_.get(),
+        (curChunk && curChunk->fileSubfuncs) ? curChunk->fileSubfuncs.get() : nullptr,
+        /*includeCompiled=*/compiler_ != nullptr);
+
+    auto computeArity = [isNargout](const keel::Array<keel::String> &params,
+                                    const keel::Array<keel::String> &returns) -> keel::i64 {
+        const auto &list = isNargout ? returns : params;
+        keel::StringRef variadic = isNargout ? keel::StringRef("varargout")
+                                             : keel::StringRef("varargin");
+        if (!list.empty() && list.back() == variadic)
+            return -(keel::as<keel::i64>(list.size() - 1) + 1);
+        return keel::as<keel::i64>(list.size());
+    };
+
+    switch (res.kind) {
+    case ResolvedHandle::Kind::CompiledChunk:
+        return computeArity(res.chunk->paramNames, res.chunk->returnNames);
+    case ResolvedHandle::Kind::UserFunc:
+        return computeArity(res.userFunc->params, res.userFunc->returns);
+    case ResolvedHandle::Kind::External:
+    case ResolvedHandle::Kind::ClassCtor:
+        return 1;
+    case ResolvedHandle::Kind::None:
+        break;
+    }
+
+    throw numkit::Error(
+        formatUndefinedFunctionError(
+            name, keel::format("Undefined function '{}'.", name)),
+        0, 0, "", "", "numkit:UndefinedFunction");
 }
 
 void Engine::beginScript(const ASTNode *ast, keel::Arc<const keel::String> sourceCode)

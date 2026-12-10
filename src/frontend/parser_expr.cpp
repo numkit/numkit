@@ -189,16 +189,44 @@ ASTNodePtr Parser::parseUnary()
 
 ASTNodePtr Parser::parsePower()
 {
+    auto parsePowerExponent = [&](const auto &self) -> ASTNodePtr {
+        if (check(TokenType::MINUS)) {
+            auto [ln, cl] = loc();
+            advance();
+            auto n = makeNode(NodeType::UNARY_OP, ln, cl);
+            n->strValue.assign("-");
+            n->children.push_back(self(self));
+            return n;
+        }
+        if (check(TokenType::TILDE)) {
+            auto [ln, cl] = loc();
+            advance();
+            auto n = makeNode(NodeType::UNARY_OP, ln, cl);
+            n->strValue.assign("~");
+            n->children.push_back(self(self));
+            return n;
+        }
+        if (check(TokenType::PLUS)) {
+            auto [ln, cl] = loc();
+            advance();
+            auto n = makeNode(NodeType::UNARY_OP, ln, cl);
+            n->strValue.assign("+");
+            n->children.push_back(self(self));
+            return n;
+        }
+        return parsePostfix();
+    };
+
     auto left = parsePostfix();
-    if (check(TokenType::CARET) || check(TokenType::DOT_CARET)) {
+    while (check(TokenType::CARET) || check(TokenType::DOT_CARET)) {
         auto [ln, cl] = loc();
         keel::String op = current().value.clone();
         advance();
         auto n = makeNode(NodeType::BINARY_OP, ln, cl);
         n->strValue = keel::move(op);
         n->children.push_back(keel::move(left));
-        n->children.push_back(parseUnary()); // правоассоциативность
-        return n;
+        n->children.push_back(parsePowerExponent(parsePowerExponent));
+        left = keel::move(n);
     }
     return left;
 }
@@ -219,7 +247,7 @@ ASTNodePtr Parser::parsePostfix()
             auto parseCallArg = [&]() {
                 if (check(TokenType::IDENTIFIER) && peekToken(1).type == TokenType::ASSIGN) {
                     auto [aln, acl] = loc();
-                    auto k = makeNode(NodeType::STRING_LITERAL, aln, acl);
+                    auto k = makeNode(NodeType::DQSTRING_LITERAL, aln, acl);
                     k->strValue = current().value.clone();
                     advance(); // IDENT
                     advance(); // '='
@@ -305,7 +333,7 @@ ASTNodePtr Parser::parsePrimary()
     switch (current().type) {
     case TokenType::NUMBER: {
         auto n = makeNode(NodeType::NUMBER_LITERAL, ln, cl);
-        n->numValue = parseDouble(current().value, ln, cl);
+        parseNumberLiteral(current().value, *n, ln, cl);
         n->strValue = current().value.clone();
         advance();
         return n;
@@ -378,6 +406,22 @@ ASTNodePtr Parser::parsePrimary()
     case TokenType::COLON: {
         advance();
         return makeNode(NodeType::COLON_EXPR, ln, cl);
+    }
+    case TokenType::QUESTION: {
+        advance();
+        keel::String qname = consume(TokenType::IDENTIFIER, "class name after '?'").value;
+        while (match(TokenType::DOT)) {
+            qname.push_back('.');
+            qname.append(consume(TokenType::IDENTIFIER, "class name segment").value);
+        }
+        auto fnId = makeNode(NodeType::IDENTIFIER, ln, cl);
+        fnId->strValue = keel::String::from("meta.class.fromName");
+        auto argStr = makeNode(NodeType::STRING_LITERAL, ln, cl);
+        argStr->strValue = keel::move(qname);
+        auto callNode = makeNode(NodeType::CALL, ln, cl);
+        callNode->children.push_back(keel::move(fnId));
+        callNode->children.push_back(keel::move(argStr));
+        return callNode;
     }
     default: {
         keel::String err = keel::format("Unexpected token '{}' at line {} col {}",

@@ -24,9 +24,16 @@ void Compiler::recordCallArgNames(const ASTNode *callNode, keel::usize callInstr
     keel::Array<keel::String> names;
     names.reserve(callNode->children.size() - 1);
     bool anyIdent = false;
+    bool cslShifted = false;
     for (keel::usize i = 1; i < callNode->children.size(); ++i) {
         const auto &child = callNode->children[i];
-        if (child && child->type == NodeType::IDENTIFIER
+        if (!cslShifted && child
+            && (child->type == NodeType::FIELD_ACCESS
+                || child->type == NodeType::DYNAMIC_FIELD_ACCESS
+                || child->type == NodeType::CELL_INDEX)) {
+            cslShifted = true;
+        }
+        if (!cslShifted && child && child->type == NodeType::IDENTIFIER
             && !engine_.isReservedName(child->strValue)) {
             names.push_back(child->strValue.clone());
             anyIdent = true;
@@ -286,6 +293,10 @@ keel::u16 Compiler::compileCall(const ASTNode *node)
     // Check if it's a known variable (local or from workspaceEnv)
     // → could be array indexing OR func handle call — emit CALL_INDIRECT
     bool isKnownVar = varRegisters_.contains(name) || upvalueRegs_.contains(name);
+    if (isKnownVar && (name == "nargin" || name == "nargout")
+        && !chunk_.assignedVars.contains(name)) {
+        isKnownVar = false;
+    }
 
     // Also check workspaceEnv (or scoped eval caller vars) for variables from previous eval() calls
     if (!isKnownVar && isTopLevel_ && !engine_.isReservedName(name)) {

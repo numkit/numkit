@@ -109,16 +109,28 @@ void Lexer::readNumber()
     keel::i32 startCol = col_;
     keel::usize start = pos_;
 
-    // ── Hex: 0x... ──
-    if (peek() == '0' && (peek(1) == 'x' || peek(1) == 'X')) {
-        advance();
-        advance();
-        if (pos_ >= src_.size() || !isXDigit(peek()))
-            error("Invalid hex literal", startLine, startCol);
-        keel::usize digitStart = pos_;
-        while (pos_ < src_.size() && (isXDigit(peek()) || peek() == '_'))
-            advance();
-        validateUnderscores(digitStart, pos_, startLine, startCol);
+    auto emitRadixToken = [&]() {
+        if (pos_ < src_.size() && (peek() == 's' || peek() == 'u')) {
+            keel::usize len = 0;
+            if (peek(1) == '8')
+                len = 2;
+            else if ((peek(1) == '1' && peek(2) == '6')
+                     || (peek(1) == '3' && peek(2) == '2')
+                     || (peek(1) == '6' && peek(2) == '4'))
+                len = 3;
+            if (len > 0) {
+                char after = peek(keel::as<keel::i32>(len));
+                if (!isAlnum(after) && after != '_') {
+                    for (keel::usize k = 0; k < len; ++k)
+                        advance();
+                    addToken(TokenType::NUMBER,
+                             src_.substr(start, pos_ - start),
+                             startLine,
+                             startCol);
+                    return;
+                }
+            }
+        }
         if (pos_ < src_.size() && (peek() == 'i' || peek() == 'j')) {
             char afterSuffix = peek(1);
             if (!isAlnum(afterSuffix) && afterSuffix != '_') {
@@ -131,6 +143,19 @@ void Lexer::readNumber()
             }
         }
         addToken(TokenType::NUMBER, src_.substr(start, pos_ - start), startLine, startCol);
+    };
+
+    // ── Hex: 0x... ──
+    if (peek() == '0' && (peek(1) == 'x' || peek(1) == 'X')) {
+        advance();
+        advance();
+        if (pos_ >= src_.size() || !isXDigit(peek()))
+            error("Invalid hex literal", startLine, startCol);
+        keel::usize digitStart = pos_;
+        while (pos_ < src_.size() && (isXDigit(peek()) || peek() == '_'))
+            advance();
+        validateUnderscores(digitStart, pos_, startLine, startCol);
+        emitRadixToken();
         return;
     }
 
@@ -144,18 +169,7 @@ void Lexer::readNumber()
         while (pos_ < src_.size() && (peek() == '0' || peek() == '1' || peek() == '_'))
             advance();
         validateUnderscores(digitStart, pos_, startLine, startCol);
-        if (pos_ < src_.size() && (peek() == 'i' || peek() == 'j')) {
-            char afterSuffix = peek(1);
-            if (!isAlnum(afterSuffix) && afterSuffix != '_') {
-                advance();
-                addToken(TokenType::IMAG_NUMBER,
-                         src_.substr(start, pos_ - start),
-                         startLine,
-                         startCol);
-                return;
-            }
-        }
-        addToken(TokenType::NUMBER, src_.substr(start, pos_ - start), startLine, startCol);
+        emitRadixToken();
         return;
     }
 
@@ -169,18 +183,7 @@ void Lexer::readNumber()
         while (pos_ < src_.size() && ((peek() >= '0' && peek() <= '7') || peek() == '_'))
             advance();
         validateUnderscores(digitStart, pos_, startLine, startCol);
-        if (pos_ < src_.size() && (peek() == 'i' || peek() == 'j')) {
-            char afterSuffix = peek(1);
-            if (!isAlnum(afterSuffix) && afterSuffix != '_') {
-                advance();
-                addToken(TokenType::IMAG_NUMBER,
-                         src_.substr(start, pos_ - start),
-                         startLine,
-                         startCol);
-                return;
-            }
-        }
-        addToken(TokenType::NUMBER, src_.substr(start, pos_ - start), startLine, startCol);
+        emitRadixToken();
         return;
     }
 
@@ -456,6 +459,8 @@ bool Lexer::readOperator()
         return oneChar(TokenType::SEMICOLON, ";");
     case ':':
         return oneChar(TokenType::COLON, ":");
+    case '?':
+        return oneChar(TokenType::QUESTION, "?");
     default:
         return false;
     }

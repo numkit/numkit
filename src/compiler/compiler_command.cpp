@@ -330,13 +330,18 @@ keel::u16 Compiler::compileCommandCall(const ASTNode *node)
                                 keel::as<keel::u16>(totalCallArgs), funcIdx,
                                 node->captureResult ? 1 : 0));
 
-    // Display result if no semicolon (rare for commands, but correct)
+    if (node->captureResult)
+        return dst;
+
+    // Display result if no semicolon
     if (!node->suppressOutput) {
         keel::i32 nameIdx = addStringConstant("ans");
         emitAD(OpCode::DISPLAY, dst, nameIdx);
     }
-
-    return dst;
+    keel::u16 ansReg = varRegWrite("ans");
+    emitABC(OpCode::COLLAPSE, ansReg, dst, 1);
+    emitUpvalStoreIfShared("ans", ansReg);
+    return ansReg;
 }
 
 } // namespace numkit

@@ -130,6 +130,7 @@ struct ClassRegistryState
     keel::usize handleAllocsSinceGc = 0;
     bool inHandleGc = false;
     bool inTeardown = false;
+    keel::i32 builtinBypassDepth = 0;
 
     void registerFinalizer(const keel::Arc<ObjectState> &st)
     {
@@ -291,6 +292,30 @@ struct EngineAccess
     { return e.evalStatement(stmt, keel::move(src)); }
     static keel::HashMap<keel::String, Value> &persistentBucket(Engine &e, keel::StringRef funcName)
     { return e.persistentBucket(funcName); }
+    static void pushBuiltinBypass(Engine &e) noexcept { e.pushBuiltinBypass(); }
+    static void popBuiltinBypass(Engine &e) noexcept { e.popBuiltinBypass(); }
+    static keel::Array<Value> evalSubsrefChain(Engine &e, const Value &obj, const Value &S,
+                                               keel::usize nout, bool bypassCustom, Environment *env)
+    { return e.evalSubsrefChain(obj, S, nout, bypassCustom, env); }
+    static Value evalSubsasgnChain(Engine &e, Value obj, const Value &S, const Value &rhsVal,
+                                   bool bypassCustom, Environment *env)
+    { return e.evalSubsasgnChain(keel::move(obj), S, rhsVal, bypassCustom, env); }
+    static keel::usize evalNumArgsFromSubscript(Engine &e, const Value &obj, const Value &S,
+                                                const Value &ctxArg, bool bypassCustom, Environment *env)
+    { return e.evalNumArgsFromSubscript(obj, S, ctxArg, bypassCustom, env); }
+    static Value objectPropGet(Engine &e, const Value &obj, keel::StringRef name, Environment *env)
+    { return e.objectPropGet(obj, name, env); }
+    static void objectPropSet(Engine &e, Value &objSlot, keel::StringRef name, const Value &rhs, Environment *env)
+    { e.objectPropSet(objSlot, name, rhs, env); }
+    static const UserFunction *classSetter(const Engine &e, keel::StringRef cn, keel::StringRef prop)
+    { return e.classSetter(cn, prop); }
+    static void enforcePropSetAccess(Engine &e, keel::StringRef cn, keel::StringRef prop)
+    { e.enforcePropSetAccess(cn, prop); }
+    static bool prepareObjectArrayStore(const Engine &e, Value &dst, const Value &rhs)
+    { return e.prepareObjectArrayStore(dst, rhs); }
+    static void objectStoreSlice(Engine &e, Value &dst, keel::ArrayRef<keel::Array<keel::usize>> perDim,
+                                 const Value &val, Environment *env)
+    { e.objectStoreSlice(dst, perDim, val, env); }
 };
 
 inline bool hasPathSepOrColon(keel::StringRef s) noexcept
@@ -390,12 +415,16 @@ inline const PropInfo *findProp(const ClassDefDesc &d, keel::StringRef name)
 inline Value buildSubsStruct(const char *type, keel::ArrayRef<Value> subscripts,
                              keel::Allocator *mr)
 {
-    Value subs = Value::cell(1, subscripts.size(), mr);
-    for (keel::usize i = 0; i < subscripts.size(); ++i)
-        subs.cellAt(i) = subscripts[i];
     Value s = Value::structure(mr);
     s.setField(0, "type", Value::fromString(type, mr));
-    s.setField(0, "subs", subs);
+    if (keel::StringRef(type) == ".") {
+        s.setField(0, "subs", subscripts.empty() ? Value::fromString("", mr) : subscripts[0]);
+    } else {
+        Value subs = Value::cell(1, subscripts.size(), mr);
+        for (keel::usize i = 0; i < subscripts.size(); ++i)
+            subs.cellAt(i) = subscripts[i];
+        s.setField(0, "subs", subs);
+    }
     return s;
 }
 

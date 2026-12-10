@@ -209,10 +209,12 @@ const BytecodeChunk *Compiler::ensureClassMethodCompiled(const UserFunction &uf)
     BytecodeChunk chunk;
     {
         AnonOriginSentry sentry(*this, uf.originKnown, uf.sourceFs.clone(),
-                                 uf.sourceDir.clone(), uf.sourceFile.clone());
+                                 uf.sourceDir.clone(), uf.sourceFile.clone(),
+                                 uf.fileSubfuncs);
         chunk = compileFunction(&fn);
     }
     chunk.name = uf.name.clone();
+    chunk.fileSubfuncs = uf.fileSubfuncs;
     // The method body runs under the classdef file's provenance —
     // mfilename() inside reports the class file (registerClassDef
     // stamped it on the UserFunction; inherited methods carry their
@@ -485,6 +487,10 @@ keel::String Compiler::disassemble(const BytecodeChunk &chunk)
             return "CALL_METHOD";
         case OpCode::CALL_METHOD_MULTI:
             return "CALL_METHOD_MULTI";
+        case OpCode::JMP_IF_NOT_CUSTOM_SUBS:
+            return "JMP_IF_NOT_CUSTOM_SUBS";
+        case OpCode::OBJ_CHAIN_SUBS:
+            return "OBJ_CHAIN_SUBS";
         case OpCode::CLOSURE_MAKE:
             return "CLOSURE_MAKE";
         case OpCode::UPVAL_NEW:
@@ -495,6 +501,12 @@ keel::String Compiler::disassemble(const BytecodeChunk &chunk)
             return "UPVAL_STORE";
         case OpCode::CALL_MULTI:
             return "CALL_MULTI";
+        case OpCode::CALL_MULTI_CSL:
+            return "CALL_MULTI_CSL";
+        case OpCode::CSL_CELL_COUNT:
+            return "CSL_CELL_COUNT";
+        case OpCode::CSL_FIELD_COUNT:
+            return "CSL_FIELD_COUNT";
         case OpCode::MATRIX_BUILD:
             return "MATRIX_BUILD";
         case OpCode::BREAK:

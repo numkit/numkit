@@ -79,6 +79,20 @@ BlockAccess parseBlockAccess(const keel::Array<keel::String> &attrs)
     return ba;
 }
 
+void forwardHandleBuiltinMethod(const char *fnName, Value &self, keel::ArrayRef<Value> args,
+                                keel::usize nargout, keel::MutArrayRef<Value> outs, CallContext &ctx)
+{
+    Engine &eng = coreEngine(ctx);
+    const ExternalFunc *ef = eng.findExternal(fnName, ctx.env);
+    if (!ef)
+        throw numkit::Error(keel::format("Undefined function '{}'.", fnName).c_str());
+    keel::Array<Value> fwd(args.size() + 1u);
+    fwd[0] = self;
+    for (keel::usize i = 0u; i < args.size(); ++i)
+        fwd[i + 1u] = args[i];
+    (*ef)(fwd.as_ref(), nargout, outs, ctx);
+}
+
 bool hasAttr(const ASTNode *n, const char *attr)
 {
     for (const auto &s : n->classAttrs)
@@ -216,12 +230,19 @@ void Engine::registerClassDefImpl_(const ASTNode *cd, keel::StringRef qualifiedN
         if (super == "handle")
             desc->isHandle = true;
     desc->isSealed = hasAttr(cd, "Sealed");
+    desc->isAbstract = hasAttr(cd, "Abstract");
 
     // 1. Collect own members from the classdef AST.
+    keel::Array<keel::String> ownEvents;
     for (const auto &childPtr : cd->children) {
         const ASTNode *child = childPtr.get();
         if (child->type == NodeType::CLASSDEF_ENUM_MEMBER) {
             desc->isEnum = true; // members are instantiated after the class is built
+            continue;
+        }
+        if (child->type == NodeType::CLASSDEF_EVENT) {
+            if (keel::find(ownEvents.begin(), ownEvents.end(), child->strValue) == ownEvents.end())
+                ownEvents.push_back(child->strValue.clone());
             continue;
         }
         if (child->type == NodeType::CLASSDEF_PROPERTY) {
@@ -291,7 +312,8 @@ void Engine::registerClassDefImpl_(const ASTNode *cd, keel::StringRef qualifiedN
 
     // Pull in any file-based superclasses not yet loaded so inheritance is order-independent.
     for (const auto &superName : cd->paramNames)
-        if (superName != "handle" && !classReg_->classDefs.contains(superName))
+        if (superName != "handle" && !classReg_->classDefs.contains(superName)
+            && !findClass(superName))
             resolveMFile_(superName);
 
     // 2. Merge registered superclasses (base members first, derived overrides).
@@ -299,8 +321,29 @@ void Engine::registerClassDefImpl_(const ASTNode *cd, keel::StringRef qualifiedN
         if (superName == "handle")
             continue;
         const auto *bp = classReg_->classDefs.get(superName);
-        if (!bp)
+        if (!bp) {
+            if (const BuiltinClass *bc = findClass(superName)) {
+                if (bc->isSealed) {
+                    auto msg = keel::format("Cannot subclass sealed class '{}'", superName);
+                    throw numkit::Error(msg.c_str());
+                }
+                desc->isHandle = desc->isHandle || bc->isHandle;
+                keel::Array<PropInfo> inherited;
+                for (const auto &pn : bc->propNames) {
+                    auto existing = keel::find_if(desc->props.begin(), desc->props.end(),
+                                                  [&](const PropInfo &m) { return m.name == pn; });
+                    if (existing == desc->props.end()) {
+                        inherited.push_back(PropInfo{
+                            pn.clone(), Value::Empty, Access::Public, Access::Public,
+                            superName.clone(), false, false});
+                    }
+                }
+                for (auto &dp : desc->props)
+                    inherited.push_back(keel::move(dp));
+                desc->props = keel::move(inherited);
+            }
             continue;
+        }
         const auto &base = *bp;
         if (base->isSealed) {
             auto msg = keel::format("Cannot subclass sealed class '{}'", superName);
@@ -356,11 +399,17 @@ void Engine::registerClassDefImpl_(const ASTNode *cd, keel::StringRef qualifiedN
         if (superName == "handle")
             continue;
         desc->superclasses.push_back(superName.clone());
-        if (const auto *bp = classReg_->classDefs.get(superName))
+        if (const auto *bp = classReg_->classDefs.get(superName)) {
             for (const auto &a : (*bp)->superclasses)
                 if (keel::find(desc->superclasses.begin(), desc->superclasses.end(), a)
                     == desc->superclasses.end())
                     desc->superclasses.push_back(a.clone());
+        } else if (const BuiltinClass *bc = findClass(superName)) {
+            for (const auto &a : bc->superclasses)
+                if (keel::find(desc->superclasses.begin(), desc->superclasses.end(), a)
+                    == desc->superclasses.end())
+                    desc->superclasses.push_back(a.clone());
+        }
     }
     for (const auto &am : desc->abstractMethods) {
         if (!desc->methods.contains(am)) {
@@ -375,7 +424,40 @@ void Engine::registerClassDefImpl_(const ASTNode *cd, keel::StringRef qualifiedN
     registerClassStaticAndConstExternals(*this, desc);
 
     // 4. Synthesize and register runtime BuiltinClass.
-    registerClass(synthesizeBuiltinClass(desc));
+    BuiltinClass synthesized = synthesizeBuiltinClass(desc);
+    for (const auto &superName : cd->paramNames) {
+        if (superName == "handle")
+            continue;
+        if (const BuiltinClass *sc = findClass(superName)) {
+            for (const auto &ev : sc->events) {
+                if (keel::find(synthesized.events.begin(), synthesized.events.end(), ev)
+                    == synthesized.events.end())
+                    synthesized.events.push_back(ev.clone());
+            }
+        }
+    }
+    for (const auto &ev : ownEvents) {
+        if (keel::find(synthesized.events.begin(), synthesized.events.end(), ev)
+            == synthesized.events.end())
+            synthesized.events.push_back(ev.clone());
+    }
+    if (synthesized.isHandle) {
+        if (!synthesized.methods.contains("addlistener")) {
+            synthesized.methods.put(keel::String::from("addlistener"),
+                [](Value &self, keel::ArrayRef<Value> args, keel::usize nargout,
+                   keel::MutArrayRef<Value> outs, CallContext &ctx) {
+                    forwardHandleBuiltinMethod("addlistener", self, args, nargout, outs, ctx);
+                });
+        }
+        if (!synthesized.methods.contains("notify")) {
+            synthesized.methods.put(keel::String::from("notify"),
+                [](Value &self, keel::ArrayRef<Value> args, keel::usize nargout,
+                   keel::MutArrayRef<Value> outs, CallContext &ctx) {
+                    forwardHandleBuiltinMethod("notify", self, args, nargout, outs, ctx);
+                });
+        }
+    }
+    registerClass(keel::move(synthesized));
 
     // 5. Instantiate enumeration members (`ClassName.Member`).
     if (desc->isEnum) {

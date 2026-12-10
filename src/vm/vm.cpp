@@ -61,6 +61,7 @@ enter_frame:
             switch (I.op) {
             // ── Data movement ────────────────────────────────────
             case OpCode::LOAD_CONST: {
+                const bool wasHandle = R[I.a].isObject() && R[I.a].objectIsHandle();
                 const Value &cv = chunk.constants[I.d];
                 if (cv.isDoubleScalar()) {
                     if (R[I.a].isDoubleScalar())
@@ -70,24 +71,52 @@ enter_frame:
                 } else {
                     R[I.a] = cv;
                 }
+                if (wasHandle && engine_.hasPendingFinalizers()) {
+                    frames_.back().ip = ip + 1;
+                    engine_.drainUnreferencedFinalizers();
+                    goto enter_frame;
+                }
                 break;
             }
-            case OpCode::LOAD_EMPTY:
-                R[I.a] = Value::matrix(0, 0, ValueType::DOUBLE, engine_.mr_);
+            case OpCode::LOAD_EMPTY: {
+                const bool wasHandle = R[I.a].isObject() && R[I.a].objectIsHandle();
+                R[I.a] = (I.b != 0) ? Value() : Value::matrix(0, 0, ValueType::DOUBLE, engine_.mr_);
+                if (wasHandle && engine_.hasPendingFinalizers()) {
+                    frames_.back().ip = ip + 1;
+                    engine_.drainUnreferencedFinalizers();
+                    goto enter_frame;
+                }
                 break;
-            case OpCode::LOAD_STRING:
+            }
+            case OpCode::LOAD_STRING: {
+                const bool wasHandle = R[I.a].isObject() && R[I.a].objectIsHandle();
                 R[I.a] = Value::fromString(chunk.strings[I.d], engine_.mr_);
+                if (wasHandle && engine_.hasPendingFinalizers()) {
+                    frames_.back().ip = ip + 1;
+                    engine_.drainUnreferencedFinalizers();
+                    goto enter_frame;
+                }
                 break;
-            case OpCode::MOVE:
+            }
+            case OpCode::MOVE: {
+                const bool wasHandle = R[I.a].isObject() && R[I.a].objectIsHandle();
                 if (R[I.b].isDoubleScalar()) {
                     if (R[I.a].isDoubleScalar())
                         R[I.a].setScalarFast(R[I.b].scalarVal());
                     else
                         R[I.a].setScalarVal(R[I.b].scalarVal());
+                } else if (I.c == 1) {
+                    R[I.a] = keel::move(R[I.b]);
                 } else {
                     R[I.a] = R[I.b];
                 }
+                if (wasHandle && engine_.hasPendingFinalizers()) {
+                    frames_.back().ip = ip + 1;
+                    engine_.drainUnreferencedFinalizers();
+                    goto enter_frame;
+                }
                 break;
+            }
             case OpCode::COLLAPSE:
                 // Collapse a CSL reaching a single-value sink (no-op on a non-CSL).
                 // When I.c == 1 (statement-level sink to ans), bind the last CSL element
@@ -241,8 +270,14 @@ enter_frame:
             // ── Comparison ───────────────────────────────────────
             case OpCode::EQ:
                 if (I.e == 1u) {
-                    execEqIdentical(I, R);
-                    break;
+                    if (!R[I.b].isObject() && !R[I.c].isObject()) {
+                        execEqIdentical(I, R);
+                        break;
+                    }
+                    if (!(R[I.b].isObject() && R[I.c].isObject())) {
+                        R[I.a].setLogicalFast(false);
+                        break;
+                    }
                 }
                 if (isArithScalar(R[I.b]) && isArithScalar(R[I.c])) {
                     R[I.a].setLogicalFast(asScalar(R[I.b]) == asScalar(R[I.c]));

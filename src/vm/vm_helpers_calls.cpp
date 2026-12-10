@@ -386,7 +386,7 @@ bool VM::execCallNamedSingleSpan(keel::u16 dstReg, keel::i32 funcIdx, keel::u16 
         const BytecodeChunk *found = findCompiledFunc(uf->name);
         if (!found)
             found = engine_.ensureClassMethodChunk(*uf);
-        if (!hasImports && originStable) {
+        if (!hasImports && originStable && uf->name == funcName) {
             if (funcIdx >= keel::as<keel::i32>(resolvedFuncs.size()))
                 resolvedFuncs.resize(funcIdx + 1);
             resolvedFuncs[funcIdx] = {found, nullptr, curEpoch};

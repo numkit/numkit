@@ -30,6 +30,7 @@ private:
     // else with "Illegal use of reserved keyword" (parser_test:
     // ClassdefMidScriptRejected).
     keel::usize stmtOrdinal_ = 0;
+    bool inMethodsBlock_ = false;
 
     struct NestingGuard
     {
@@ -78,6 +79,7 @@ private:
 
     // — Безопасный парсинг числа —
     static keel::f64 parseDouble(keel::StringRef text, keel::i32 line, keel::i32 col);
+    static void parseNumberLiteral(keel::StringRef text, ASTNode &dst, keel::i32 line, keel::i32 col);
 
     // — Command-style calls (clear all, grid on, cd dir, etc.) —
     bool isCommandStyleCall() const;
@@ -93,6 +95,8 @@ private:
     ASTNodePtr parseSwitch();
     ASTNodePtr parseFunctionDef();
     ASTNodePtr parseClassDef();
+    bool isArgumentsBlockStart() const;
+    ASTNodePtr parseArgumentsBlock();
     ASTNodePtr parseTryCatch();
     ASTNodePtr parseGlobalPersistent();
     ASTNodePtr parseBlock(keel::ArrayRef<TokenType> terminators);

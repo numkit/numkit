@@ -192,7 +192,10 @@ keel::u16 Compiler::compileAnonFunc(const ASTNode *node)
         nargoutId->strValue.assign("nargout");
         fwdCall->children.push_back(keel::move(nargoutId));
         auto fnameStr = makeNode(NodeType::STRING_LITERAL);
-        fnameStr->strValue = bodyExpr->children[0]->strValue.clone();
+        keel::StringRef sub = resolveFileSubfunc(bodyExpr->children[0]->strValue);
+        fnameStr->strValue = sub.empty()
+                                 ? bodyExpr->children[0]->strValue.clone()
+                                 : keel::String::from(sub);
         fwdCall->children.push_back(keel::move(fnameStr));
         for (keel::usize i = 1; i < bodyExpr->children.size(); ++i) {
             auto clonedArg = cloneNode(bodyExpr->children[i].get());
@@ -265,6 +268,7 @@ keel::u16 Compiler::compileAnonFunc(const ASTNode *node)
         funcChunk.originDir = keel::move(stamp.sourceDir);
         funcChunk.originFile = keel::move(stamp.sourceFile);
     }
+    funcChunk.fileSubfuncs = fileSubfuncs_;
     compiledFuncs_.put(anonName.clone(), keel::make_arc<BytecodeChunk>(keel::move(funcChunk)));
 
     // Mirror-register the anon-fn into engine.userFuncs_ so that callbacks

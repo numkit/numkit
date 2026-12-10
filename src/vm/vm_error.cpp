@@ -94,6 +94,9 @@ bool VM::dispatchTryCatch(const char *msg, const char *identifier)
                 f.R[i] = Value();
         regStackTop_ = f.regBase;
         frames_.pop_back();
+        R_ = frames_.empty() ? nullptr : frames_.back().R;
+        if (engine_.hasPendingFinalizers())
+            engine_.drainUnreferencedFinalizers();
     }
 
     // Restore for-loop stack to the state at TRY_BEGIN
@@ -126,6 +129,7 @@ keel::String VM::describeInstruction(const Instruction &instr,
     case OpCode::CALL_FLATTEN:
     case OpCode::CALL_TRANSPOSED_TRY:
     case OpCode::CALL_MULTI:
+    case OpCode::CALL_MULTI_CSL:
     case OpCode::CALL_FLATTEN_MULTI: {
         keel::i32 funcIdx = instr.d;
         if (funcIdx >= 0 && funcIdx < keel::as<keel::i32>(chunk.strings.size()))

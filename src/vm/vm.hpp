@@ -147,6 +147,22 @@ public:
         }
         return -1;
     }
+    keel::i32 currentFrameMaxInputArgs() const
+    {
+        for (keel::usize i = frames_.size(); i > 0; --i) {
+            const auto &f = frames_[i - 1];
+            if (f.isScriptFrame || !f.chunk)
+                continue;
+            const auto &params = f.chunk->paramNames;
+            if (!params.empty() && params.back() == "varargin") {
+                const keel::i32 fixed = keel::as<keel::i32>(params.size() - 1);
+                const keel::i32 passed = keel::as<keel::i32>(f.nargin);
+                return passed > fixed ? passed : fixed;
+            }
+            return keel::as<keel::i32>(params.size());
+        }
+        return -1;
+    }
 
     Environment *callerEnvAtDepth(keel::i32 n);
     void assignInCallerFrame(keel::i32 n, keel::StringRef name, const Value &val);
@@ -223,6 +239,7 @@ private:
         keel::String ownerClass;
         bool isCtor = false;
         bool isScriptFrame = false;
+        bool packCsl = false;
 
         keel::HashMap<keel::String, Value> *dynVars = nullptr;
         keel::UniquePtr<Environment> env;
@@ -327,7 +344,8 @@ private:
                        keel::u16 destReg, keel::usize nargout,
                        bool isMulti = false, keel::u16 outBase = 0, keel::u16 nout = 0,
                        keel::StringRef ownerClass = {}, bool isCtor = false,
-                       const Value *ctorSeed = nullptr);
+                       const Value *ctorSeed = nullptr, bool allowTieredJit = true,
+                       bool packCsl = false);
     void popCallFrame(Value retVal);
     bool startContinuation(keel::Arc<VmContinuation> cont);
 
@@ -369,6 +387,10 @@ private:
     bool tryObjectSubsrefFrame(keel::u16 dst, keel::u16 selfReg, keel::ArrayRef<Value> idx, CallFrame &frame, const Instruction *ip);
     bool tryObjectSubsrefFrameObj(const Value &self, keel::u16 dst, keel::ArrayRef<Value> idx, CallFrame &frame, const Instruction *ip);
     bool tryObjectSubsasgnFrame(keel::u16 objReg, keel::ArrayRef<Value> idxAndVal, CallFrame &frame, const Instruction *ip);
+    bool tryObjectSubsStructFrame(const Value &self, keel::u16 dstOrRootReg, const Value &S,
+                                  bool isAssign, const Value &rhsVal, keel::u16 nout,
+                                  CallFrame &frame, const Instruction *ip);
+    DispatchStep execObjChainSubs(const Instruction &I, Value *R, CallFrame &frame, const Instruction *ip);
     bool execIndexSet1DSlow(const Instruction &I, Value *R, CallFrame &frame, const Instruction *ip);
     bool execIndexSet2DSlow(const Instruction &I, Value *R, CallFrame &frame, const Instruction *ip);
     bool execIndexSet2DValues(keel::u16 dstReg, const Value &ri, const Value &ci, const Value &val, Value *R, CallFrame &frame, const Instruction *ip);
@@ -389,7 +411,8 @@ private:
     bool execCallNamedSingleSpan(keel::u16 dstReg, keel::i32 funcIdx, keel::u16 nargout_val, const Value *AB, keel::usize NF,
                                  Value *&R, CallFrame &frame, const Instruction *ip, keel::Array<CallCacheEntry> &resolvedFuncs);
     bool execCallNamedMultiSpan(keel::u16 outBase, keel::i32 funcIdx, keel::u16 nout, const Value *AB, keel::usize NF,
-                                Value *R, CallFrame &frame, const Instruction *ip, keel::Array<CallCacheEntry> &resolvedFuncs);
+                                Value *R, CallFrame &frame, const Instruction *ip, keel::Array<CallCacheEntry> &resolvedFuncs,
+                                bool packCsl = false);
     bool execCallIndirect(const Instruction &I, Value *R, CallFrame &frame, const Instruction *ip);
     bool execCallIndirectTarget(const Value &target, keel::u16 dstReg, keel::u16 argBase, keel::u16 na, Value *R, CallFrame &frame, const Instruction *ip);
     bool execCallIndirectSpan(const Value &target, keel::u16 dstReg, const Value *AB, keel::usize na, Value *R, CallFrame &frame, const Instruction *ip);
@@ -404,7 +427,7 @@ private:
     void execWhos(const Instruction &I, Value *R, const BytecodeChunk &chunk);
     void execCatOp(const Instruction &I, Value *R, const BytecodeChunk &chunk);
     bool execSlice2DBinOpSet(const Instruction &I, Value *R);
-    void execCellOp(const Instruction &I, Value *R, CallFrame &frame);
+    bool execCellOp(const Instruction &I, Value *R, CallFrame &frame, const Instruction *ip);
     bool execCallTransposedTry(const Instruction &I, Value *&R, CallFrame &frame, keel::Array<CallCacheEntry> &resolvedFuncs);
     void execLoadEnd(const Instruction &I, Value *R);
     void execMulAddSubSlow(const Instruction &I, Value *R);

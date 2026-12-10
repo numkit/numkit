@@ -277,6 +277,13 @@ void Compiler::collectAssignedNames(const ASTNode *node, keel::Array<keel::Strin
     }
     if (node->type == NodeType::FOR_STMT && !node->strValue.empty())
         out.push_back(node->strValue.clone());
+    if (node->type == NodeType::ARG_DECL && !node->strValue.empty()) {
+        const keel::usize dot = node->strValue.find('.');
+        keel::StringRef root = (dot == keel::kInvalidIndex)
+                                   ? node->strValue.as_ref()
+                                   : node->strValue.substr(0, dot);
+        out.push_back(keel::String::from(root));
+    }
     if (node->type == NodeType::COMMAND_CALL && engine_.isVarDeclCommand(node->strValue)) {
         keel::Array<keel::StringRef> rawArgs;
         rawArgs.reserve(node->children.size());

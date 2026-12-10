@@ -86,6 +86,9 @@ enum class OpCode : keel::u8 {
     // e=nout. Flattens any CSL arg, then runs the CALL_MULTI dispatch. ([a,b]=f(x,c{idx}))
     CALL_FLATTEN_MULTI,
     CALL_MULTI,    // dstBase, funcIdx, argBase, nargs, e=nout
+    CALL_MULTI_CSL,// dstCslReg, argBase, nargs, funcIdx, e=noutReg (runtime nout -> packed CSL)
+    CSL_CELL_COUNT,// dstReg, cellReg, idxReg
+    CSL_FIELD_COUNT,// dstReg, objReg
     CALL_BUILTIN,  // dst, builtinId, base, nargs     inline builtin (mod, sin, etc.)
     CALL_INDIRECT, // dst, fhReg, base, nargs         R[dst] = R[fhReg](R[base..base+nargs-1])
     // [a,b,…] = R[fhReg](R[base..]): multi-output indirect (handle-variable)
@@ -170,6 +173,8 @@ enum class OpCode : keel::u8 {
     // R[a] in place without COW cloning.
     LVAL_UNSHARE_FIELD,        // a=childReg, b=objReg, c=isDyn(0/1), d=nameIdx, e=nameReg
     LVAL_UNSHARE_CELL,         // a=childReg, b=cellReg, c=idxBase, e=nargs
+    JMP_IF_NOT_CUSTOM_SUBS,    // a=rootReg, b=isAssign(0/1), d=offset -> skip custom chain if bypassed/non-subs
+    OBJ_CHAIN_SUBS,            // a=dstOrInOutReg, b=rootReg, c=argBase, d=nlinks, e=isAssign, f=nout
 
     // ── Cell array access ────────────────────────────────────
     CELL_GET,      // dst, cell, idx         R[dst] = R[cell]{R[idx]}        1D
@@ -420,6 +425,10 @@ struct BytecodeChunk
     keel::u16 vararginReg = kInvalidReg;
     keel::u16 firstReturnReg = kInvalidReg;
     bool mayUseInputname = false;
+    bool hasArgumentsBlock = false;
+    bool hasArgumentsExtra = false;
+    keel::u16 argumentsFixedParams = 0;
+    keel::u16 argumentsExtraReg = kInvalidReg;
 
     // m-file provenance — stamped by the engine's m-file resolver (file
     // functions), at compilation for anonymous functions and by

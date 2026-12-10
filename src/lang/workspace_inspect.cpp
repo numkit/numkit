@@ -9,6 +9,7 @@
 #include <keel/format.h>
 #include <keel/hash_set.h>
 #include <keel/ref.h>
+#include <keel/regex.h>
 #include <keel/string.h>
 
 #include "engine/engine_internal.hpp"
@@ -25,37 +26,92 @@ namespace numkit::lang {
 
 namespace {
 
+keel::String globToRegexPattern(keel::StringRef glob, keel::Allocator *alloc)
+{
+    keel::String pat(alloc);
+    pat.reserve(glob.size() * 2 + 4);
+    pat.push_back('^');
+    for (char ch : glob) {
+        if (ch == '*') {
+            pat.append(".*");
+        } else if (ch == '?') {
+            pat.push_back('.');
+        } else {
+            if (ch == '.' || ch == '+' || ch == '(' || ch == ')' || ch == '['
+                || ch == ']' || ch == '{' || ch == '}' || ch == '^'
+                || ch == '$' || ch == '|' || ch == '\\') {
+                pat.push_back('\\');
+            }
+            pat.push_back(ch);
+        }
+    }
+    pat.push_back('$');
+    return pat;
+}
+
+keel::Array<keel::regex::Regex> compileNameFilters(keel::ArrayRef<Value> args,
+                                                   keel::StringRef caller,
+                                                   keel::Allocator *alloc)
+{
+    keel::Array<keel::regex::Regex> res(alloc);
+    bool useRegexp = false;
+    for (keel::usize i = 0; i < args.size(); ++i) {
+        if (!args[i].isText()) continue;
+        keel::String tok = args[i].toString();
+        if (tok == "-regexp") {
+            useRegexp = true;
+            continue;
+        }
+        keel::String patStr = useRegexp ? keel::move(tok)
+                                        : globToRegexPattern(tok.as_ref(), alloc);
+        auto compiled = keel::regex::Regex::compile(patStr.as_ref());
+        if (compiled.is_err()) {
+            throw Error(keel::format("{}: invalid pattern '{}' ({})",
+                                     caller, patStr,
+                                     keel::regex::error_message(compiled.error().code)).c_str(),
+                        0, 0, caller, "", keel::format_small<64>("numkit:{}:badPattern", caller));
+        }
+        res.push_back(keel::move(compiled.value()));
+    }
+    return res;
+}
+
+bool matchesCompiledFilters(keel::StringRef name,
+                            keel::ArrayRef<keel::regex::Regex> filters)
+{
+    if (filters.empty())
+        return true;
+    for (const auto &re : filters) {
+        if (re.is_match(name))
+            return true;
+    }
+    return false;
+}
+
 void collectWorkspaceNames(Environment *env, keel::ArrayRef<Value> args,
+                           keel::StringRef caller,
                            keel::Allocator *alloc, keel::Array<keel::String> &outNames)
 {
     keel::HashSet<keel::String> uniqNames(alloc);
     auto isPseudo = [](keel::StringRef n) {
         return n == "nargin" || n == "nargout";
     };
-    if (args.empty()) {
-        for (auto &n : env->localNames()) {
-            if (isPseudo(n)) continue;
-            const Value *lv = env->getLocal(n);
-            if (!lv || lv->isUnset() || lv->isDeleted()) continue;
-            uniqNames.insert(n.clone(alloc));
-        }
-        for (const auto &g : env->globalNames())
-            if (!isPseudo(g) && env->get(g)) uniqNames.insert(g.clone(alloc));
-        for (const auto &p : env->persistentNames())
-            if (!isPseudo(p) && env->get(p)) uniqNames.insert(p.clone(alloc));
-    } else {
-        for (auto &a : args) {
-            if (a.isText()) {
-                keel::String varName = a.toString();
-                if (!isPseudo(varName)
-                    && (env->getLocal(varName)
-                        || (env->isGlobal(varName) && env->get(varName))
-                        || (env->isPersistent(varName) && env->get(varName)))) {
-                    uniqNames.insert(keel::String::from(varName, alloc));
-                }
-            }
-        }
+    const auto filters = compileNameFilters(args, caller, alloc);
+    auto consider = [&](keel::StringRef n) {
+        if (!isPseudo(n) && matchesCompiledFilters(n, filters.as_ref()))
+            uniqNames.insert(keel::String::from(n, alloc));
+    };
+
+    for (auto &n : env->localNames()) {
+        const Value *lv = env->getLocal(n);
+        if (!lv || lv->isUnset() || lv->isDeleted()) continue;
+        consider(n.as_ref());
     }
+    for (const auto &g : env->globalNames())
+        if (env->get(g)) consider(g.as_ref());
+    for (const auto &p : env->persistentNames())
+        if (env->get(p)) consider(p.as_ref());
+
     outNames.reserve(uniqNames.size());
     for (const auto &n : uniqNames)
         outNames.push_back(n.clone(alloc));
@@ -88,17 +144,6 @@ struct WhosEntryView
     }
 };
 
-bool matchesMatVarFilter(keel::StringRef name, keel::ArrayRef<Value> filters)
-{
-    if (filters.empty())
-        return true;
-    for (keel::usize i = 0; i < filters.size(); ++i) {
-        if (filters[i].isText() && filters[i].toString().as_ref() == name)
-            return true;
-    }
-    return false;
-}
-
 keel::Array<sys::MatVarInfo> inspectFilteredMatVars(keel::ArrayRef<Value> args,
                                                      keel::StringRef caller,
                                                      keel::StringRef errId,
@@ -125,11 +170,12 @@ keel::Array<sys::MatVarInfo> inspectFilteredMatVars(keel::ArrayRef<Value> args,
                     0, 0, caller, "", errId);
     }
     keel::Array<sys::MatVarInfo> filtered(mr);
-    keel::ArrayRef<Value> filters = (args.size() > 2u)
+    keel::ArrayRef<Value> filterArgs = (args.size() > 2u)
         ? keel::ArrayRef<Value>(args.data() + 2, args.size() - 2u)
         : keel::ArrayRef<Value>{};
+    const auto filters = compileNameFilters(filterArgs, caller, mr);
     for (const auto &v : allVars) {
-        if (matchesMatVarFilter(v.name.as_ref(), filters))
+        if (matchesCompiledFilters(v.name.as_ref(), filters.as_ref()))
             filtered.push_back(v.clone(mr));
     }
     return filtered;
@@ -240,7 +286,7 @@ void rt_who(keel::ArrayRef<Value> args, keel::usize nargout,
 
     keel::ArenaTemp scratch = keel::get_scratch(ctx.engine->allocator());
     keel::Array<keel::String> names(scratch.allocator());
-    collectWorkspaceNames(env, args, scratch.allocator(), names);
+    collectWorkspaceNames(env, args, "who", scratch.allocator(), names);
 
     if (nargout > 0) {
         auto *mr = ctx.engine->allocator();
@@ -303,7 +349,7 @@ void rt_whos(keel::ArrayRef<Value> args, keel::usize nargout,
 
     keel::ArenaTemp scratch = keel::get_scratch(ctx.engine->allocator());
     keel::Array<keel::String> names(scratch.allocator());
-    collectWorkspaceNames(env, args, scratch.allocator(), names);
+    collectWorkspaceNames(env, args, "who", scratch.allocator(), names);
 
     keel::Array<WhosEntryView> entries(scratch.allocator());
     entries.reserve(names.size());
@@ -321,7 +367,7 @@ void rt_whos(keel::ArrayRef<Value> args, keel::usize nargout,
                 keel::as<keel::u64>(val->deepBytes()),
                 keel::String::from(mtypeName(val->type()), scratch.allocator()),
                 env->isGlobal(n),
-                false,
+                val->isSparse(),
                 val->isComplex(),
                 env->isPersistent(n),
             });

@@ -48,6 +48,7 @@ enum class TokenType {
     NEWLINE,
     APOSTROPHE,
     AT,
+    QUESTION,
     ELLIPSIS,
     KW_IF,
     KW_ELSEIF,
@@ -127,6 +128,7 @@ private:
 
     bool isAtLineStart() const;
     bool isAtLineStart(keel::usize position) const;
+    bool isBlockCommentDelimiterLine(keel::usize position) const;
 
     void skipSpacesAndComments();
     void skipBlockComment();

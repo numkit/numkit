@@ -37,6 +37,10 @@ BytecodeChunk BytecodeChunk::clone(keel::Allocator *alloc) const
     cp.vararginReg = vararginReg;
     cp.firstReturnReg = firstReturnReg;
     cp.mayUseInputname = mayUseInputname;
+    cp.hasArgumentsBlock = hasArgumentsBlock;
+    cp.hasArgumentsExtra = hasArgumentsExtra;
+    cp.argumentsFixedParams = argumentsFixedParams;
+    cp.argumentsExtraReg = argumentsExtraReg;
     cp.originKnown = originKnown;
     cp.originFs = originFs.clone(alloc);
     cp.originDir = originDir.clone(alloc);

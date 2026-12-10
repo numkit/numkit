@@ -66,6 +66,8 @@ void installLanguageRuntime(Engine &engine)
     lang::registerSessionTimerBuiltins(engine);
     lang::registerDebugBuiltins(engine);
     lang::registerHelpBuiltins(engine);
+    lang::registerArgumentsRuntime(engine);
+    lang::registerOopBuiltins(engine);
 
     registerCoreHelpTopics(engine);
 }

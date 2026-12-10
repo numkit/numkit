@@ -20,12 +20,13 @@
 #include <numkit/core/engine.hpp>
 #include <numkit/value/index.hpp>
 
+#include "engine/engine_internal.hpp"
 #include "vm/vm_internal.hpp"
 
 namespace numkit {
 
 
-void VM::execCellOp(const Instruction &I, Value *R, CallFrame &frame)
+bool VM::execCellOp(const Instruction &I, Value *R, CallFrame &frame, const Instruction *ip)
 {
     switch (I.op) {
             case OpCode::CELL_LITERAL: {
@@ -70,6 +71,14 @@ void VM::execCellOp(const Instruction &I, Value *R, CallFrame &frame)
                             (*bgFn)(self, keel::ArrayRef<Value>(args, 1), 1,
                                     keel::MutArrayRef<Value>(out, 1), ctx);
                             R[I.a] = keel::move(out[0]);
+                            break;
+                        }
+                        if (cls->subsref && !engine_.shouldBypassCustomSubs(R[I.b].objectClassNameRef())) {
+                            Value s = buildSubsStruct("{}", {R[I.c]}, engine_.mr_);
+                            if (tryObjectSubsStructFrame(R[I.b], I.a, s, false, Value(), 1, frame, ip))
+                                return true;
+                            auto res = engine_.evalSubsrefChain(R[I.b], s, 1u, false, currentCallEnv());
+                            R[I.a] = res.empty() ? Value() : keel::move(res[0]);
                             break;
                         }
                     }
@@ -119,6 +128,14 @@ void VM::execCellOp(const Instruction &I, Value *R, CallFrame &frame)
                             (*bgFn)(self, keel::ArrayRef<Value>(args, 2), 1,
                                     keel::MutArrayRef<Value>(out, 1), ctx);
                             R[I.a] = keel::move(out[0]);
+                            break;
+                        }
+                        if (cls->subsref && !engine_.shouldBypassCustomSubs(R[I.b].objectClassNameRef())) {
+                            Value s = buildSubsStruct("{}", {R[I.c], R[I.e]}, engine_.mr_);
+                            if (tryObjectSubsStructFrame(R[I.b], I.a, s, false, Value(), 1, frame, ip))
+                                return true;
+                            auto res = engine_.evalSubsrefChain(R[I.b], s, 1u, false, currentCallEnv());
+                            R[I.a] = res.empty() ? Value() : keel::move(res[0]);
                             break;
                         }
                     }
@@ -193,6 +210,13 @@ void VM::execCellOp(const Instruction &I, Value *R, CallFrame &frame)
                                     keel::MutArrayRef<Value>(out, 1), ctx);
                             break;
                         }
+                        if (cls->subsasgn && !engine_.shouldBypassCustomSubs(R[I.a].objectClassNameRef())) {
+                            Value s = buildSubsStruct("{}", {R[I.b]}, engine_.mr_);
+                            if (tryObjectSubsStructFrame(R[I.a], I.a, s, true, R[I.c], 1, frame, ip))
+                                return true;
+                            R[I.a] = engine_.evalSubsasgnChain(R[I.a], s, R[I.c], false, currentCallEnv());
+                            break;
+                        }
                     }
                 }
                 if (R[I.a].isEmpty())
@@ -216,22 +240,38 @@ void VM::execCellOp(const Instruction &I, Value *R, CallFrame &frame)
                         }
                     }
                     auto indices = Value::resolveIndices(R[I.b], R[I.a].numel());
-                    for (keel::usize idx : indices)
-                        R[I.a].cellAt(idx) = R[I.c];
+                    if (R[I.c].isCsl()) {
+                        if (R[I.c].cslCount() != indices.size())
+                            throw numkit::Error("Unable to perform assignment because the number of items on the left and right sides differ");
+                        for (keel::usize k = 0; k < indices.size(); ++k)
+                            R[I.a].cellAt(indices[k]) = R[I.c].cslAt(k);
+                    } else {
+                        for (keel::usize idx : indices)
+                            R[I.a].cellAt(idx) = R[I.c];
+                    }
                     break;
                 }
                 keel::usize i = Value::checkedScalarIndex(R[I.b].toScalar());
                 if (i >= R[I.a].numel())
                     R[I.a].growCellTo(&i, 1, engine_.mr_);
+                const Value &rhs = R[I.c];
+                Value assignVal;
+                if (rhs.isCsl()) {
+                    if (rhs.cslCount() != 1u)
+                        throw numkit::Error("Unable to perform assignment because the number of items on the left and right sides differ");
+                    assignVal = rhs.cslAt(0u);
+                } else {
+                    assignVal = rhs;
+                }
                 if (!lvalDetaches_.empty()
                     && lvalDetaches_.back().kind == LvalDetach::Kind::Cell
                     && lvalDetaches_.back().containerRegAbs == frame.regBase + I.a
                     && lvalDetaches_.back().valRegAbs == frame.regBase + I.c
                     && lvalDetaches_.back().cellLinearIdx == i) {
                     lvalDetaches_.pop_back();
-                    R[I.a].cellAt(i) = keel::move(R[I.c]);
+                    R[I.a].cellAt(i) = keel::move(assignVal);
                 } else {
-                    R[I.a].cellAt(i) = R[I.c];
+                    R[I.a].cellAt(i) = keel::move(assignVal);
                 }
                 break;
             }
@@ -245,6 +285,13 @@ void VM::execCellOp(const Instruction &I, Value *R, CallFrame &frame)
                             CallContext ctx{&engine_, currentCallEnv()};
                             (*bsFn)(R[I.a], keel::ArrayRef<Value>(args, 3), 0,
                                     keel::MutArrayRef<Value>(out, 1), ctx);
+                            break;
+                        }
+                        if (cls->subsasgn && !engine_.shouldBypassCustomSubs(R[I.a].objectClassNameRef())) {
+                            Value s = buildSubsStruct("{}", {R[I.b], R[I.c]}, engine_.mr_);
+                            if (tryObjectSubsStructFrame(R[I.a], I.a, s, true, R[I.e], 1, frame, ip))
+                                return true;
+                            R[I.a] = engine_.evalSubsasgnChain(R[I.a], s, R[I.e], false, currentCallEnv());
                             break;
                         }
                     }
@@ -388,6 +435,7 @@ void VM::execCellOp(const Instruction &I, Value *R, CallFrame &frame)
     default:
         break;
     }
+    return false;
 }
 
 } // namespace numkit

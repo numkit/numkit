@@ -335,8 +335,19 @@ keel::u16 Compiler::compileAssign(const ASTNode *node)
             // Write site; assignedVars already updated via markAssigned()
             // above — hence the Lookup variant here.
             dst = varRegLookup(lhs->strValue);
-            if (src != dst)
-                emitAB(OpCode::MOVE, dst, src);
+            if (src != dst) {
+                bool moveTemp = (keel::as<keel::i32>(src) >= maxVarReg_);
+                if (moveTemp) {
+                    for (auto [ck, cr] : constRegCache_) {
+                        (void)ck;
+                        if (cr == src) { moveTemp = false; break; }
+                    }
+                }
+                if (moveTemp)
+                    emitABC(OpCode::MOVE, dst, src, 1);
+                else
+                    emitAB(OpCode::MOVE, dst, src);
+            }
         }
         // Propagate scalar tracking through assignment
         if (scalarRegs_.test(src))

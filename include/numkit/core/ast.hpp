@@ -4,6 +4,7 @@
 #include <keel/core.h>
 #include <keel/smart_ptr.h>
 #include <keel/string.h>
+#include <numkit/value/value_type.hpp>
 
 namespace numkit {
 
@@ -43,6 +44,7 @@ enum class NodeType {
     // One `enumeration` member: strValue = member name; children = constructor
     // argument expressions (empty for a plain `Red`, present for `Monday(1)`).
     CLASSDEF_ENUM_MEMBER,
+    CLASSDEF_EVENT,
     // Superclass-qualified reference `lhs@Base`: children[0] = lhs (the
     // object var in a constructor, or a method-name identifier in a method),
     // strValue = Base class name. Wrapped in a CALL for `lhs@Base(args)`.
@@ -57,6 +59,8 @@ enum class NodeType {
     DELETE_ASSIGN,
     COMMAND_CALL,
     DQSTRING_LITERAL,
+    ARGUMENTS_BLOCK,
+    ARG_DECL,
 };
 
 struct ASTNode;
@@ -84,9 +88,13 @@ struct ASTNode
 
     keel::String strValue;
     keel::f64 numValue = 0;
+    bool isIntLiteral = false;
+    ValueType intLiteralType = ValueType::DOUBLE;
+    keel::u64 intLiteralBits = 0;
     bool boolValue = false;
     bool suppressOutput = false;
     bool captureResult = false;
+    bool condShortCircuit = false;
 
     keel::Array<ASTNodePtr> children;
     keel::Array<keel::String> paramNames;
